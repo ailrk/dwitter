@@ -1,0 +1,316 @@
+open Dwitter
+
+let getenv key default =
+  match Sys.getenv_opt key with
+  | Some v when String.length v > 0 -> v
+  | _ -> default
+
+(* Defaults from env vars — evaluated before Arg.parse so CLI overrides them *)
+let port_ref           = ref (int_of_string (getenv "DWITTER_PORT" "8080"))
+let db_ref             = ref (getenv "DWITTER_DB" "dwitter.db")
+let embed_model_ref    = ref (getenv "DWITTER_EMBED_MODEL" "nomic-embed-text")
+let watch_dir_ref      = ref (getenv "DWITTER_WATCH_DIR" "_cache/docs")
+let s3_bucket_ref      = ref (getenv "DWITTER_S3_BUCKET" "")
+let s3_prefix_ref      = ref (getenv "DWITTER_S3_PREFIX" "")
+let s3_url_ref         = ref (getenv "DWITTER_S3_URL"
+                               (getenv "AWS_ENDPOINT_URL" ""))
+let s3_region_ref      = ref (getenv "DWITTER_S3_REGION"
+                               (getenv "AWS_DEFAULT_REGION" "us-east-1"))
+let admin_password_ref = ref (getenv "DWITTER_ADMIN_PASSWORD" "")
+let web_dir_ref        = ref (getenv "DWITTER_WEB_DIR" "js/dist")
+let debug_path_ref     = ref ""
+let paused_ref         = ref false
+let serve_ref          = ref (getenv "DWITTER_SERVE" "" <> "")
+let llm_backends_ref   = ref ([] : Types.llm_backend list)
+
+let compile_prompt_file   = ref ""
+let dweet_prompt_file     = ref ""
+let synthesize_prompt_file = ref ""
+
+let read_prompt_file path default =
+  if path = "" then default
+  else
+    match (try Some (open_in path) with Sys_error _ -> None) with
+    | None -> Printf.eprintf "Warning: cannot open prompt file %s\n%!" path; default
+    | Some ic ->
+      let n = in_channel_length ic in
+      let s = Bytes.create n in
+      really_input ic s 0 n;
+      close_in ic;
+      String.trim (Bytes.to_string s)
+
+let parse_lang_map s =
+  try
+    Yojson.Basic.from_string s
+    |> Yojson.Basic.Util.to_assoc
+    |> List.map (fun (k, v) -> (k, Yojson.Basic.Util.to_string v))
+  with _ -> []
+
+let lang_map_ref = ref (parse_lang_map (getenv "DWITTER_LANG_MAP" "{}"))
+
+let parse_llm_backend s =
+  match String.split_on_char ',' (String.trim s) with
+  | url :: model :: rest when String.trim url <> "" && String.trim model <> "" ->
+    let conc = match rest with n :: _ -> (try int_of_string (String.trim n) with _ -> 1) | _ -> 1 in
+    Some Types.{ url = String.trim url; model = String.trim model; concurrency = conc }
+  | _ ->
+    Printf.eprintf "Warning: ignoring malformed --llm-backend %S (expected url,model[,concurrency])\n%!" s;
+    None
+
+let parse_llm_backends s =
+  if s = "" then []
+  else String.split_on_char ';' s |> List.filter_map parse_llm_backend
+
+let () = Arg.parse
+  [ "--port",       Arg.Int    (fun v -> port_ref := v),
+                    " HTTP port                  [DWITTER_PORT, default 8080]";
+    "--db",         Arg.String (fun v -> db_ref := v),
+                    " SQLite DB path             [DWITTER_DB, default _cache/dwitter.db]";
+    "--embed-model", Arg.String (fun v -> embed_model_ref := v),
+                     " Embed model name           [DWITTER_EMBED_MODEL, default nomic-embed-text]";
+    "--watch-dir",  Arg.String (fun v -> watch_dir_ref := v),
+                    " Local PDF directory        [DWITTER_WATCH_DIR, default _cache/docs]";
+    "--s3-bucket",  Arg.String (fun v -> s3_bucket_ref := v),
+                    " S3 bucket (enables S3 mode)[DWITTER_S3_BUCKET]";
+    "--s3-prefix",  Arg.String (fun v -> s3_prefix_ref := v),
+                    " S3 key prefix              [DWITTER_S3_PREFIX]";
+    "--s3-url",     Arg.String (fun v -> s3_url_ref := v),
+                    " S3 endpoint URL            [DWITTER_S3_URL / AWS_ENDPOINT_URL, e.g. https://….r2.cloudflarestorage.com]";
+    "--s3-region",  Arg.String (fun v -> s3_region_ref := v),
+                    " AWS region                 [DWITTER_S3_REGION / AWS_DEFAULT_REGION, default us-east-1]";
+    "--debug",            Arg.String (fun v -> debug_path_ref := v),
+                          " Run end-to-end debug on a single PDF and exit (no server started)";
+    "--admin-password", Arg.String (fun v -> admin_password_ref := v),
+                        " Admin password for protected UI [DWITTER_ADMIN_PASSWORD]";
+    "--web-dir",        Arg.String (fun v -> web_dir_ref := v),
+                        " Directory serving static files  [DWITTER_WEB_DIR, default js/dist]";
+    "--paused",           Arg.Unit   (fun () -> paused_ref := true),
+                          " Start with pipeline paused";
+    "--serve",            Arg.Unit   (fun () -> serve_ref := true),
+                          " Serve-only mode: no pipeline, no Ollama required [DWITTER_SERVE]";
+    "--compile-prompt",   Arg.String (fun v -> compile_prompt_file := v),
+                          " Path to compile prompt file (overrides built-in default)";
+    "--dweet-prompt",     Arg.String (fun v -> dweet_prompt_file := v),
+                          " Path to dweet prompt file (overrides built-in default)";
+    "--synthesize-prompt",Arg.String (fun v -> synthesize_prompt_file := v),
+                          " Path to synthesize prompt file (overrides built-in default)";
+    "--llm-backend",     Arg.String (fun v ->
+                           match parse_llm_backend v with
+                           | Some b -> llm_backends_ref := !llm_backends_ref @ [b]
+                           | None   -> ()),
+                         " LLM backend: url[,model[,concurrency]] (repeatable) [DWITTER_LLM_BACKENDS]";
+  ]
+  (fun _ -> ())
+  "dwitter [options]\n\
+   S3 credentials: set AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_DEFAULT_REGION"
+
+(* ---- Debug mode ---- *)
+
+let sep label =
+  Printf.printf "\n\027[1m── %s ──\027[0m\n%!" label
+
+let fmt_size bytes =
+  if bytes < 1_024 then Printf.sprintf "%d B" bytes
+  else if bytes < 1_048_576 then Printf.sprintf "%.1f KB" (float bytes /. 1_024.)
+  else Printf.sprintf "%.1f MB" (float bytes /. 1_048_576.)
+
+let preview s limit =
+  let n = String.length s in
+  if n <= limit then s
+  else String.sub s 0 (limit - 40)
+       ^ Printf.sprintf "\n\027[2m  ... [%d chars omitted] ...\027[0m\n  " (n - limit)
+       ^ String.sub s (n - 37) 37
+
+let run_debug ~env ~sw ~cfg path =
+  Printf.printf "\n\027[1mDWITTER DEBUG — %s\027[0m\n" (Filename.basename path);
+  let size = (try (Unix.stat path).st_size with _ -> 0) in
+  Printf.printf "path   %s\nsize   %s\nmodel  %s\n%!" path (fmt_size size) cfg.Types.llm_model;
+
+  (* Hash *)
+  sep "HASH";
+  let hash = Pipeline.hash_file path in
+  let (Types.DocHash h) = hash in
+  Printf.printf "%s\n%!" h;
+
+  (* Text extraction *)
+  sep "TEXT EXTRACTION";
+  let store = Store.open_db cfg.Types.db_path in
+  let t0 = Unix.gettimeofday () in
+  let text, source = match Store.get_doc_text store hash with
+    | Some t -> t, "doc_texts cache (skipping extraction)"
+    | None   ->
+      let dir = Ocr.make_work_dir ~env path in
+      let t   = Ocr.extract_text ~env ~sw ~pdf_path:path ~out_dir:dir in
+      t, "extracted now"
+  in
+  let elapsed = Unix.gettimeofday () -. t0 in
+  Printf.printf "source  %s\nlength  %d chars  (%.2fs)\nmethod  %s\n\n"
+    source (String.length text) elapsed
+    (if Ocr.nonws text >= Ocr.min_nonws then "native (text PDF)"
+     else "scanned — would need vision OCR");
+  Printf.printf "%s\n" (preview text 800);
+
+  (* Chunking *)
+  sep "CHUNKING";
+  let chunks = Generate.chunk_text text in
+  Printf.printf "%d chunks total\n" (List.length chunks);
+  List.iteri (fun i c ->
+    Printf.printf "  [%d]  %d chars\n" (i + 1) (String.length c)) chunks;
+
+  (* Compile chunk 1 *)
+  sep (Printf.sprintf "COMPILE  chunk 1 / %d" (List.length chunks));
+  (match chunks with
+  | [] -> Printf.printf "no text to compile\n"
+  | chunk :: _ ->
+    Printf.printf "sending to %s  (temperature=0.0)…\n%!" cfg.Types.llm_model;
+    let t1 = Unix.gettimeofday () in
+    let pois = Generate.compile_chunk ~env ~sw ~cfg ~corrections:[] ~lang:"English" chunk in
+    Printf.printf "\n%d POIs in %.2fs\n" (List.length pois) (Unix.gettimeofday () -. t1);
+    List.iteri (fun i (p : Types.poi) ->
+      Printf.printf
+        "\n  \027[1mPOI %d\027[0m\n  fact  %s\n  why   %s\n  hook  %s\n  tags  [%s]\n"
+        (i + 1) p.Types.fact p.Types.why p.Types.hook
+        (String.concat ", " p.Types.tags)
+    ) pois;
+
+    (* Generate dweet from POI 1 *)
+    sep (Printf.sprintf "GENERATE  POI 1 / %d" (List.length pois));
+    (match pois with
+    | [] -> Printf.printf "no POIs to generate from\n"
+    | poi :: _ ->
+      Printf.printf "fact: %s\n\nsending to %s  (temperature=0.6)…\n%!"
+        poi.Types.fact cfg.Types.llm_model;
+      let t2    = Unix.gettimeofday () in
+      let name  = Filename.basename path in
+      (match Generate.generate_dweet ~env ~sw ~cfg ~source_doc:name ~lang:"English" poi with
+      | None   -> Printf.printf "\nFAILED — LLM returned nothing\n"
+      | Some d ->
+        Printf.printf "\ndone in %.2fs\n\n\027[1m--- dweet ---\027[0m\n%s\n\027[1m--- end ---\027[0m\n\ntags  [%s]\n"
+          (Unix.gettimeofday () -. t2)
+          d.Types.content
+          (String.concat ", " d.Types.tags))
+    )
+  );
+  Printf.printf "\n\027[1m── DEBUG COMPLETE ──\027[0m\n%!"
+
+(* ---- Normal server startup ---- *)
+
+let () = Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let is_debug = !debug_path_ref <> "" in
+  (* Hash the password immediately; store only salt:hash *)
+  let hash_password plaintext =
+    if plaintext = "" then "" else begin
+      Random.self_init ();
+      let salt = Printf.sprintf "%08x%08x" (Random.bits ()) (Random.bits ()) in
+      let hash = Digestif.SHA256.(to_hex (digest_string (salt ^ plaintext))) in
+      salt ^ ":" ^ hash
+    end
+  in
+  let admin_password_hash = hash_password !admin_password_ref in
+  admin_password_ref := "";
+
+  let llm_backends =
+    let from_env = parse_llm_backends (getenv "DWITTER_LLM_BACKENDS" "") in
+    let from_cli = !llm_backends_ref in
+    match from_env @ from_cli with
+    | [] -> Printf.eprintf "Error: no LLM backend configured.\nUse --llm-backend url,model[,concurrency] or set DWITTER_LLM_BACKENDS.\n%!"; exit 1
+    | bs -> bs
+  in
+  let first = List.hd llm_backends in
+  let cfg = Types.{
+    ollama_url        = first.url;
+    ocr_model         = "glm-ocr:latest";
+    llm_model         = first.model;
+    embed_model       = !embed_model_ref;
+    llm_backends;
+    db_path           = !db_ref;
+    port              = !port_ref;
+    verbose           = is_debug;
+    lang_map          = !lang_map_ref;
+    compile_prompt    = read_prompt_file !compile_prompt_file    Generate.default_compile_prompt;
+    dweet_prompt      = read_prompt_file !dweet_prompt_file      Generate.default_dweet_prompt;
+    synthesize_prompt = read_prompt_file !synthesize_prompt_file Generate.default_synthesize_prompt;
+    admin_password    = admin_password_hash;
+  } in
+
+  let cwd = Eio.Stdenv.cwd env in
+  (try Eio.Path.mkdir ~perm:0o755 Eio.Path.(cwd / "_cache")     with _ -> ());
+  (try Eio.Path.mkdir ~perm:0o755 Eio.Path.(cwd / "_cache/tmp") with _ -> ());
+
+  if is_debug then begin
+    run_debug ~env ~sw ~cfg !debug_path_ref;
+    exit 0
+  end;
+
+  let store        = Store.open_db cfg.db_path in  (* pipeline: writes + reads *)
+  let server_store = Store.open_db cfg.db_path in  (* server: reads + rare writes via systhread *)
+  let broker     = Server.make_broker () in
+  let paused     = ref !paused_ref in
+  let bump_queue        = ref [] in
+  let drop_queue        = ref [] in
+  let reset_boost_queue = ref [] in
+
+  let log_mutex   = Eio.Mutex.create () in
+  let log_entries = ref ([] : string list) in
+  let push_log line =
+    Eio.Mutex.lock log_mutex;
+    (let e = line :: !log_entries in
+     log_entries := if List.length e > 50 then List.filteri (fun i _ -> i < 50) e else e);
+    Eio.Mutex.unlock log_mutex
+  in
+  let get_logs () =
+    Eio.Mutex.lock log_mutex;
+    let e = List.rev !log_entries in
+    Eio.Mutex.unlock log_mutex;
+    e
+  in
+  let strategy_ref    = ref Types.Spread in
+  let llm_active_docs = ref [] in
+  let filter_cache    = ref None in
+  let status_cache    = Server.make_status_cache () in
+  let boosts_state  =
+    ref (Store.get_all_boosts server_store
+         |> List.map (fun (id, v) -> (id, if v < 0 then "up" else "down"))) in
+
+  let on_post       d = Server.broadcast broker (Server.dweet_event_json d) in
+  let on_synthesis  s = Server.broadcast broker (Server.synthesis_event_json s) in
+
+  let poster = Poster.make ~interval_s:60.0 ~burst:1 () in
+
+  if not !serve_ref then begin
+    let on_dweet _d = () in
+    let backend =
+      if !s3_bucket_ref <> "" then begin
+        let s3_cache = "_cache/s3" in
+        (try Eio.Path.mkdir ~perm:0o755 Eio.Path.(cwd / s3_cache) with _ -> ());
+        Printf.printf "Backend: s3://%s/%s  (cache %s)\n%!"
+          !s3_bucket_ref !s3_prefix_ref s3_cache;
+        Backend.s3 ~env ~s3_url:!s3_url_ref ~bucket:!s3_bucket_ref
+          ~prefix:!s3_prefix_ref ~region:!s3_region_ref ~cache_dir:s3_cache
+      end else begin
+        let watch_dir = !watch_dir_ref in
+        (try Eio.Path.mkdir ~perm:0o755 Eio.Path.(cwd / watch_dir) with _ -> ());
+        Printf.printf "Backend: local  watch_dir=%s\n%!" watch_dir;
+        Backend.local ~watch_dir
+      end
+    in
+    Eio.Fiber.fork ~sw (fun () ->
+      Pipeline.watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~paused ~bump_queue ~drop_queue ~reset_boost_queue ~strategy:strategy_ref ~log_fn:push_log ~llm_active_docs)
+  end else
+    Printf.printf "Serve-only mode: pipeline disabled\n%!";
+
+  let post_now () = Poster.post_one ~store ~on_post poster in
+
+  let session_token =
+    if cfg.Types.admin_password = "" then ""
+    else begin
+      Random.self_init ();
+      Printf.sprintf "%08x%08x%08x%08x"
+        (Random.bits ()) (Random.bits ()) (Random.bits ()) (Random.bits ())
+    end
+  in
+
+  Eio.Fiber.fork ~sw (fun () ->
+    Poster.run ~env ~store ~on_post poster);
+  Server.start ~env ~sw ~cfg ~web_dir:!web_dir_ref ~store:server_store ~broker ~paused ~bump_queue ~drop_queue ~reset_boost_queue ~strategy_ref ~boosts_state ~get_logs ~post_now ~llm_active_docs ~filter_cache ~status_cache ~serve_mode:!serve_ref ~session_token

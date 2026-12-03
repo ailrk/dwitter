@@ -1,0 +1,695 @@
+open Types
+
+(* --- Priority queue with round-robin scheduling ---
+   by_doc is both the task store and the serving order: list position = next-to-serve. *)
+
+module PQueue = struct
+  type t = {
+    mutable by_doc : (int * Task.t list) list;
+    mutable boosts : (int * int) list;
+    strategy       : Types.strategy ref;
+    mutex          : Eio.Mutex.t;
+  }
+
+  let create ~strategy =
+    { by_doc = []; boosts = []; strategy; mutex = Eio.Mutex.create () }
+
+  let tier q d =
+    let b = try List.assoc d q.boosts with Not_found -> 0 in
+    if b < 0 then 0 else if b = 0 then 1 else 2
+
+  let push q doc_id item =
+    Eio.Mutex.lock q.mutex;
+    (match List.assoc_opt doc_id q.by_doc with
+    | Some tasks ->
+      q.by_doc <- List.map (fun (d, ts) -> if d = doc_id then (d, tasks @ [item]) else (d, ts)) q.by_doc
+    | None ->
+      let entry = (doc_id, [item]) in
+      if tier q doc_id = 0 then q.by_doc <- entry :: q.by_doc
+      else                       q.by_doc <- q.by_doc @ [entry]);
+    Eio.Mutex.unlock q.mutex
+
+  (* Within a doc's task list, pick the highest-stage task first:
+     generate/synthesize before compile, compile before extract. *)
+  let best_first tasks =
+    let prio t = match t.Task.kind with
+      | Task.GenerateDweet _ | Task.Synthesize _ -> 1
+      | Task.EmbedPoi _                          -> 2
+      | Task.CompileChunk _                      -> 3
+      | Task.OcrPage _                           -> 4
+      | Task.Render                              -> 5
+      | Task.Extract                             -> 6
+    in
+    let bp = List.fold_left (fun m t -> min m (prio t)) max_int tasks in
+    match List.partition (fun t -> prio t = bp) tasks with
+    | [],          _    -> assert false
+    | best :: rest_b, rest -> (best, rest_b @ rest)
+
+  (* For Focused: take from front, keep doc at front while it still has tasks *)
+  let rec take_front_locked q =
+    match q.by_doc with
+    | [] -> None
+    | (_, []) :: rest -> q.by_doc <- rest; take_front_locked q
+    | (doc_id, tasks) :: rest ->
+      let (item, remaining) = best_first tasks in
+      q.by_doc <- if remaining = [] then rest else (doc_id, remaining) :: rest;
+      Some item
+
+  (* For Spread: tier-aware round-robin — cycle within best tier before lower tiers *)
+  let spread_pop_locked q =
+    let min_t = List.fold_left
+      (fun acc (d, ts) -> if ts = [] then acc else min acc (tier q d)) 3 q.by_doc in
+    if min_t = 3 then None
+    else
+      let rec scan prefix = function
+        | [] -> q.by_doc <- List.rev prefix; None
+        | (_, []) :: rest -> scan prefix rest
+        | (doc_id, tasks) :: rest when tier q doc_id = min_t ->
+          let (item, remaining) = best_first tasks in
+          q.by_doc <- List.rev_append prefix
+            (if remaining = [] then rest else rest @ [(doc_id, remaining)]);
+          Some item
+        | entry :: rest -> scan (entry :: prefix) rest
+      in
+      scan [] q.by_doc
+
+  let try_pop q =
+    Eio.Mutex.lock q.mutex;
+    let result = match !(q.strategy) with
+
+    | Types.Spread -> spread_pop_locked q
+
+    | Types.Focused ->
+      let boost d = try List.assoc d q.boosts with Not_found -> 0 in
+      q.by_doc <- List.stable_sort (fun (da, ta) (db, tb) ->
+        let ba = boost da and bb = boost db in
+        if ba < 0 && bb >= 0 then -1
+        else if ba >= 0 && bb < 0 then 1
+        else if ba > 0 && bb = 0 then 1
+        else if ba = 0 && bb > 0 then -1
+        else if ba > 0 then compare (List.length ta) (List.length tb)
+        else compare (List.length tb) (List.length ta)
+      ) q.by_doc;
+      take_front_locked q
+
+    | Types.Random ->
+      let min_t = List.fold_left
+        (fun acc (d, ts) -> if ts = [] then acc else min acc (tier q d)) 3 q.by_doc in
+      if min_t = 3 then None
+      else
+        let eligible = List.filter (fun (d, ts) -> ts <> [] && tier q d = min_t) q.by_doc in
+        let (doc_id, tasks) = List.nth eligible (Random.int (List.length eligible)) in
+        if tasks = [] then None
+        else
+          let (item, remaining) = best_first tasks in
+          q.by_doc <- if remaining = [] then List.remove_assoc doc_id q.by_doc
+                      else List.map (fun (d, ts) -> if d = doc_id then (d, remaining) else (d, ts)) q.by_doc;
+          Some item
+
+    | Types.Synthesis ->
+      let boost d = try List.assoc d q.boosts with Not_found -> 0 in
+      q.by_doc <- List.stable_sort (fun (da, _) (db, _) ->
+        compare (boost da) (boost db)) q.by_doc;
+      let is_synth t = match t.Task.kind with
+        | Task.Synthesize _ | Task.EmbedPoi _ -> true | _ -> false
+      in
+      (match List.fold_left (fun acc (doc_id, tasks) ->
+        if Option.is_some acc then acc
+        else match List.partition is_synth tasks with
+          | [], _ -> None
+          | item :: synth_rest, non_synth -> Some (doc_id, item, synth_rest @ non_synth)
+      ) None q.by_doc with
+      | Some (doc_id, item, remaining) ->
+        q.by_doc <- if remaining = [] then List.remove_assoc doc_id q.by_doc
+                    else List.map (fun (d, ts) -> if d = doc_id then (d, remaining) else (d, ts)) q.by_doc;
+        Some item
+      | None -> spread_pop_locked q)
+
+    in
+    Eio.Mutex.unlock q.mutex;
+    result
+
+  let pop q clock =
+    let rec loop () =
+      match try_pop q with
+      | Some x -> x
+      | None   -> Eio.Time.sleep clock 0.5; loop ()
+    in
+    loop ()
+
+  let bump_doc q doc_id =
+    Eio.Mutex.lock q.mutex;
+    q.boosts <- (doc_id, -1000) :: List.remove_assoc doc_id q.boosts;
+    (match List.assoc_opt doc_id q.by_doc with
+    | Some tasks -> q.by_doc <- (doc_id, tasks) :: List.remove_assoc doc_id q.by_doc
+    | None -> ());
+    Eio.Mutex.unlock q.mutex
+
+  let drop_doc q doc_id =
+    Eio.Mutex.lock q.mutex;
+    q.boosts <- (doc_id, 1000) :: List.remove_assoc doc_id q.boosts;
+    (match List.assoc_opt doc_id q.by_doc with
+    | Some tasks -> q.by_doc <- List.remove_assoc doc_id q.by_doc @ [(doc_id, tasks)]
+    | None -> ());
+    Eio.Mutex.unlock q.mutex
+
+  let reset_boost_doc q doc_id =
+    Eio.Mutex.lock q.mutex;
+    q.boosts <- List.remove_assoc doc_id q.boosts;
+    Eio.Mutex.unlock q.mutex
+
+  let bulk_load q items =
+    let tbl = Hashtbl.create 128 in
+    List.iter (fun (doc_id, task) ->
+      let cur = try Hashtbl.find tbl doc_id with Not_found -> [] in
+      Hashtbl.replace tbl doc_id (task :: cur)
+    ) items;
+    Eio.Mutex.lock q.mutex;
+    q.by_doc <- Hashtbl.fold (fun doc_id tasks acc ->
+      (doc_id, List.rev tasks) :: acc) tbl [];
+    Eio.Mutex.unlock q.mutex
+end
+
+(* --- Logging --- *)
+
+let fmt_size bytes =
+  if      bytes < 1_024         then Printf.sprintf "%d B"    bytes
+  else if bytes < 1_024 * 1_024 then Printf.sprintf "%.1f KB" (float bytes /. 1_024.)
+  else                               Printf.sprintf "%.1f MB" (float bytes /. 1_024. /. 1_024.)
+
+(* Decode one UTF-8 sequence starting at s.[i]; return (codepoint, byte_length). *)
+let utf8_decode s i =
+  let n = String.length s in
+  let b0 = Char.code s.[i] in
+  if b0 land 0x80 = 0 then (b0, 1)
+  else if b0 land 0xE0 = 0xC0 && i + 1 < n then
+    let b1 = Char.code s.[i+1] in
+    ((b0 land 0x1F) lsl 6 lor (b1 land 0x3F), 2)
+  else if b0 land 0xF0 = 0xE0 && i + 2 < n then
+    let b1 = Char.code s.[i+1] in
+    let b2 = Char.code s.[i+2] in
+    ((b0 land 0x0F) lsl 12 lor (b1 land 0x3F) lsl 6 lor (b2 land 0x3F), 3)
+  else if b0 land 0xF8 = 0xF0 && i + 3 < n then
+    let b1 = Char.code s.[i+1] in
+    let b2 = Char.code s.[i+2] in
+    let b3 = Char.code s.[i+3] in
+    ((b0 land 0x07) lsl 18 lor (b1 land 0x3F) lsl 12
+     lor (b2 land 0x3F) lsl 6 lor (b3 land 0x3F), 4)
+  else (b0, 1)
+
+(* Terminal display width of a Unicode codepoint: 2 for CJK/wide, 1 otherwise. *)
+let codepoint_width cp =
+  if (cp >= 0x1100 && cp <= 0x115F)
+  || (cp >= 0x2E80 && cp <= 0x303E)
+  || (cp >= 0x3040 && cp <= 0x33FF)
+  || (cp >= 0x3400 && cp <= 0x4DBF)
+  || (cp >= 0x4E00 && cp <= 0x9FFF)
+  || (cp >= 0xA000 && cp <= 0xA4CF)
+  || (cp >= 0xAC00 && cp <= 0xD7AF)
+  || (cp >= 0xF900 && cp <= 0xFAFF)
+  || (cp >= 0xFE10 && cp <= 0xFE6F)
+  || (cp >= 0xFF00 && cp <= 0xFF60)
+  || (cp >= 0xFFE0 && cp <= 0xFFE6)
+  || (cp >= 0x20000 && cp <= 0x2CEAF)
+  then 2 else 1
+
+let display_width s =
+  let n = String.length s in
+  let w = ref 0 in
+  let i = ref 0 in
+  while !i < n do
+    let (cp, bytes) = utf8_decode s !i in
+    w := !w + codepoint_width cp;
+    i := !i + bytes
+  done;
+  !w
+
+(* Truncate s so its display width is at most max_w, appending suffix if cut. *)
+let truncate_display s max_w suffix =
+  if display_width s <= max_w then s
+  else begin
+    let suf_w  = display_width suffix in
+    let target = max_w - suf_w in
+    let n      = String.length s in
+    let w      = ref 0 in
+    let i      = ref 0 in
+    let cut    = ref 0 in
+    while !i < n && !w < target do
+      let (cp, bytes) = utf8_decode s !i in
+      let cw = codepoint_width cp in
+      if !w + cw > target then i := n  (* stop *)
+      else begin w := !w + cw; i := !i + bytes; cut := !i end
+    done;
+    String.sub s 0 !cut ^ suffix
+  end
+
+let short name =
+  let s = Filename.remove_extension name in
+  truncate_display s 36 "..."
+
+let pad36 s =
+  let w = display_width s in
+  if w >= 36 then s else s ^ String.make (36 - w) ' '
+
+type llm_slot = { slot_url : string; slot_model : string }
+
+let make_llm_pool (cfg : Types.config) =
+  let slots = List.concat_map (fun (b : Types.llm_backend) ->
+    List.init b.concurrency (Fun.const { slot_url = b.url; slot_model = b.model })
+  ) cfg.llm_backends in
+  let pool = Eio.Stream.create (List.length slots) in
+  List.iter (Eio.Stream.add pool) slots;
+  pool
+
+let list_remove_one x lst =
+  let rec go acc = function
+    | []            -> List.rev acc
+    | h :: t when h = x -> List.rev_append acc t
+    | h :: t        -> go (h :: acc) t
+  in
+  go [] lst
+
+let with_llm_slot ~llm_active_docs pool ~doc_id f =
+  let slot = Eio.Stream.take pool in
+  llm_active_docs := doc_id :: !llm_active_docs;
+  Fun.protect
+    ~finally:(fun () ->
+      llm_active_docs := list_remove_one doc_id !llm_active_docs;
+      Eio.Stream.add pool slot)
+    (fun () -> f slot)
+
+let log ~log_fn doc_name kind_tag msg =
+  let line = Printf.sprintf "  %-36s  %-14s  %s" (pad36 (short doc_name)) kind_tag msg in
+  Printf.printf "%s\n%!" line;
+  log_fn line
+
+(* --- Utility --- *)
+
+let hash_file path =
+  let ic     = Unix.open_process_in (Printf.sprintf "sha256sum %s" (Filename.quote path)) in
+  let result = (try Some (input_line ic) with End_of_file -> None) in
+  ignore (Unix.close_process_in ic);
+  match result with
+  | Some line when String.length line >= 64 -> DocHash (String.sub line 0 64)
+  | _ -> failwith (Printf.sprintf "hash_file failed for: %s" path)
+
+let enqueue store queue (doc : doc) doc_id kind =
+  let id = Store.insert_task store ~doc_id ~kind in
+  PQueue.push queue doc_id { Task.id; doc; doc_id; kind }
+
+let script_lang = function
+  | "ja" -> "Japanese"
+  | "zh" -> "Chinese"
+  | "ru" -> "Russian"
+  | "ar" -> "Arabic"
+  | "he" -> "Hebrew"
+  | _    -> "English"
+
+let resolve_lang cfg detected =
+  match List.assoc_opt detected cfg.Types.lang_map with
+  | Some l -> l
+  | None   -> script_lang detected
+
+(* --- Execute one task; enqueues children directly --- *)
+
+let execute ~env ~sw ~cfg ~store ~render_sem ~llm_pool ~fan_in_mutex ~queue ~on_dweet ~on_synthesis ~log_fn ~llm_active_docs
+    (task : Task.t) =
+  let doc    = task.doc in
+  let doc_id = task.doc_id in
+  let log    = log ~log_fn in
+  match task.kind with
+
+  | Task.Extract ->
+    (match Store.get_doc_text store doc.hash with
+    | Some text ->
+      let chunks = Generate.chunk_text text in
+      let total  = List.length chunks in
+      log doc.file_name "extract" (Printf.sprintf "cache hit — %s, %d chunks"
+        (fmt_size (String.length text)) total);
+      Store.with_transaction store (fun () ->
+        List.iteri (fun i _ ->
+          enqueue store queue doc doc_id (Task.CompileChunk { chunk_idx = i; total });
+          if i mod 10 = 0 then Eio.Fiber.yield ()
+        ) chunks)
+    | None ->
+      if Ocr.looks_like_text doc.file_path then begin
+        log doc.file_name "extract" "reading text file...";
+        let text = Ocr.read_file_text ~env doc.file_path in
+        if Ocr.nonws text >= Ocr.min_nonws then begin
+          let chunks = Generate.chunk_text text in
+          let total  = List.length chunks in
+          log doc.file_name "extract" (Printf.sprintf "text file — %s, %d chunks"
+            (fmt_size (String.length text)) total);
+          Store.save_doc_text store doc.hash text "plaintext";
+          Store.with_transaction store (fun () ->
+            List.iteri (fun i _ ->
+              enqueue store queue doc doc_id (Task.CompileChunk { chunk_idx = i; total });
+              if i mod 10 = 0 then Eio.Fiber.yield ()
+            ) chunks)
+        end else
+          log doc.file_name "extract" "text file too short, skipping"
+      end else begin
+        log doc.file_name "extract" "reading text...";
+        let work_dir = Ocr.make_work_dir ~env doc.file_path in
+        let text = Ocr.extract_text ~env ~sw ~pdf_path:doc.file_path ~out_dir:work_dir in
+        if Ocr.nonws text >= Ocr.min_nonws then begin
+          let chunks = Generate.chunk_text text in
+          let total  = List.length chunks in
+          log doc.file_name "extract" (Printf.sprintf "text PDF — %s, %d chunks"
+            (fmt_size (String.length text)) total);
+          Store.save_doc_text store doc.hash text "native";
+          Ocr.rm_rf ~env ~sw work_dir;
+          Store.with_transaction store (fun () ->
+            List.iteri (fun i _ ->
+              enqueue store queue doc doc_id (Task.CompileChunk { chunk_idx = i; total });
+              if i mod 10 = 0 then Eio.Fiber.yield ()
+            ) chunks)
+        end else begin
+          log doc.file_name "extract" "scanned PDF — needs vision OCR";
+          enqueue store queue doc doc_id Task.Render
+        end
+      end)
+
+  | Task.Render ->
+    Eio.Semaphore.acquire render_sem;
+    Fun.protect ~finally:(fun () -> Eio.Semaphore.release render_sem) (fun () ->
+      let cwd      = Eio.Stdenv.cwd env in
+      let work_dir = Ocr.make_work_dir ~env doc.file_path in
+      let existing =
+        (try Eio.Path.read_dir Eio.Path.(cwd / work_dir)
+             |> List.filter (fun f -> Filename.check_suffix f ".png")
+             |> List.sort String.compare
+             |> List.map (Filename.concat work_dir)
+         with _ -> [])
+      in
+      let pages =
+        if existing <> [] then begin
+          log doc.file_name "render"
+            (Printf.sprintf "reusing %d existing pages" (List.length existing));
+          existing
+        end else begin
+          log doc.file_name "render" "running mutool...";
+          let ps = Ocr.render_pages ~env ~sw ~pdf_path:doc.file_path ~out_dir:work_dir in
+          log doc.file_name "render" (Printf.sprintf "%d pages rendered" (List.length ps));
+          ps
+        end
+      in
+      Store.with_transaction store (fun () ->
+        List.iteri (fun i page_path ->
+          enqueue store queue doc doc_id (Task.OcrPage { page_n = i + 1; page_path });
+          if i mod 10 = 0 then Eio.Fiber.yield ()
+        ) pages))
+
+  | Task.OcrPage { page_n; page_path } ->
+    let total = Store.count_ocr_tasks store doc_id in
+    log doc.file_name "ocr" (Printf.sprintf "page %d/%d" page_n total);
+    with_llm_slot ~llm_active_docs llm_pool ~doc_id (fun slot ->
+      let cfg = { cfg with ollama_url = slot.slot_url; llm_model = slot.slot_model } in
+      let page_text =
+        match Ocr.ocr_page ~env ~sw ~cfg ~page_n page_path with
+        | None   -> ""
+        | Some p -> p.content
+      in
+      let inserted = Store.save_page_text store doc_id page_n page_text in
+      if inserted then begin
+        Eio.Mutex.lock fan_in_mutex;
+        Fun.protect ~finally:(fun () -> Eio.Mutex.unlock fan_in_mutex) (fun () ->
+          let saved     = Store.count_saved_pages store doc_id in
+          let ocr_total = Store.count_ocr_tasks  store doc_id in
+          if saved = ocr_total
+          && not (Store.task_kind_exists store doc_id "compile_chunk") then begin
+            let page_texts = Store.get_page_texts store doc_id in
+            let full_text =
+              page_texts
+              |> List.sort (fun (a, _) (b, _) -> compare a b)
+              |> List.map snd
+              |> String.concat "\n\n"
+            in
+            Store.save_doc_text store doc.hash full_text "vision";
+            let work_dir = Ocr.make_work_dir ~env doc.file_path in
+            Ocr.rm_rf ~env ~sw work_dir;
+            let chunks  = Generate.chunk_text full_text in
+            let total_c = List.length chunks in
+            log doc.file_name "ocr" (Printf.sprintf "complete — %s, %d chunks"
+              (fmt_size (String.length full_text)) total_c);
+            Store.with_transaction store (fun () ->
+              List.iteri (fun i _ ->
+                enqueue store queue doc doc_id
+                  (Task.CompileChunk { chunk_idx = i; total = total_c });
+                if i mod 10 = 0 then Eio.Fiber.yield ()
+              ) chunks)
+          end)
+      end)
+
+  | Task.CompileChunk { chunk_idx; total } ->
+    log doc.file_name "compile" (Printf.sprintf "chunk %d/%d" (chunk_idx + 1) total);
+    (match Store.get_doc_text store doc.hash with
+    | None ->
+      failwith (Printf.sprintf "no text for doc %s" doc.file_name)
+    | Some full_text ->
+      let chunks = Generate.chunk_text full_text in
+      (match List.nth_opt chunks chunk_idx with
+      | None ->
+        failwith (Printf.sprintf "chunk %d out of range (have %d)" chunk_idx (List.length chunks))
+      | Some chunk ->
+        with_llm_slot ~llm_active_docs llm_pool ~doc_id (fun slot ->
+          let cfg = { cfg with ollama_url = slot.slot_url; llm_model = slot.slot_model } in
+          let corrections = Store.get_chunk_corrections store doc.hash chunk_idx in
+          let lang     = Generate.detect_lang full_text in
+          Store.set_doc_lang store doc_id lang;
+          let out_lang = resolve_lang cfg lang in
+          let pois = Generate.compile_chunk ~env ~sw ~cfg ~corrections ~lang:out_lang chunk in
+          log doc.file_name "compile" (Printf.sprintf "chunk %d/%d → %d POIs"
+            (chunk_idx + 1) total (List.length pois));
+          List.iter (fun (p : poi) ->
+            match Store.insert_poi_merge store doc.hash chunk_idx p with
+            | None        -> ()
+            | Some poi_id ->
+              enqueue store queue doc doc_id (Task.GenerateDweet { poi_id });
+              if store.has_vec then
+                enqueue store queue doc doc_id (Task.EmbedPoi { poi_id })
+          ) pois)))
+
+  | Task.GenerateDweet { poi_id } ->
+    (match Store.get_poi_by_id store poi_id with
+    | None ->
+      failwith (Printf.sprintf "poi %d not found" poi_id)
+    | Some poi ->
+      let preview = if String.length poi.fact > 50
+                    then String.sub poi.fact 0 47 ^ "..."
+                    else poi.fact in
+      log doc.file_name "generate" (Printf.sprintf "poi %d  \"%s\"" poi_id preview);
+      with_llm_slot ~llm_active_docs llm_pool ~doc_id (fun slot ->
+        let cfg = { cfg with ollama_url = slot.slot_url; llm_model = slot.slot_model } in
+        let out_lang = resolve_lang cfg (Store.get_doc_lang store task.doc_id) in
+        match Generate.generate_dweet ~env ~sw ~cfg
+                ~source_doc:doc.file_name ~lang:out_lang poi with
+        | None ->
+          log doc.file_name "generate" (Printf.sprintf "poi %d FAILED" poi_id)
+        | Some d ->
+          let d' = Store.insert_dweet store ~poi_id d in
+          on_dweet d'))
+
+  | Task.EmbedPoi { poi_id } ->
+    if not store.has_vec then
+      log doc.file_name "embed" "sqlite-vec unavailable, skipping"
+    else begin
+      match Store.get_poi_by_id store poi_id with
+      | None -> failwith (Printf.sprintf "poi %d not found" poi_id)
+      | Some poi ->
+        log doc.file_name "embed" (Printf.sprintf "poi %d" poi_id);
+        with_llm_slot ~llm_active_docs llm_pool ~doc_id (fun slot ->
+          let text = poi.fact ^ " " ^ poi.why in
+          match Ollama.embed ~env ~sw ~base_url:slot.slot_url
+                  ~model:cfg.embed_model text with
+          | Error e -> Printf.eprintf "  embed error: %s\n%!" e
+          | Ok vec  -> Store.upsert_poi_vec store poi_id (Generate.floats_to_json vec))
+    end
+
+  | Task.Synthesize { poi_id } ->
+    let companion_ids = Store.find_same_doc_companions store poi_id ~limit:6 in
+    let all_ids = poi_id :: companion_ids in
+    let id_sources = List.filter_map (fun id ->
+      match Store.get_poi_chunk store id with
+      | None -> None
+      | Some (p, chunk, name) -> Some (id, p, chunk, name)
+    ) all_ids in
+    if List.length id_sources < 2 then
+      log doc.file_name "synthesize"
+        (Printf.sprintf "poi %d — not enough source POIs (%d), skipping"
+           poi_id (List.length id_sources))
+    else begin
+      let sources     = List.map (fun (_, p, c, n) -> (p, c, n)) id_sources in
+      let source_ids  = List.map (fun (id, _, _, _) -> id) id_sources in
+      let unique_docs = List.map (fun (_, _, _, n) -> n) id_sources
+                        |> List.sort_uniq String.compare in
+      log doc.file_name "synthesize"
+        (Printf.sprintf "poi %d × %d sources / %d docs"
+           poi_id (List.length sources) (List.length unique_docs));
+      with_llm_slot ~llm_active_docs llm_pool ~doc_id (fun slot ->
+        let cfg = { cfg with ollama_url = slot.slot_url; llm_model = slot.slot_model } in
+        let out_lang = resolve_lang cfg (Store.get_doc_lang store doc_id) in
+        match Generate.generate_synthesis ~env ~sw ~cfg ~lang:out_lang sources with
+        | Error reason ->
+          log doc.file_name "synthesize"
+            (Printf.sprintf "poi %d FAILED: %s" poi_id reason)
+        | Ok s ->
+          let s' = Store.insert_synthesis store
+            ~source_pois:source_ids ~source_docs:unique_docs s in
+          Store.mark_poi_synthesized store poi_id;
+          on_synthesis s';
+          log doc.file_name "synthesize"
+            (Printf.sprintf "saved synthesis %d" s'.Types.id))
+    end
+
+(* --- Worker fiber: pop -> execute -> mark done -> check completion --- *)
+
+let enqueue_repass ~store ~queue ~log_fn doc doc_id =
+  match Store.get_doc_text store doc.Types.hash with
+  | None -> ()
+  | Some text ->
+    let chunks = Generate.chunk_text text in
+    let total  = List.length chunks in
+    let pass   = Store.get_pass_count store doc.Types.hash in
+    Store.increment_pass_count store doc.Types.hash;
+    log ~log_fn doc.Types.file_name "re-pass"
+      (Printf.sprintf "pass %d — %d chunks" (pass + 1) total);
+    Store.with_transaction store (fun () ->
+      List.iteri (fun i _ ->
+        enqueue store queue doc doc_id (Task.CompileChunk { chunk_idx = i; total });
+        if i mod 10 = 0 then Eio.Fiber.yield ()
+      ) chunks)
+
+let worker ~env ~sw ~cfg ~store ~render_sem ~llm_pool ~fan_in_mutex ~queue ~on_dweet ~on_synthesis ~paused ~log_fn ~llm_active_docs =
+  let clock = Eio.Stdenv.clock env in
+  let rec loop () =
+    if !paused then (Eio.Time.sleep clock 0.5; loop ())
+    else
+    let (task : Task.t) = PQueue.pop queue clock in
+    (try
+      Store.mark_task_running store task.id;
+      execute ~env ~sw ~cfg ~store ~render_sem ~llm_pool
+        ~fan_in_mutex ~queue ~on_dweet ~on_synthesis ~log_fn ~llm_active_docs task;
+      Store.mark_task_done store task.id;
+      Eio.Mutex.lock fan_in_mutex;
+      Fun.protect ~finally:(fun () -> Eio.Mutex.unlock fan_in_mutex) (fun () ->
+        if Store.pending_task_count store task.doc_id = 0 then begin
+          PQueue.reset_boost_doc queue task.doc_id;
+          Store.set_doc_boost store task.doc_id 0;
+          enqueue_repass ~store ~queue ~log_fn task.doc task.doc_id
+        end)
+    with exn ->
+      let msg = Printexc.to_string exn in
+      log ~log_fn task.doc.file_name (Task.kind_name task.kind)
+        (Printf.sprintf "ERROR: %s" msg);
+      Store.mark_task_failed store task.id msg);
+    Eio.Fiber.yield ();
+    loop ()
+  in
+  loop ()
+
+(* --- Main entry point --- *)
+
+let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~paused ~bump_queue ~drop_queue ~reset_boost_queue ~strategy ~log_fn ~llm_active_docs =
+  let render_sem   = Eio.Semaphore.make 2 in
+  let llm_pool     = make_llm_pool cfg in
+  let fan_in_mutex = Eio.Mutex.create () in
+  let queue        = PQueue.create ~strategy in
+  let clock        = Eio.Stdenv.clock env in
+
+  Store.reset_running_tasks store;
+
+  let resume_rows = Store.load_pending_resume_rows store in
+  let resume_counts = Hashtbl.create 64 in
+  let resume_items = List.filter_map (fun (row : Store.resume_row) ->
+    match Task.kind_of_name_payload row.kind_str row.payload with
+    | None ->
+      Printf.eprintf "  resume: unknown task kind '%s'\n%!" row.kind_str;
+      None
+    | Some kind ->
+      let task : Task.t = { id = row.task_id; doc = row.doc; doc_id = row.doc_id; kind } in
+      let n = try Hashtbl.find resume_counts row.doc.file_name with Not_found -> 0 in
+      Hashtbl.replace resume_counts row.doc.file_name (n + 1);
+      Some (row.doc_id, task)
+  ) resume_rows in
+  PQueue.bulk_load queue resume_items;
+  Hashtbl.iter (fun name count ->
+    log ~log_fn name "resume" (Printf.sprintf "%d tasks" count)
+  ) resume_counts;
+  Store.get_all_boosts store |> List.iter (fun (doc_id, boost) ->
+    if boost < 0 then PQueue.bump_doc queue doc_id
+    else PQueue.drop_doc queue doc_id);
+
+  let watcher () =
+    let known = Hashtbl.create 64 in
+    let rec loop () =
+      let ids     = backend.Backend.list_docs () in
+      let new_ids = List.filter (fun id -> not (Hashtbl.mem known id)) ids in
+      if not !paused then begin
+        List.iter (fun id ->
+          let path = backend.Backend.fetch_doc id in
+          if not (Sys.file_exists path) then
+            Printf.eprintf "  watcher: fetch failed for %s, skipping\n%!" id
+          else
+          let doc  = { file_name = Filename.basename path
+                     ; file_path = path
+                     ; hash      = hash_file path } in
+          Store.insert_doc store doc;
+          (match Store.get_doc_id store doc.hash with
+          | None        -> ()
+          | Some doc_id ->
+            if not (Store.any_task_exists store doc_id) then begin
+              let size = (try (Unix.stat path).st_size with _ -> 0) in
+              enqueue store queue doc doc_id Task.Extract;
+              Store.update_doc_status store doc.hash "processing";
+              log ~log_fn doc.file_name "queued" (fmt_size size)
+            end)
+        ) new_ids;
+        List.iter (fun id -> Hashtbl.replace known id ()) new_ids;
+        (* Drain bump/drop/reset requests *)
+        let bumps  = !bump_queue        in bump_queue        := [];
+        let drops  = !drop_queue        in drop_queue        := [];
+        let resets = !reset_boost_queue in reset_boost_queue := [];
+        List.iter (fun id -> PQueue.bump_doc       queue id; Store.set_doc_boost store id (-1000)) bumps;
+        List.iter (fun id -> PQueue.drop_doc       queue id; Store.set_doc_boost store id   1000 ) drops;
+        List.iter (fun id -> PQueue.reset_boost_doc queue id; Store.set_doc_boost store id  0    ) resets;
+        (* Re-enqueue CompileChunk tasks for docs flagged for correction *)
+        let flagged = Store.docs_needing_recompile store in
+        List.iter (fun (doc_id, doc) ->
+          Store.set_needs_recompile store doc.hash false;
+          Store.update_doc_status store doc.hash "processing";
+          enqueue_repass ~store ~queue ~log_fn doc doc_id
+        ) flagged
+      end;
+      Eio.Time.sleep clock 5.0;
+      loop ()
+    in
+    loop ()
+  in
+
+  let synth_loop () =
+    let interval = 300.0 in
+    let rec loop () =
+      Eio.Time.sleep clock interval;
+      if not !paused then begin
+        let seeds = Store.find_synthesis_seeds store ~limit:5 in
+        if seeds <> [] then
+          log ~log_fn "(synthesis)" "synth-loop"
+            (Printf.sprintf "enqueuing %d seeds" (List.length seeds));
+        List.iter (fun (seed_poi_id, seed_doc_id) ->
+          match Store.get_doc_by_id store seed_doc_id with
+          | None -> ()
+          | Some seed_doc ->
+            enqueue store queue seed_doc seed_doc_id
+              (Task.Synthesize { poi_id = seed_poi_id })
+        ) seeds
+      end;
+      loop ()
+    in
+    loop ()
+  in
+
+  let make_worker () =
+    worker ~env ~sw ~cfg ~store ~render_sem ~llm_pool ~fan_in_mutex ~queue ~on_dweet ~on_synthesis ~paused ~log_fn ~llm_active_docs
+  in
+  Eio.Fiber.all [watcher; synth_loop; make_worker; make_worker; make_worker]

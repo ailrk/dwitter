@@ -1,0 +1,15 @@
+.env
+.exrc
+.profile
+_cache/
+_site/
+_build/
+result
+result/
+release/
+*.install
+*.merlin
+*.byte
+*.native
+profile*
+tags/

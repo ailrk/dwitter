@@ -1,0 +1,16 @@
+(library
+ (name dwitter)
+ (modules backend generate http_client http_server s3 task ocr ollama pipeline poster server store types)
+ (flags (:standard -w -32))
+ (libraries
+  eio
+  eio.unix
+  yojson
+  ppx_deriving_yojson.runtime
+  base64
+  digestif
+  ssl
+  sqlite3
+  str)
+ (preprocess
+  (pps ppx_deriving_yojson ppx_deriving.show ppx_deriving.eq)))

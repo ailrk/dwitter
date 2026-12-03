@@ -1,0 +1,772 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Dwitter</title>
+<link rel="stylesheet" href="/katex/katex.min.css">
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  background: #f7f4ef;
+  color: #1a1a1a;
+  font-family: Georgia, "Times New Roman", serif;
+  min-height: 100vh;
+}
+
+.page {
+  max-width: 680px;
+  margin: 0 auto;
+  padding: 0 0 80px;
+}
+
+/* ---- Header ---- */
+
+header {
+  position: sticky;
+  top: 0;
+  background: rgba(247, 244, 239, 0.94);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-bottom: 1px solid #ddd8d0;
+  padding: 14px 24px;
+  min-height: 56px;
+  z-index: 10;
+}
+
+.header-inner {
+  max-width: 680px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+header h1 {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.5px;
+  color: #1a1a1a;
+}
+
+/* ---- Feed ---- */
+
+.new-banner {
+  display: none;
+  text-align: center;
+  padding: 12px;
+  color: #5a7a5a;
+  cursor: pointer;
+  font-size: 14px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  border-bottom: 1px solid #ddd8d0;
+  background: #eef2ee;
+  transition: background 0.15s;
+  user-select: none;
+}
+
+.new-banner:hover { background: #e4ebe4; }
+.new-banner.visible { display: block; }
+
+.dweet {
+  padding: 28px 24px 22px;
+  border-bottom: 1px solid #ddd8d0;
+  transition: background 0.12s;
+}
+
+.dweet:hover { background: #f1ede7; }
+
+.dweet.new-item { animation: slidein 0.2s ease; }
+
+@keyframes slidein {
+  from { opacity: 0; transform: translateY(-8px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+.dweet-source {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 12px;
+  color: #999;
+  margin-bottom: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.dweet-source:hover { color: #666; }
+
+.dweet-content {
+  font-size: 16px;
+  line-height: 1.75;
+  margin-bottom: 16px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: #1a1a1a;
+}
+
+.dweet-content strong {
+  font-weight: 700;
+  color: #111;
+}
+
+.dweet-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.tags { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.tag {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 12px;
+  color: #7a6a52;
+  background: #ede8df;
+  padding: 3px 8px;
+  border-radius: 3px;
+}
+
+.tag:hover { background: #e0d8cc; cursor: pointer; }
+
+.dweet-diagram {
+  margin: 14px 0 10px;
+  padding: 16px;
+  background: #f5f0e8;
+  border-radius: 6px;
+  overflow-x: auto;
+}
+.dweet-diagram svg {
+  display: block;
+  width: 100% !important;
+  height: auto !important;
+  max-width: none !important;
+}
+
+.dweet-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.meta {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 12px;
+  color: #aaa;
+}
+
+.sentinel {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 64px;
+  color: #aaa;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 13px;
+}
+
+.spinner {
+  width: 20px;
+  height: 20px;
+  border: 2px solid #ddd8d0;
+  border-top-color: #aaa;
+  border-radius: 50%;
+  animation: spin 0.75s linear infinite;
+}
+
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.empty {
+  padding: 80px 24px;
+  text-align: center;
+}
+
+.empty h2 { font-size: 24px; font-weight: 700; margin-bottom: 10px; }
+
+.empty p {
+  color: #999;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+/* ---- Synthesis label ---- */
+
+.synthesis-label {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: #6a4a9a;
+  margin-bottom: 10px;
+}
+
+/* ---- Filter bar ---- */
+
+.filter-bar {
+  position: sticky;
+  top: 56px;
+  z-index: 9;
+  background: rgba(247, 244, 239, 0.94);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-bottom: 1px solid #ddd8d0;
+  padding: 7px 24px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 36px;
+}
+
+/* ---- Shared control base ---- */
+.filter-type-btn, .random-btn, .filter-search-input {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 13px;
+  padding: 5px 14px;
+  border: 1px solid #ccc8c0;
+  border-radius: 20px;
+  background: transparent;
+  color: #666;
+  cursor: pointer;
+  outline: none;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.filter-type-btn { color: #888; }
+.filter-type-btn:hover { background: #ede9e1; color: #333; }
+.filter-type-btn.active { background: #1a1a1a; color: #f7f4ef; border-color: #1a1a1a; }
+
+.filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 12px;
+  padding: 2px 6px 2px 8px;
+  border-radius: 10px;
+  border: 1px solid #d8d0c4;
+  background: #ede8df;
+  color: #7a6a52;
+}
+
+.chip-remove {
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  color: #aaa;
+  font-size: 14px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+}
+.chip-remove:hover { color: #bf3a3a; }
+
+.filter-clear {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 12px;
+  color: #aaa;
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+.filter-clear:hover { color: #bf3a3a; }
+
+.random-btn { color: #9a6a30; border-color: #c8a060; margin-left: auto; }
+.random-btn:hover  { background: #f2e8d5; }
+.random-btn.active { background: #edd8b5; border-color: #b88040; color: #7a4a20; }
+
+.filter-search-wrap { position: relative; }
+.filter-search-input { color: #333; width: 150px; transition: border-color 0.15s, width 0.2s, background 0.15s; }
+.filter-search-input:focus { border-color: #aaa; width: 200px; }
+.filter-search-input::placeholder { color: #bbb; }
+.filter-search-dropdown {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  min-width: 230px;
+  background: #fff;
+  border: 1px solid #d4cfc8;
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.12);
+  z-index: 200;
+  padding: 4px 0;
+  max-height: 280px;
+  overflow-y: auto;
+}
+.fsd-section { padding: 6px 12px 2px; font-size: 11px; color: #aaa; text-transform: uppercase; letter-spacing: 0.06em; user-select: none; }
+.fsd-item { padding: 6px 14px; font-size: 13px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fsd-item:hover { background: #f5f1eb; }
+.fsd-tag { color: #7a5500; }
+.fsd-doc { color: #333; }
+.fsd-empty { padding: 10px 14px; font-size: 13px; color: #bbb; }
+
+.random-spotlight {
+  border-top: 2px solid #c8a060;
+  border-bottom: 2px solid #c8a060;
+  background: #fdf8f0;
+  position: relative;
+}
+
+.random-dismiss {
+  position: absolute;
+  top: 10px;
+  right: 14px;
+  background: none;
+  border: none;
+  font-size: 20px;
+  line-height: 1;
+  color: #bbb;
+  cursor: pointer;
+  z-index: 1;
+}
+.random-dismiss:hover { color: #555; }
+
+.share-btn {
+  font-size: 12px;
+  color: #ccc;
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 0;
+  line-height: 1;
+  transition: color 0.15s;
+  user-select: none;
+}
+.share-btn:hover  { color: #888; }
+.share-btn.copied { color: #3a8a3a; }
+
+.shared-item {
+  background: #fdf6ec;
+  border-left: 3px solid #d4a86a;
+  padding-left: 21px;
+}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="header-inner">
+    <h1>Dwitter</h1>
+  </div>
+</header>
+
+<div class="page">
+  <div class="filter-bar">
+    <div class="filter-search-wrap">
+      <input id="filter-search-input" class="filter-search-input" type="search"
+             placeholder="search titles & tags…"
+             oninput="onFilterSearch(this.value)"
+             onblur="scheduleSearchClose()">
+      <div id="filter-search-dropdown" class="filter-search-dropdown" style="display:none"></div>
+    </div>
+    <button id="filter-synth" class="filter-type-btn" onclick="toggleTypeFilter('synthesis')">synthesis</button>
+    <button id="filter-dweet" class="filter-type-btn" onclick="toggleTypeFilter('dweet')">dweets only</button>
+    <div id="filter-chips"></div>
+    <button id="filter-clear" class="filter-clear" style="display:none" onclick="clearFilters()">× clear</button>
+    <button class="random-btn" onclick="pickRandom()">random</button>
+  </div>
+  <div id="banner" class="new-banner"></div>
+  <div id="random-spotlight" style="display:none"></div>
+  <div id="list"></div>
+  <div id="sentinel" class="sentinel"><div class="spinner"></div></div>
+</div>
+
+<script src="/katex/katex.min.js"></script>
+<script src="/katex/contrib/auto-render.min.js"></script>
+<script src="/mermaid.min.js"></script>
+<script>
+
+mermaid.initialize({ startOnLoad: false, theme: 'neutral' });
+
+function esc(s) {
+  return String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function reltime(ts) {
+  const s = Math.floor(Date.now() / 1000 - ts);
+  if (s < 5)      return 'just now';
+  if (s < 60)     return s + 's ago';
+  if (s < 3600)   return Math.floor(s / 60) + 'm ago';
+  if (s < 86400)  return Math.floor(s / 3600) + 'h ago';
+  return new Date(ts * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+// ---- Filters ----
+
+const filters = { type: null, tags: new Set(), docs: new Set() };
+
+function hasActiveFilters() {
+  return filters.type !== null || filters.tags.size > 0 || filters.docs.size > 0;
+}
+
+function filtersToQuery() {
+  const params = [];
+  if (filters.type) params.push('type=' + encodeURIComponent(filters.type));
+  if (filters.tags.size > 0)
+    params.push('tags=' + [...filters.tags].map(encodeURIComponent).join(','));
+  if (filters.docs.size > 0)
+    params.push('docs=' + [...filters.docs].map(encodeURIComponent).join(','));
+  return params.length ? '&' + params.join('&') : '';
+}
+
+function resetFeed() {
+  offset = 0;
+  exhausted = false;
+  loading = false;
+  incoming.length = 0;
+  incomingCount = 0;
+  banner.classList.remove('visible');
+  list.innerHTML = '';
+  sentinel.innerHTML = '<div class="spinner"></div>';
+  loadMore();
+}
+
+function toggleTypeFilter(t) {
+  filters.type = filters.type === t ? null : t;
+  renderFilterBar();
+  resetFeed();
+}
+
+function addTagFilter(tag) {
+  if (filters.tags.has(tag)) return;
+  filters.tags.add(tag);
+  renderFilterBar();
+  resetFeed();
+}
+
+function addDocFilter(doc) {
+  if (filters.docs.has(doc)) return;
+  filters.docs.add(doc);
+  renderFilterBar();
+  resetFeed();
+}
+
+function removeTagFilter(tag) {
+  filters.tags.delete(tag);
+  renderFilterBar();
+  resetFeed();
+}
+
+function removeDocFilter(doc) {
+  filters.docs.delete(doc);
+  renderFilterBar();
+  resetFeed();
+}
+
+function clearFilters() {
+  filters.type = null;
+  filters.tags.clear();
+  filters.docs.clear();
+  renderFilterBar();
+  resetFeed();
+}
+
+function renderFilterBar() {
+  document.getElementById('filter-synth').classList.toggle('active', filters.type === 'synthesis');
+  document.getElementById('filter-dweet').classList.toggle('active', filters.type === 'dweet');
+  const tagChips = [...filters.tags].map(t =>
+    `<span class="filter-chip">#${esc(t)}<button class="chip-remove" onclick="removeTagFilter('${esc(t)}')">×</button></span>`
+  );
+  const docChips = [...filters.docs].map(d =>
+    `<span class="filter-chip">${esc(d)}<button class="chip-remove" onclick="removeDocFilter('${esc(d)}')">×</button></span>`
+  );
+  document.getElementById('filter-chips').innerHTML = tagChips.concat(docChips).join('');
+  document.getElementById('filter-clear').style.display = hasActiveFilters() ? '' : 'none';
+}
+
+// ---- Content rendering ----
+
+const katexOpts = {
+  delimiters: [
+    { left: '$$', right: '$$', display: true  },
+    { left: '\\(', right: '\\)', display: false },
+    { left: '\\[', right: '\\]', display: true  },
+    { left: '$',  right: '$',  display: false  },
+  ],
+  preProcess: text => text.replace(/\$(\d[\d,\.]*)/g, '\\$$1'),
+  throwOnError: false,
+};
+
+function renderInline(text) {
+  let s = esc(text);
+  s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+  return s;
+}
+
+function buildContentHtml(content) {
+  const regex = /```mermaid\s*([\s\S]*?)```/g;
+  let result = '';
+  let last = 0;
+  let match;
+  while ((match = regex.exec(content)) !== null) {
+    if (match.index > last) result += renderInline(content.slice(last, match.index));
+    result += `<div class="dweet-diagram"><div class="mermaid">${esc(match[1].trim())}</div></div>`;
+    last = match.index + match[0].length;
+  }
+  if (last < content.length) result += renderInline(content.slice(last));
+  return result;
+}
+
+function applyRendering(el) {
+  const contentEl = el.querySelector('.dweet-content');
+  if (contentEl) renderMathInElement(contentEl, katexOpts);
+  const nodes = Array.from(el.querySelectorAll('.mermaid'));
+  if (nodes.length) mermaid.run({ nodes });
+}
+
+function shareUrl(type, id) {
+  return location.origin + '/?id=' + id + (type === 'synthesis' ? '&type=synthesis' : '');
+}
+
+function copyShare(btn, type, id) {
+  navigator.clipboard.writeText(shareUrl(type, id)).then(() => {
+    btn.textContent = '✓';
+    btn.classList.add('copied');
+    setTimeout(() => { btn.textContent = '⤢'; btn.classList.remove('copied'); }, 1500);
+  });
+}
+
+function renderDweet(d, prepend) {
+  const el = document.createElement('div');
+  el.className = 'dweet' + (prepend ? ' new-item' : '');
+
+  const tags = (d.tags || []).map(t =>
+    `<span class="tag" onclick="addTagFilter('${esc(t)}')">#${esc(t)}</span>`
+  ).join('');
+  const src = d.source_doc
+    ? d.source_doc.replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '')
+    : '';
+
+  el.innerHTML = `
+    ${src ? `<div class="dweet-source" onclick="addDocFilter('${esc(src)}')">${esc(src)}</div>` : ''}
+    <div class="dweet-content">${buildContentHtml(d.content)}</div>
+    ${d.diagram ? `<div class="dweet-diagram"><div class="mermaid">${esc(d.diagram)}</div></div>` : ''}
+    <div class="dweet-footer">
+      <div class="tags">${tags}</div>
+      <div class="dweet-actions">
+        <div class="meta">${reltime(d.created_at)}</div>
+        <button class="share-btn" title="Copy link" onclick="copyShare(this,'dweet',${d.id})">⤢</button>
+      </div>
+    </div>
+  `;
+  return el;
+}
+
+function renderSynthesis(s) {
+  const el = document.createElement('div');
+  el.className = 'dweet';
+
+  const tags = (s.tags || []).map(t =>
+    `<span class="tag" onclick="addTagFilter('${esc(t)}')">#${esc(t)}</span>`
+  ).join('');
+  const docsHtml = (s.source_docs || []).map(d => {
+    const name = d.replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '');
+    return `<span onclick="addDocFilter('${esc(name)}')">${esc(name)}</span>`;
+  }).join(' · ');
+
+  el.innerHTML = `
+    <div class="synthesis-label">synthesis</div>
+    ${docsHtml ? `<div class="dweet-source">${docsHtml}</div>` : ''}
+    <div class="dweet-content">${buildContentHtml(s.content)}</div>
+    ${s.diagram ? `<div class="dweet-diagram"><div class="mermaid">${esc(s.diagram)}</div></div>` : ''}
+    <div class="dweet-footer">
+      <div class="tags">${tags}</div>
+      <div class="dweet-actions">
+        <div class="meta">${reltime(s.created_at)}</div>
+        <button class="share-btn" title="Copy link" onclick="copyShare(this,'synthesis',${s.id})">⤢</button>
+      </div>
+    </div>
+  `;
+  return el;
+}
+
+function renderItem(item, prepend) {
+  return item.type === 'synthesis' ? renderSynthesis(item) : renderDweet(item, prepend);
+}
+
+// ---- Feed ----
+
+const LIMIT     = 20;
+let   offset    = 0;
+let   loading   = false;
+let   exhausted = false;
+const incoming  = [];
+let   incomingCount = 0;
+
+const list     = document.getElementById('list');
+const sentinel = document.getElementById('sentinel');
+const banner   = document.getElementById('banner');
+
+async function loadMore() {
+  if (loading || exhausted) return;
+  loading = true;
+  try {
+    const res  = await fetch(`/api/feed?offset=${offset}&limit=${LIMIT}${filtersToQuery()}`);
+    const data = await res.json();
+
+    if (data.length === 0) {
+      exhausted = true;
+      sentinel.innerHTML = offset === 0 ? '' : '<span>All caught up</span>';
+      if (offset === 0) {
+        list.innerHTML = `
+          <div class="empty">
+            <h2>Nothing here yet</h2>
+            <p>Content is on its way.</p>
+          </div>`;
+      }
+      return;
+    }
+
+    data.forEach(d => { const el = renderItem(d, false); list.appendChild(el); applyRendering(el); });
+    offset += data.length;
+    if (data.length < LIMIT) {
+      exhausted = true;
+      sentinel.innerHTML = '<span>All caught up</span>';
+    }
+  } catch {
+    sentinel.innerHTML = '<span>Failed to load — retrying…</span>';
+    setTimeout(() => {
+      sentinel.innerHTML = '<div class="spinner"></div>';
+      loading = false;
+      loadMore();
+    }, 3000);
+    return;
+  }
+  loading = false;
+}
+
+const io = new IntersectionObserver(entries => {
+  if (entries[0].isIntersecting) loadMore();
+}, { rootMargin: '300px' });
+io.observe(sentinel);
+
+const es = new EventSource('/api/stream');
+es.onmessage = e => {
+  const msg = JSON.parse(e.data);
+  if (msg.type !== 'dweet' && msg.type !== 'synthesis') return;
+  if (filters.type && msg.type !== filters.type) return;
+  incoming.unshift(msg);
+  incomingCount++;
+  banner.textContent = `${incomingCount} new item${incomingCount !== 1 ? 's' : ''} — click to show`;
+  banner.classList.add('visible');
+};
+
+banner.addEventListener('click', () => {
+  incoming.forEach(msg => { const el = renderItem(msg, true); list.prepend(el); applyRendering(el); });
+  offset += incomingCount;
+  incoming.length = 0;
+  incomingCount = 0;
+  banner.classList.remove('visible');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+});
+
+// ---- Random ----
+
+function dismissRandom() {
+  const spot = document.getElementById('random-spotlight');
+  const btn  = document.querySelector('.random-btn');
+  spot.style.display = 'none';
+  if (btn) btn.classList.remove('active');
+}
+
+async function loadSharedItem() {
+  const params = new URLSearchParams(location.search);
+  const id   = params.get('id');
+  const type = params.get('type') || 'dweet';
+  if (!id) return;
+  try {
+    const item = await fetch(`/api/item?id=${encodeURIComponent(id)}&type=${encodeURIComponent(type)}`).then(r => r.json());
+    if (!item || item.error) return;
+    const spot = document.getElementById('random-spotlight');
+    const el   = renderItem(item, false);
+    el.classList.add('shared-item');
+    spot.innerHTML = '';
+    spot.appendChild(el);
+    applyRendering(el);
+    spot.style.display = '';
+  } catch { /* ignore */ }
+}
+loadSharedItem();
+
+async function pickRandom() {
+  const spot = document.getElementById('random-spotlight');
+  const btn  = document.querySelector('.random-btn');
+  if (spot.style.display !== 'none') { dismissRandom(); return; }
+  try {
+    const item = await fetch('/api/random').then(r => r.json());
+    if (!item) return;
+    const el = renderItem(item, false);
+    spot.innerHTML = '';
+    spot.appendChild(el);
+    applyRendering(el);
+    spot.style.display = '';
+    if (btn) btn.classList.add('active');
+    spot.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  } catch { /* ignore */ }
+}
+
+let _filterSearchTimer = null;
+
+function onFilterSearch(q) {
+  clearTimeout(_filterSearchTimer);
+  const drop = document.getElementById('filter-search-dropdown');
+  if (q.trim().length < 2) { drop.style.display = 'none'; return; }
+  _filterSearchTimer = setTimeout(() => doFilterSearch(q.trim()), 200);
+}
+
+async function doFilterSearch(q) {
+  const drop = document.getElementById('filter-search-dropdown');
+  try {
+    const res  = await fetch('/api/filter-search?q=' + encodeURIComponent(q));
+    const data = await res.json();
+    renderFilterSearchResults(data, drop);
+  } catch { drop.style.display = 'none'; }
+}
+
+function renderFilterSearchResults({docs, tags}, drop) {
+  if (!docs.length && !tags.length) {
+    drop.innerHTML = '<div class="fsd-empty">no matches</div>';
+    drop.style.display = '';
+    return;
+  }
+  let html = '';
+  if (docs.length) {
+    html += '<div class="fsd-section">titles</div>';
+    docs.forEach(d => {
+      const name = d.replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '');
+      html += `<div class="fsd-item fsd-doc" onmousedown="addDocFilter('${esc(d)}');closeFilterSearch()">📄 ${esc(name)}</div>`;
+    });
+  }
+  if (tags.length) {
+    html += '<div class="fsd-section">tags</div>';
+    tags.forEach(t => {
+      html += `<div class="fsd-item fsd-tag" onmousedown="addTagFilter('${esc(t)}');closeFilterSearch()"># ${esc(t)}</div>`;
+    });
+  }
+  drop.innerHTML = html;
+  drop.style.display = '';
+}
+
+function closeFilterSearch() {
+  document.getElementById('filter-search-dropdown').style.display = 'none';
+  document.getElementById('filter-search-input').value = '';
+}
+
+function scheduleSearchClose() {
+  setTimeout(closeFilterSearch, 150);
+}
+</script>
+</body>
+</html>

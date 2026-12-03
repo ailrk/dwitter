@@ -1,0 +1,1834 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Dwitter — Admin</title>
+<link rel="stylesheet" href="/katex/katex.min.css">
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  background: #f7f4ef;
+  color: #1a1a1a;
+  font-family: Georgia, "Times New Roman", serif;
+  min-height: 100vh;
+}
+
+.page {
+  max-width: 680px;
+  margin: 0 auto;
+  padding: 0 0 80px;
+}
+
+/* ---- Header ---- */
+
+header {
+  position: sticky;
+  top: 0;
+  background: rgba(247, 244, 239, 0.94);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-bottom: 1px solid #ddd8d0;
+  padding: 14px 24px;
+  min-height: 56px;
+  z-index: 10;
+}
+
+.header-inner {
+  max-width: 680px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+header h1 {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.5px;
+  color: #1a1a1a;
+}
+
+.nav { display: flex; gap: 4px; }
+
+/* ---- Shared control base (all toolbar buttons + search inputs) ---- */
+.nav-btn, .sort-btn, .strategy-btn, .pause-btn,
+.filter-type-btn, .more-btn, .random-btn,
+.pipeline-search, .filter-search-input {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 13px;
+  padding: 5px 14px;
+  border: 1px solid #ccc8c0;
+  border-radius: 20px;
+  background: transparent;
+  color: #666;
+  cursor: pointer;
+  outline: none;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.nav-btn:hover { background: #ede9e1; color: #333; }
+.nav-btn.active { background: #1a1a1a; color: #f7f4ef; border-color: #1a1a1a; }
+
+/* ---- Feed ---- */
+
+.new-banner {
+  display: none;
+  text-align: center;
+  padding: 12px;
+  color: #5a7a5a;
+  cursor: pointer;
+  font-size: 14px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  border-bottom: 1px solid #ddd8d0;
+  background: #eef2ee;
+  transition: background 0.15s;
+  user-select: none;
+}
+
+.new-banner:hover { background: #e4ebe4; }
+.new-banner.visible { display: block; }
+
+.dweet {
+  padding: 28px 24px 22px;
+  border-bottom: 1px solid #ddd8d0;
+  transition: background 0.12s;
+}
+
+.dweet:hover { background: #f1ede7; }
+
+.dweet.new-item { animation: slidein 0.2s ease; }
+
+@keyframes slidein {
+  from { opacity: 0; transform: translateY(-8px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+.dweet-source {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 12px;
+  color: #999;
+  margin-bottom: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.dweet-source:hover { color: #666; }
+
+.dweet-content {
+  font-size: 16px;
+  line-height: 1.75;
+  margin-bottom: 16px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: #1a1a1a;
+}
+
+.dweet-content strong {
+  font-weight: 700;
+  color: #111;
+}
+
+.dweet-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.tags { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.tag {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 12px;
+  color: #7a6a52;
+  background: #ede8df;
+  padding: 3px 8px;
+  border-radius: 3px;
+}
+
+.tag:hover { background: #e0d8cc; cursor: pointer; }
+
+.dweet-diagram {
+  margin: 14px 0 10px;
+  padding: 16px;
+  background: #f5f0e8;
+  border-radius: 6px;
+  overflow-x: auto;
+}
+.dweet-diagram svg {
+  display: block;
+  width: 100% !important;
+  height: auto !important;
+  max-width: none !important;
+}
+
+.dweet-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.meta {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 12px;
+  color: #aaa;
+}
+
+.flag-btn {
+  font-size: 13px;
+  color: #ddd;
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 0;
+  line-height: 1;
+  transition: color 0.15s;
+  user-select: none;
+}
+
+.flag-btn:hover { color: #bf3a3a; }
+
+.sentinel {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 64px;
+  color: #aaa;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 13px;
+}
+
+.spinner {
+  width: 20px;
+  height: 20px;
+  border: 2px solid #ddd8d0;
+  border-top-color: #aaa;
+  border-radius: 50%;
+  animation: spin 0.75s linear infinite;
+}
+
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.empty {
+  padding: 80px 24px;
+  text-align: center;
+}
+
+.empty h2 { font-size: 24px; font-weight: 700; margin-bottom: 10px; }
+
+.empty p {
+  color: #999;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+/* ---- Stats ---- */
+
+.stats-section {
+  padding: 22px 24px 18px;
+  border-bottom: 1px solid #ddd8d0;
+}
+
+.stats-heading {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: #aaa;
+  margin-bottom: 14px;
+}
+
+.stat-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: 5px 0;
+  border-bottom: 1px solid #f0ece6;
+}
+.stat-row:last-child { border-bottom: none; }
+
+.stat-label {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 14px;
+  color: #555;
+}
+
+.stat-value {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: #1a1a1a;
+  min-width: 48px;
+  text-align: right;
+}
+.stat-value.zero { color: #ccc; font-weight: 400; }
+.stat-value.warn { color: #bf3a3a; }
+.stat-value.active { color: #2a7abf; }
+
+/* ---- Pipeline ---- */
+
+.pipeline-header {
+  position: sticky;
+  top: 56px;
+  z-index: 9;
+  background: rgba(247, 244, 239, 0.94);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-bottom: 1px solid #ddd8d0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 7px 24px;
+  min-height: 36px;
+}
+
+.pipeline-summary {
+  flex: 1;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 12px;
+  color: #aaa;
+  letter-spacing: 0.3px;
+}
+
+.pause-btn { font-weight: 600; border: none; flex-shrink: 0; }
+.pause-btn:hover { opacity: 0.8; }
+.pause-btn.running  { color: #7a1818; background: #f5d5d5; }
+.pause-btn.paused   { color: #1a5a1a; background: #d5f0d5; }
+
+.serve-mode-banner {
+  padding: 100px 24px 80px;
+  text-align: center;
+}
+.serve-mode-banner .serve-icon {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  border: 2px solid #c8b8a0;
+  margin: 0 auto 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.serve-mode-banner .serve-icon::after {
+  content: '';
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #c8b8a0;
+}
+.serve-mode-banner h2 {
+  font-size: 22px;
+  font-weight: 700;
+  color: #1a1a1a;
+  letter-spacing: -0.3px;
+  margin-bottom: 10px;
+}
+.serve-mode-banner p {
+  color: #999;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 15px;
+  line-height: 1.6;
+  max-width: 320px;
+  margin: 0 auto;
+}
+
+.job-card {
+  padding: 18px 24px 16px;
+  border-bottom: 1px solid #ddd8d0;
+  transition: background 0.12s;
+}
+
+.job-card:hover { background: #f1ede7; }
+
+.job-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  margin-bottom: 10px;
+}
+
+.job-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.dot-active   { background: #2a7abf; animation: blink 1.4s ease infinite; }
+.dot-ready    { background: #c8c0b4; }
+.dot-done     { background: #3a8a3a; }
+.dot-failed   { background: #bf3a3a; }
+
+@keyframes blink {
+  0%, 100% { opacity: 1; }
+  50%       { opacity: 0.35; }
+}
+
+.job-name {
+  flex: 1 1 calc(100% - 24px);
+  font-size: 15px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.stage-badge {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 10px;
+  flex-shrink: 0;
+}
+
+.s-ready      { color: #888;    background: #ebe6e0; }
+.s-extract    { color: #888;    background: #ebe6e0; }
+.s-rendering  { color: #7a5500; background: #f2e8c0; }
+.s-ocring     { color: #7a5500; background: #f2e8c0; }
+.s-compiling  { color: #1a4a8a; background: #d5e6f5; }
+.s-generating   { color: #4a1a8a; background: #e5d5f5; }
+.s-embedding    { color: #1a5a8a; background: #d5e8f5; }
+.s-synthesizing { color: #6a4a9a; background: #ead5f5; }
+.s-done       { color: #1a5a1a; background: #d5f0d5; }
+.s-failed     { color: #7a1818; background: #f5d5d5; }
+
+.progress-track {
+  display: flex;
+  height: 3px;
+  background: #e5e0d8;
+  border-radius: 2px;
+  overflow: hidden;
+  margin-bottom: 9px;
+}
+
+.progress-seg {
+  height: 100%;
+  min-width: 2px;
+  transition: width 0.4s ease;
+}
+
+.p-ready      { background: #c8c0b4; }
+.p-extract    { background: #c8c0b4; }
+.p-rendering  { background: #c09010; animation: shimmer 1.4s ease infinite; }
+.p-ocring     { background: #c09010; animation: shimmer 1.4s ease infinite; }
+.p-compiling  { background: #2a7abf; }
+.p-generating   { background: #7a2abf; }
+.p-embedding    { background: #2a7abf; }
+.p-synthesizing { background: #6a2abf; animation: shimmer 1.4s ease infinite; }
+.p-done       { background: #3a8a3a; }
+.p-failed     { background: #bf3a3a; }
+
+@keyframes shimmer {
+  0%, 100% { opacity: 1; }
+  50%       { opacity: 0.5; }
+}
+
+.job-bottom {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 12px;
+  color: #999;
+}
+
+.job-detail { flex: 1; }
+
+.job-counts { color: #bbb; }
+
+.job-time { flex-shrink: 0; }
+
+.sort-btn:hover  { background: #ede9e1; color: #333; }
+.sort-btn.active { background: #1a1a1a; color: #f7f4ef; border-color: #1a1a1a; }
+
+.log-panel {
+  border-bottom: 1px solid #ddd8d0;
+  background: #1e1e1e;
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 8px 0;
+}
+
+.log-entry {
+  font-family: ui-monospace, "Cascadia Code", "Consolas", monospace;
+  font-size: 11px;
+  color: #c8c0b4;
+  padding: 1px 16px;
+  white-space: pre;
+  line-height: 1.5;
+}
+
+.pipeline-search { color: #333; width: 180px; transition: border-color 0.15s, width 0.2s, background 0.15s; }
+.pipeline-search:focus { border-color: #aaa; width: 240px; }
+.pipeline-search::placeholder { color: #bbb; }
+
+@media (max-width: 600px) {
+  .pipeline-header {
+    padding: 7px 16px;
+  }
+  .pipeline-summary { order: 1; flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  #sort-btn         { order: 2; }
+  #strategy-btn     { order: 3; }
+  #pause-btn        { order: 4; }
+  #pipeline-search  { order: 5; flex: 0 0 100%; width: 100%; transition: border-color 0.15s; font-size: 16px; }
+  #pipeline-search:focus { width: 100%; }
+
+  .job-card   { padding: 14px 16px 12px; }
+  .job-name   { font-size: 14px; }
+  .job-bottom { flex-wrap: wrap; gap: 2px 10px; }
+  .job-detail { flex: 1 1 100%; }
+}
+
+.strategy-btn { font-weight: 600; flex-shrink: 0; }
+.strategy-btn:hover { background: #ede9e1; color: #333; }
+
+.bump-btn, .drop-btn {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 10px;
+  border: 1px solid #c8c0b4;
+  background: transparent;
+  color: #888;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.2s, color 0.2s, border-color 0.2s;
+}
+.bump-btn:hover    { background: #1a1a1a; color: #f7f4ef; border-color: #1a1a1a; }
+.bump-btn:disabled { opacity: 0.5; cursor: default; }
+.bump-btn.bumped   { background: #3a8a3a; color: #fff; border-color: #3a8a3a; }
+.drop-btn:hover    { background: #7a1818; color: #f7f4ef; border-color: #7a1818; }
+.drop-btn:disabled { opacity: 0.5; cursor: default; }
+.drop-btn.dropped  { background: #888; color: #fff; border-color: #888; }
+
+.priority-num {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 10px;
+  color: #bbb;
+  flex-shrink: 0;
+}
+
+.boost-badge {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+.boost-badge.up   { background: #d5f0d5; color: #1a5a1a; }
+.boost-badge.down { background: #e8e4de; color: #888; }
+
+.queue-rank {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 11px;
+  font-weight: 700;
+  color: #2a7abf;
+  flex-shrink: 0;
+}
+
+.llm-badge {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  padding: 2px 7px;
+  border-radius: 8px;
+  background: #2a1a5a;
+  color: #c8b8f8;
+  flex-shrink: 0;
+  animation: blink 1.4s ease infinite;
+}
+
+@keyframes bump-flash {
+  0%   { background: #d5f0d5; }
+  100% { background: transparent; }
+}
+.job-card.bump-flash { animation: bump-flash 1.2s ease forwards; }
+
+.job-error {
+  margin-top: 6px;
+  font-family: ui-monospace, "Cascadia Code", monospace;
+  font-size: 11px;
+  color: #bf3a3a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.job-card.running-now {
+  border-left: 3px solid #2a7abf;
+  padding-left: 21px;
+  background: #f5f8fd;
+}
+.job-card.running-now:hover { background: #edf2fb; }
+
+.pipeline-section-label {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+  color: #aaa;
+  padding: 10px 24px 4px;
+  border-bottom: 1px solid #f0ece6;
+}
+
+/* ---- Synthesis label ---- */
+
+.synthesis-label {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: #6a4a9a;
+  margin-bottom: 10px;
+}
+
+/* ---- Filter bar ---- */
+
+.filter-bar {
+  position: sticky;
+  top: 56px;
+  z-index: 9;
+  background: rgba(247, 244, 239, 0.94);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-bottom: 1px solid #ddd8d0;
+  padding: 7px 24px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 36px;
+}
+
+.filter-type-btn { color: #888; }
+.filter-type-btn:hover { background: #ede9e1; color: #333; }
+.filter-type-btn.active { background: #1a1a1a; color: #f7f4ef; border-color: #1a1a1a; }
+
+.filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 12px;
+  padding: 2px 6px 2px 8px;
+  border-radius: 10px;
+  border: 1px solid #d8d0c4;
+  background: #ede8df;
+  color: #7a6a52;
+}
+
+.chip-remove {
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  color: #aaa;
+  font-size: 14px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+}
+.chip-remove:hover { color: #bf3a3a; }
+
+.random-btn { color: #9a6a30; border-color: #c8a060; margin-left: auto; }
+.random-btn:hover  { background: #f2e8d5; }
+.random-btn.active { background: #edd8b5; border-color: #b88040; color: #7a4a20; }
+
+.more-btn { color: #888; }
+.more-btn:hover    { background: #ede9e1; color: #333; }
+.more-btn:disabled { opacity: 0.4; cursor: default; }
+.more-btn.empty    { color: #ccc; border-color: #e0dcd6; }
+.more-btn.danger   { color: #bf3a3a; border-color: #d4a0a0; }
+.more-btn.danger:hover { background: #f5d5d5; color: #8a1818; border-color: #c07070; }
+
+.filter-search-wrap {
+  position: relative;
+}
+.filter-search-input { color: #333; width: 150px; transition: border-color 0.15s, width 0.2s, background 0.15s; }
+.filter-search-input:focus { border-color: #aaa; width: 200px; }
+.filter-search-input::placeholder { color: #bbb; }
+.filter-search-dropdown {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  min-width: 230px;
+  background: #fff;
+  border: 1px solid #d4cfc8;
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.12);
+  z-index: 200;
+  padding: 4px 0;
+  max-height: 280px;
+  overflow-y: auto;
+}
+.fsd-section {
+  padding: 6px 12px 2px;
+  font-size: 11px;
+  color: #aaa;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  user-select: none;
+}
+.fsd-item {
+  padding: 6px 14px;
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fsd-item:hover { background: #f5f1eb; }
+.fsd-tag { color: #7a5500; }
+.fsd-doc { color: #333; }
+.fsd-empty { padding: 10px 14px; font-size: 13px; color: #bbb; }
+
+.random-spotlight {
+  border-top: 2px solid #c8a060;
+  border-bottom: 2px solid #c8a060;
+  background: #fdf8f0;
+  position: relative;
+}
+
+.random-dismiss {
+  position: absolute;
+  top: 10px;
+  right: 14px;
+  background: none;
+  border: none;
+  font-size: 20px;
+  line-height: 1;
+  color: #bbb;
+  cursor: pointer;
+  z-index: 1;
+}
+.random-dismiss:hover { color: #555; }
+
+.share-btn {
+  font-size: 12px;
+  color: #ccc;
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 0;
+  line-height: 1;
+  transition: color 0.15s;
+  user-select: none;
+}
+.share-btn:hover  { color: #888; }
+.share-btn.copied { color: #3a8a3a; }
+
+.shared-item {
+  background: #fdf6ec;
+  border-left: 3px solid #d4a86a;
+  padding-left: 21px;
+}
+
+/* ---- Leaderboard ---- */
+
+.lb-section {
+  padding: 22px 24px 0;
+  border-bottom: 1px solid #ddd8d0;
+}
+
+.lb-scroll {
+  max-height: 480px;
+  overflow-y: auto;
+  margin: 0 -24px;
+  padding: 0 24px 18px;
+}
+
+.lb-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  margin-bottom: 18px;
+}
+
+.lb-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 11px;
+  color: #666;
+}
+
+.lb-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.lb-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 0;
+  border-bottom: 1px solid #f0ece6;
+}
+.lb-row:last-child { border-bottom: none; }
+
+.lb-rank {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 11px;
+  color: #bbb;
+  flex: 0 0 20px;
+  text-align: right;
+}
+
+.lb-name {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 13px;
+  color: #333;
+  flex: 0 0 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lb-bar-wrap {
+  flex: 1;
+  height: 10px;
+  border-radius: 5px;
+  overflow: hidden;
+  display: flex;
+  background: #f0ece6;
+  min-width: 60px;
+}
+
+.lb-segment { height: 100%; }
+
+.lb-total {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: #aaa;
+  flex: 0 0 32px;
+  text-align: right;
+}
+
+.filter-clear {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 12px;
+  color: #aaa;
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+.filter-clear:hover { color: #bf3a3a; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="header-inner">
+    <h1>Dwitter</h1>
+    <nav class="nav">
+      <button class="nav-btn active" data-view="feed" onclick="showView('feed')">Feed</button>
+      <button class="nav-btn" data-view="stats" onclick="showView('stats')">Stats</button>
+      <button class="nav-btn" data-view="pipeline" onclick="showView('pipeline')">Pipeline</button>
+      <button class="nav-btn" onclick="adminLogout()" style="margin-left:8px;border-color:#e0b0b0;color:#bf3a3a">Logout</button>
+    </nav>
+  </div>
+</header>
+
+<div id="view-feed">
+  <div class="page">
+    <div class="filter-bar">
+      <div class="filter-search-wrap">
+        <input id="filter-search-input" class="filter-search-input" type="search"
+               placeholder="search titles & tags…"
+               oninput="onFilterSearch(this.value)"
+               onblur="scheduleSearchClose()">
+        <div id="filter-search-dropdown" class="filter-search-dropdown" style="display:none"></div>
+      </div>
+      <button id="filter-synth" class="filter-type-btn" onclick="toggleTypeFilter('synthesis')">synthesis</button>
+      <button id="filter-dweet" class="filter-type-btn" onclick="toggleTypeFilter('dweet')">dweets only</button>
+      <div id="filter-chips"></div>
+      <button id="filter-clear" class="filter-clear" style="display:none" onclick="clearFilters()">× clear</button>
+      <button class="random-btn" onclick="pickRandom()">random</button>
+      <button id="more-btn" class="more-btn" onclick="forcePost()">more</button>
+      <button id="rewind-btn" class="more-btn danger" onclick="confirmResetFeed()" title="Re-queue all posted items from the beginning">rewind</button>
+    </div>
+    <div id="banner" class="new-banner"></div>
+    <div id="random-spotlight" style="display:none"></div>
+    <div id="list"></div>
+    <div id="sentinel" class="sentinel"><div class="spinner"></div></div>
+  </div>
+</div>
+
+<div id="view-stats" style="display:none">
+  <div class="page">
+    <div id="log-panel" class="log-panel"><div id="log-entries"></div></div>
+    <div id="stats-page"></div>
+  </div>
+</div>
+
+<div id="view-pipeline" style="display:none">
+  <div class="page">
+    <div class="pipeline-header">
+      <div id="pipeline-summary" class="pipeline-summary">Loading…</div>
+      <input id="pipeline-search" class="pipeline-search" type="search"
+             placeholder="search…" oninput="onPipelineSearch(this.value)">
+      <button id="sort-btn" class="sort-btn" onclick="toggleSort()">↑ priority</button>
+      <button id="strategy-btn" class="strategy-btn" onclick="cycleStrategy()" title="Pipeline scheduling strategy">spread</button>
+      <button id="pause-btn" class="pause-btn running" onclick="togglePause()">Pause</button>
+    </div>
+    <div id="pipeline-list"></div>
+  </div>
+</div>
+
+<script src="/katex/katex.min.js"></script>
+<script src="/katex/contrib/auto-render.min.js"></script>
+<script src="/mermaid.min.js"></script>
+<script>
+// ---- Shared ----
+
+// Redirect to login on any 401
+const _origFetch = window.fetch;
+window.fetch = async function(...args) {
+  const res = await _origFetch.apply(this, args);
+  if (res.status === 401) { window.location.href = '/login'; }
+  return res;
+};
+
+async function adminLogout() {
+  await fetch('/api/logout', { method: 'POST' });
+  window.location.href = '/';
+}
+
+mermaid.initialize({ startOnLoad: false, theme: 'neutral' });
+
+function esc(s) {
+  return String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function reltime(ts) {
+  const s = Math.floor(Date.now() / 1000 - ts);
+  if (s < 5)      return 'just now';
+  if (s < 60)     return s + 's ago';
+  if (s < 3600)   return Math.floor(s / 60) + 'm ago';
+  if (s < 86400)  return Math.floor(s / 3600) + 'h ago';
+  return new Date(ts * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+let currentView = 'feed';
+const scrollPositions = {};
+let cacheReady = false;
+
+function showView(view) {
+  scrollPositions[currentView] = window.scrollY;
+  currentView = view;
+  document.getElementById('view-feed').style.display     = view === 'feed'     ? '' : 'none';
+  document.getElementById('view-stats').style.display    = view === 'stats'    ? '' : 'none';
+  document.getElementById('view-pipeline').style.display = view === 'pipeline' ? '' : 'none';
+  document.querySelectorAll('.nav-btn').forEach(b =>
+    b.classList.toggle('active', b.dataset.view === view));
+  window.scrollTo(0, scrollPositions[view] || 0);
+  if (view === 'pipeline') loadPipeline();
+  if (view === 'stats')    loadStats();
+  if (view === 'feed')     dismissRandom();
+}
+
+// ---- Filters ----
+
+const filters = { type: null, tags: new Set(), docs: new Set() };
+
+function hasActiveFilters() {
+  return filters.type !== null || filters.tags.size > 0 || filters.docs.size > 0;
+}
+
+function filtersToQuery() {
+  const params = [];
+  if (filters.type) params.push('type=' + encodeURIComponent(filters.type));
+  if (filters.tags.size > 0)
+    params.push('tags=' + [...filters.tags].map(encodeURIComponent).join(','));
+  if (filters.docs.size > 0)
+    params.push('docs=' + [...filters.docs].map(encodeURIComponent).join(','));
+  return params.length ? '&' + params.join('&') : '';
+}
+
+function resetFeed() {
+  offset = 0;
+  exhausted = false;
+  loading = false;
+  incoming.length = 0;
+  incomingCount = 0;
+  banner.classList.remove('visible');
+  list.innerHTML = '';
+  sentinel.innerHTML = '<div class="spinner"></div>';
+  loadMore();
+}
+
+function toggleTypeFilter(t) {
+  filters.type = filters.type === t ? null : t;
+  renderFilterBar();
+  resetFeed();
+}
+
+function addTagFilter(tag) {
+  if (filters.tags.has(tag)) return;
+  filters.tags.add(tag);
+  renderFilterBar();
+  resetFeed();
+}
+
+function addDocFilter(doc) {
+  if (filters.docs.has(doc)) return;
+  filters.docs.add(doc);
+  renderFilterBar();
+  resetFeed();
+}
+
+function removeTagFilter(tag) {
+  filters.tags.delete(tag);
+  renderFilterBar();
+  resetFeed();
+}
+
+function removeDocFilter(doc) {
+  filters.docs.delete(doc);
+  renderFilterBar();
+  resetFeed();
+}
+
+function clearFilters() {
+  filters.type = null;
+  filters.tags.clear();
+  filters.docs.clear();
+  renderFilterBar();
+  resetFeed();
+}
+
+function renderFilterBar() {
+  document.getElementById('filter-synth').classList.toggle('active', filters.type === 'synthesis');
+  document.getElementById('filter-dweet').classList.toggle('active', filters.type === 'dweet');
+  const tagChips = [...filters.tags].map(t =>
+    `<span class="filter-chip">#${esc(t)}<button class="chip-remove" onclick="removeTagFilter('${esc(t)}')">×</button></span>`
+  );
+  const docChips = [...filters.docs].map(d =>
+    `<span class="filter-chip">${esc(d)}<button class="chip-remove" onclick="removeDocFilter('${esc(d)}')">×</button></span>`
+  );
+  document.getElementById('filter-chips').innerHTML = tagChips.concat(docChips).join('');
+  document.getElementById('filter-clear').style.display = hasActiveFilters() ? '' : 'none';
+}
+
+// ---- Feed ----
+
+const LIMIT     = 20;
+let   offset    = 0;
+let   loading   = false;
+let   exhausted = false;
+const incoming  = [];
+let   incomingCount = 0;
+
+const list     = document.getElementById('list');
+const sentinel = document.getElementById('sentinel');
+const banner   = document.getElementById('banner');
+
+// ---- Content rendering ----
+
+const katexOpts = {
+  delimiters: [
+    { left: '$$', right: '$$', display: true  },
+    { left: '\\(', right: '\\)', display: false },
+    { left: '\\[', right: '\\]', display: true  },
+    { left: '$',  right: '$',  display: false  },
+  ],
+  preProcess: text => text.replace(/\$(\d[\d,\.]*)/g, '\\$$1'),
+  throwOnError: false,
+};
+
+// Escapes HTML then applies inline markdown: **bold**
+function renderInline(text) {
+  let s = esc(text);
+  s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+  return s;
+}
+
+// Builds safe HTML: extracts ```mermaid blocks, applies renderInline to text segments
+function buildContentHtml(content) {
+  const regex = /```mermaid\s*([\s\S]*?)```/g;
+  let result = '';
+  let last = 0;
+  let match;
+  while ((match = regex.exec(content)) !== null) {
+    if (match.index > last) result += renderInline(content.slice(last, match.index));
+    result += `<div class="dweet-diagram"><div class="mermaid">${esc(match[1].trim())}</div></div>`;
+    last = match.index + match[0].length;
+  }
+  if (last < content.length) result += renderInline(content.slice(last));
+  return result;
+}
+
+// Applies KaTeX math + Mermaid diagrams to a rendered dweet element (call after DOM insertion)
+function applyRendering(el) {
+  const contentEl = el.querySelector('.dweet-content');
+  if (contentEl) renderMathInElement(contentEl, katexOpts);
+  const nodes = Array.from(el.querySelectorAll('.mermaid'));
+  if (nodes.length) mermaid.run({ nodes });
+}
+
+function shareUrl(type, id) {
+  return location.origin + '/?id=' + id + (type === 'synthesis' ? '&type=synthesis' : '');
+}
+
+function copyShare(btn, type, id) {
+  navigator.clipboard.writeText(shareUrl(type, id)).then(() => {
+    btn.textContent = '✓';
+    btn.classList.add('copied');
+    setTimeout(() => { btn.textContent = '⤢'; btn.classList.remove('copied'); }, 1500);
+  });
+}
+
+function renderDweet(d, prepend) {
+  const el = document.createElement('div');
+  el.className = 'dweet' + (prepend ? ' new-item' : '');
+
+  const tags = (d.tags || []).map(t =>
+    `<span class="tag" onclick="addTagFilter('${esc(t)}')">#${esc(t)}</span>`
+  ).join('');
+  const src = d.source_doc
+    ? d.source_doc.replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '')
+    : '';
+
+  el.innerHTML = `
+    ${src ? `<div class="dweet-source" onclick="addDocFilter('${esc(src)}')">${esc(src)}</div>` : ''}
+    <div class="dweet-content">${buildContentHtml(d.content)}</div>
+    ${d.diagram ? `<div class="dweet-diagram"><div class="mermaid">${esc(d.diagram)}</div></div>` : ''}
+    <div class="dweet-footer">
+      <div class="tags">${tags}</div>
+      <div class="dweet-actions">
+        <div class="meta">${reltime(d.created_at)}</div>
+        <button class="share-btn" title="Copy link" onclick="copyShare(this,'dweet',${d.id})">⤢</button>
+        <button class="flag-btn" title="Flag this dweet" onclick="flagDweet(this, ${d.id})">⚑</button>
+      </div>
+    </div>
+  `;
+
+  return el;
+}
+
+function renderSynthesis(s) {
+  const el = document.createElement('div');
+  el.className = 'dweet';
+
+  const tags = (s.tags || []).map(t =>
+    `<span class="tag" onclick="addTagFilter('${esc(t)}')">#${esc(t)}</span>`
+  ).join('');
+  const docsHtml = (s.source_docs || []).map(d => {
+    const name = d.replace(/\.[^.]+$/, '');
+    return `<span onclick="addDocFilter('${esc(name)}')">${esc(name)}</span>`;
+  }).join(' · ');
+
+  el.innerHTML = `
+    <div class="synthesis-label">synthesis</div>
+    ${docsHtml ? `<div class="dweet-source">${docsHtml}</div>` : ''}
+    <div class="dweet-content">${buildContentHtml(s.content)}</div>
+    ${s.diagram ? `<div class="dweet-diagram"><div class="mermaid">${esc(s.diagram)}</div></div>` : ''}
+    <div class="dweet-footer">
+      <div class="tags">${tags}</div>
+      <div class="dweet-actions">
+        <div class="meta">${reltime(s.created_at)}</div>
+        <button class="share-btn" title="Copy link" onclick="copyShare(this,'synthesis',${s.id})">⤢</button>
+      </div>
+    </div>
+  `;
+
+  return el;
+}
+
+function renderItem(item, prepend) {
+  return item.type === 'synthesis' ? renderSynthesis(item) : renderDweet(item, prepend);
+}
+
+async function loadMore() {
+  if (loading || exhausted) return;
+  loading = true;
+  try {
+    const res  = await fetch(`/api/feed?offset=${offset}&limit=${LIMIT}${filtersToQuery()}`);
+    const data = await res.json();
+
+    if (data.length === 0) {
+      exhausted = true;
+      sentinel.innerHTML = offset === 0 ? '' : '<span>All caught up</span>';
+      if (offset === 0) {
+        list.innerHTML = `
+          <div class="empty">
+            <h2>Nothing here yet</h2>
+            <p>Drop a PDF into the watch folder<br>and the pipeline will process it.</p>
+          </div>`;
+      }
+      return;
+    }
+
+    data.forEach(d => { const el = renderItem(d, false); list.appendChild(el); applyRendering(el); });
+    offset += data.length;
+    if (data.length < LIMIT) {
+      exhausted = true;
+      sentinel.innerHTML = '<span>All caught up</span>';
+    }
+  } catch {
+    sentinel.innerHTML = '<span>Failed to load — retrying…</span>';
+    setTimeout(() => {
+      sentinel.innerHTML = '<div class="spinner"></div>';
+      loading = false;
+      loadMore();
+    }, 3000);
+    return;
+  }
+  loading = false;
+}
+
+const io = new IntersectionObserver(entries => {
+  if (entries[0].isIntersecting) loadMore();
+}, { rootMargin: '300px' });
+io.observe(sentinel);
+
+const es = new EventSource('/api/stream');
+es.onmessage = e => {
+  const msg = JSON.parse(e.data);
+  if (msg.type === 'status') {
+    cacheReady = true;
+    if (currentView === 'pipeline') { loadPipeline(); loadLogs(); }
+    if (currentView === 'stats')    loadStats();
+    return;
+  }
+  if (currentView !== 'feed') return;
+  if (filters.type && msg.type !== filters.type) return;
+  incoming.unshift(msg);
+  incomingCount++;
+  banner.textContent = `${incomingCount} new item${incomingCount !== 1 ? 's' : ''} — click to show`;
+  banner.classList.add('visible');
+};
+
+async function flagDweet(btn, id) {
+  const comment = window.prompt('Optional correction (leave blank to just flag):');
+  if (comment === null) return;
+  try {
+    await fetch(`/api/flag?id=${id}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: comment,
+    });
+    btn.closest('.dweet').remove();
+  } catch { /* ignore */ }
+}
+
+banner.addEventListener('click', () => {
+  incoming.forEach(msg => { const el = renderItem(msg, true); list.prepend(el); applyRendering(el); });
+  offset += incomingCount;
+  incoming.length = 0;
+  incomingCount = 0;
+  banner.classList.remove('visible');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+});
+
+// ---- Stats ----
+
+function statRow(label, value, cls) {
+  const vc = cls ? cls : (value === 0 ? 'zero' : '');
+  return `<div class="stat-row">
+    <span class="stat-label">${label}</span>
+    <span class="stat-value ${vc}">${value}</span>
+  </div>`;
+}
+
+function renderStats(s) {
+  const docPending = s.doc_total - s.doc_processing - s.doc_done - s.doc_failed;
+  return `
+    <div class="stats-section">
+      <div class="stats-heading">Documents</div>
+      ${statRow('total',      s.doc_total)}
+      ${statRow('processing', s.doc_processing, s.doc_processing > 0 ? 'active' : 'zero')}
+      ${statRow('done',       s.doc_done)}
+      ${statRow('pending',    docPending)}
+      ${statRow('failed',     s.doc_failed,     s.doc_failed     > 0 ? 'warn'   : 'zero')}
+    </div>
+    <div class="stats-section">
+      <div class="stats-heading">Content</div>
+      ${statRow('POIs extracted',  s.poi_count)}
+      ${statRow('dweets posted',   s.dweet_posted)}
+      ${statRow('dweets queued',   s.dweet_queued,  s.dweet_queued  > 0 ? 'active' : 'zero')}
+      ${statRow('syntheses',       s.synth_count)}
+      ${statRow('flagged',         s.dweet_flagged, s.dweet_flagged > 0 ? 'warn'   : 'zero')}
+    </div>
+    <div class="stats-section">
+      <div class="stats-heading">Tasks</div>
+      ${statRow('pending', s.task_pending, s.task_pending > 0 ? 'active' : 'zero')}
+      ${statRow('running', s.task_running, s.task_running > 0 ? 'active' : 'zero')}
+      ${statRow('done',    s.task_done)}
+      ${statRow('failed',  s.task_failed,  s.task_failed  > 0 ? 'warn'   : 'zero')}
+    </div>
+  `;
+}
+
+const KIND_COLORS = {
+  extract:        '#a8a098',
+  render:         '#c09030',
+  ocr_page:       '#d07040',
+  compile_chunk:  '#2a7abf',
+  generate_dweet: '#7a2abf',
+  embed_poi:      '#2a9abf',
+  synthesize:     '#bf6a2a',
+};
+const KIND_LABELS = {
+  extract:        'extract',
+  render:         'render',
+  ocr_page:       'OCR',
+  compile_chunk:  'compile',
+  generate_dweet: 'generate',
+  embed_poi:      'embed',
+  synthesize:     'synthesize',
+};
+
+function renderLeaderboard(rows) {
+  if (!rows || rows.length === 0) return '';
+  const legendHtml = Object.entries(KIND_LABELS).map(([k, label]) =>
+    `<span class="lb-legend-item">
+       <span class="lb-swatch" style="background:${KIND_COLORS[k] || '#aaa'}"></span>
+       ${label}
+     </span>`
+  ).join('');
+
+  const rowsHtml = rows.map((r, i) => {
+    const total = r.total || 1;
+    const segments = Object.entries(r.kinds).map(([k, n]) => {
+      const pct = (n / total * 100).toFixed(1);
+      const color = KIND_COLORS[k] || '#aaa';
+      return `<div class="lb-segment" style="width:${pct}%;background:${color}" title="${KIND_LABELS[k]||k}: ${n}"></div>`;
+    }).join('');
+    return `
+      <div class="lb-row">
+        <span class="lb-rank">${i + 1}</span>
+        <span class="lb-name" title="${esc(r.name)}">${esc(r.name)}</span>
+        <div class="lb-bar-wrap">${segments}</div>
+        <span class="lb-total">${r.total}</span>
+      </div>`;
+  }).join('');
+
+  return `
+    <div class="lb-section">
+      <div class="stats-heading">Docs by tasks completed</div>
+      <div class="lb-legend">${legendHtml}</div>
+      <div class="lb-scroll">${rowsHtml}</div>
+    </div>`;
+}
+
+async function loadStats() {
+  if (!cacheReady) {
+    document.getElementById('stats-page').innerHTML = '<div class="empty"><p>Loading…</p></div>';
+    return;
+  }
+  try {
+    const [s, lb] = await Promise.all([
+      fetch('/api/stats').then(r => r.json()),
+      fetch('/api/leaderboard').then(r => r.json()),
+    ]);
+    document.getElementById('stats-page').innerHTML = renderStats(s) + renderLeaderboard(lb);
+  } catch {
+    document.getElementById('stats-page').innerHTML =
+      '<div class="empty"><p>Failed to load stats</p></div>';
+  }
+  loadLogs();
+}
+
+
+// ---- Pipeline ----
+
+function kindStyle(kind) {
+  switch (kind) {
+    case 'extract':        return 'extract';
+    case 'render':         return 'rendering';
+    case 'ocr_page':       return 'ocring';
+    case 'compile_chunk':  return 'compiling';
+    case 'generate_dweet': return 'generating';
+    case 'embed_poi':      return 'embedding';
+    case 'synthesize':     return 'synthesizing';
+    default:               return 'ready';
+  }
+}
+
+function kindLabel(kind) {
+  switch (kind) {
+    case 'extract':        return 'extracting';
+    case 'render':         return 'rendering';
+    case 'ocr_page':       return 'OCR';
+    case 'compile_chunk':  return 'compiling';
+    case 'generate_dweet': return 'generating';
+    case 'embed_poi':      return 'embedding';
+    case 'synthesize':     return 'synthesizing';
+    default:               return kind || 'pending';
+  }
+}
+
+function cardStyle(j) {
+  if (j.doc_status === 'done')        return 'done';
+  if (j.doc_status === 'failed')      return 'failed';
+  if (j.doc_status === 'processing')  return kindStyle(j.active_kind);
+  return 'ready';
+}
+
+function stageProgress(j) {
+  if (j.doc_status === 'done')   return 1;
+  if (j.doc_status === 'failed') return 1;
+  if (j.doc_status === 'pending') return 0.03;
+  const total = j.pending + j.running + j.done;
+  return total > 0 ? Math.max(0.05, j.done / total) : 0.05;
+}
+
+function stageDetail(j) {
+  if (j.doc_status === 'done')    return 'complete';
+  if (j.doc_status === 'failed')  return 'failed';
+  if (j.doc_status === 'pending') return 'queued';
+  const total = j.pending + j.running + j.done;
+  const suffix = j.failed > 0 ? ` · ${j.failed} failed` : '';
+  const runStr = j.running > 0 ? `${j.running} running · ` : '';
+  return `${runStr}${j.done} / ${total} tasks${suffix}`;
+}
+
+function dotClass(j) {
+  if (j.doc_status === 'done')    return 'dot-done';
+  if (j.doc_status === 'failed')  return 'dot-failed';
+  if (j.doc_status === 'pending') return 'dot-ready';
+  return j.running > 0 ? 'dot-active' : 'dot-ready';
+}
+
+function countsText(j) {
+  const parts = [];
+  if (j.poi_count > 0)   parts.push(`${j.poi_count} POIs`);
+  if (j.dweet_count > 0) parts.push(`${j.dweet_count} dweets`);
+  return parts.join(' · ') || '—';
+}
+
+const KIND_ORDER = ['extract','render','ocr_page','compile_chunk','generate_dweet','embed_poi','synthesize'];
+
+function renderBar(j) {
+  if (j.doc_status === 'done')   return `<div class="progress-track"><div class="progress-seg p-done" style="width:100%"></div></div>`;
+  if (j.doc_status === 'failed') return `<div class="progress-track"><div class="progress-seg p-failed" style="width:100%"></div></div>`;
+  const total = j.pending + j.running + j.done;
+  if (total === 0) return `<div class="progress-track"></div>`;
+  const segs = [];
+  if (j.done > 0)
+    segs.push(`<div class="progress-seg p-done" style="width:${j.done/total*100}%"></div>`);
+  const kinds = {};
+  (j.pending_kinds || []).forEach(({k, n}) => { kinds[k] = n; });
+  KIND_ORDER.forEach(k => {
+    const n = kinds[k] || 0;
+    if (n > 0) segs.push(`<div class="progress-seg p-${kindStyle(k)}" style="width:${n/total*100}%"></div>`);
+  });
+  return `<div class="progress-track">${segs.join('')}</div>`;
+}
+
+function renderJobCard(j, rank) {
+  const style   = cardStyle(j);
+  const label   = j.doc_status === 'processing' ? kindLabel(j.active_kind) : j.doc_status;
+  const name    = j.file_name.replace(/\.[^.]+$/, '');
+  const canBump  = j.doc_status === 'processing' || j.doc_status === 'pending';
+  const rankStr  = rank != null ? `<span class="queue-rank">#${rank}</span>` : '';
+  const prioStr  = canBump && j.queue_priority < 999
+    ? `<span class="priority-num">p${j.queue_priority}</span>` : '';
+  const boostStr = j.boost === 'up'   ? `<span class="boost-badge up">↑ boosted</span>`
+                 : j.boost === 'down' ? `<span class="boost-badge down">↓ deprioritized</span>`
+                 : '';
+  const llmStr   = j.llm_active ? `<span class="llm-badge">LLM</span>` : '';
+  const runningNow = j.doc_status === 'processing' && j.running > 0;
+
+  return `
+    <div class="job-card${runningNow ? ' running-now' : ''}" data-doc-id="${j.doc_id}">
+      <div class="job-top">
+        <div class="job-dot ${dotClass(j)}"></div>
+        <div class="job-name" title="${esc(name)}">${esc(name)}</div>
+        ${rankStr}
+        ${prioStr}
+        ${boostStr}
+        ${llmStr}
+        <span class="stage-badge s-${style}">${esc(label)}</span>
+        ${canBump ? `
+          <button class="bump-btn${j.boost === 'up' ? ' bumped' : ''}" onclick="bumpDoc(this,${j.doc_id})">↑ bump</button>
+          <button class="drop-btn${j.boost === 'down' ? ' dropped' : ''}" onclick="dropDoc(this,${j.doc_id})">↓ drop</button>
+        ` : ''}
+      </div>
+      ${renderBar(j)}
+      <div class="job-bottom">
+        <span class="job-detail">${stageDetail(j)}</span>
+        <span class="job-counts">${countsText(j)}</span>
+        <span class="job-time">${reltime(j.updated_at)}</span>
+      </div>
+      ${j.error ? `<div class="job-error">${esc(j.error.slice(0, 120))}</div>` : ''}
+    </div>`;
+}
+
+function summarize(jobs) {
+  let active = 0, queued = 0, done = 0, failed = 0;
+  jobs.forEach(j => {
+    if      (j.doc_status === 'done')       done++;
+    else if (j.doc_status === 'failed')     failed++;
+    else if (j.doc_status === 'processing') active++;
+    else                                    queued++;
+  });
+  const parts = [];
+  if (active) parts.push(`${active} active`);
+  if (queued) parts.push(`${queued} queued`);
+  if (done)   parts.push(`${done} done`);
+  if (failed) parts.push(`${failed} failed`);
+  return parts.join(' · ') || 'no jobs';
+}
+
+function setPauseBtn(paused) {
+  const btn = document.getElementById('pause-btn');
+  if (!btn) return;
+  btn.textContent = paused ? 'Resume' : 'Pause';
+  btn.className   = 'pause-btn ' + (paused ? 'paused' : 'running');
+}
+
+async function bumpDoc(btn, docId) {
+  const isBumped = btn.classList.contains('bumped');
+  btn.disabled = true;
+  try {
+    if (isBumped) {
+      await fetch(`/api/reset-boost?id=${docId}`, { method: 'POST' });
+      btn.classList.remove('bumped');
+    } else {
+      await fetch(`/api/bump?id=${docId}`, { method: 'POST' });
+      btn.classList.add('bumped');
+      const card = btn.closest('.job-card');
+      // insert at top of the Queued section (after its label, or fallback to list top)
+      const list = document.getElementById('pipeline-list');
+      const queuedLabel = Array.from(list.querySelectorAll('.pipeline-section-label'))
+        .find(el => el.textContent.trim() === 'Queued');
+      const anchor = queuedLabel ? queuedLabel.nextElementSibling : list.firstChild;
+      list.insertBefore(card, anchor);
+      card.classList.remove('bump-flash');
+      void card.offsetWidth;
+      card.classList.add('bump-flash');
+      card.querySelector('.drop-btn')?.classList.remove('dropped');
+    }
+  } catch { /* ignore */ }
+  btn.disabled = false;
+}
+
+async function dropDoc(btn, docId) {
+  const isDropped = btn.classList.contains('dropped');
+  btn.disabled = true;
+  try {
+    if (isDropped) {
+      await fetch(`/api/reset-boost?id=${docId}`, { method: 'POST' });
+      btn.classList.remove('dropped');
+    } else {
+      await fetch(`/api/drop?id=${docId}`, { method: 'POST' });
+      btn.classList.add('dropped');
+      const card = btn.closest('.job-card');
+      document.getElementById('pipeline-list').append(card);
+      // also clear any bump highlight on sibling
+      card.querySelector('.bump-btn')?.classList.remove('bumped');
+    }
+  } catch { /* ignore */ }
+  btn.disabled = false;
+}
+
+async function togglePause() {
+  const btn    = document.getElementById('pause-btn');
+  const paused = btn && btn.classList.contains('paused');
+  try {
+    const res  = await fetch(paused ? '/api/resume' : '/api/pause', { method: 'POST' });
+    const data = await res.json();
+    setPauseBtn(data.paused);
+  } catch { /* ignore */ }
+}
+
+let pipelineSortAsc = true;
+let pipelineSearch  = '';
+let lastJobs = null;
+
+function toggleSort() {
+  pipelineSortAsc = !pipelineSortAsc;
+  document.getElementById('sort-btn').textContent =
+    pipelineSortAsc ? '↑ priority' : '↓ priority';
+  if (lastJobs) renderPipelineJobs(lastJobs);
+}
+
+function onPipelineSearch(val) {
+  pipelineSearch = val.trim().toLowerCase();
+  if (lastJobs) renderPipelineJobs(lastJobs);
+}
+
+function effectivePriority(j) {
+  const boost = j.boost === 'up' ? -1000 : j.boost === 'down' ? 1000 : 0;
+  return j.queue_priority + boost;
+}
+
+function jobGroup(j) {
+  if (j.doc_status === 'processing' && j.running > 0) return 0; // actively running
+  if (j.doc_status === 'processing' || j.doc_status === 'pending') return 1; // queued
+  return 2;                                                        // done / failed
+}
+
+function sortJobs(jobs) {
+  const dir = pipelineSortAsc ? 1 : -1;
+  return [...jobs].sort((a, b) => {
+    const ga = jobGroup(a), gb = jobGroup(b);
+    if (ga !== gb) return ga - gb;
+    if (ga <= 1) return dir * (effectivePriority(a) - effectivePriority(b));
+    return b.updated_at - a.updated_at;
+  });
+}
+
+const SECTION_LABELS = { 0: 'Running', 1: 'Queued', 2: 'Completed' };
+
+let serveMode = false;
+
+function setPipelineMode(isServe) {
+  ['sort-btn', 'strategy-btn', 'pause-btn', 'pipeline-search'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.style.display = isServe ? 'none' : '';
+  });
+}
+
+function renderServeMode() {
+  document.getElementById('pipeline-summary').textContent = '';
+  document.getElementById('pipeline-list').innerHTML = `
+    <div class="serve-mode-banner">
+      <div class="serve-icon"></div>
+      <h2>Serve Mode</h2>
+      <p>The pipeline is disabled. This instance is serving the feed only.</p>
+    </div>`;
+}
+
+function renderPipelineJobs(jobs) {
+  const filtered = pipelineSearch
+    ? jobs.filter(j => j.file_name.toLowerCase().includes(pipelineSearch))
+    : jobs;
+  const sorted = sortJobs(filtered);
+  let rank = 1;
+  let lastGroup = -1;
+  let html = '';
+  sorted.forEach(j => {
+    const g = jobGroup(j);
+    if (g !== lastGroup && SECTION_LABELS[g]) {
+      html += `<div class="pipeline-section-label">${SECTION_LABELS[g]}</div>`;
+      lastGroup = g;
+    } else {
+      lastGroup = g;
+    }
+    const active = g <= 1;
+    html += renderJobCard(j, active ? rank++ : null);
+  });
+  document.getElementById('pipeline-list').innerHTML = html;
+  document.getElementById('pipeline-summary').textContent = pipelineSearch
+    ? `${filtered.length} of ${jobs.length} docs — ${summarize(filtered)}`
+    : `${jobs.length} docs — ${summarize(jobs)}`;
+}
+
+async function loadPipeline() {
+  if (!cacheReady) {
+    document.getElementById('pipeline-list').innerHTML = '<div class="empty"><p>Loading…</p></div>';
+    document.getElementById('pipeline-summary').textContent = '';
+    return;
+  }
+  try {
+    const [resp, state, strat] = await Promise.all([
+      fetch('/api/jobs').then(r => r.json()),
+      fetch('/api/paused').then(r => r.json()),
+      fetch('/api/strategy').then(r => r.json()),
+    ]);
+    serveMode = resp.serve_mode;
+    setPipelineMode(serveMode);
+    if (serveMode) {
+      lastJobs = [];
+      renderServeMode();
+    } else {
+      lastJobs = resp.jobs;
+      setPauseBtn(state.paused);
+      setStrategyBtn(strat.strategy);
+      renderPipelineJobs(lastJobs);
+    }
+  } catch {
+    document.getElementById('pipeline-summary').textContent = 'Failed to load';
+  }
+}
+
+const strategies = ['spread', 'focused', 'random', 'synthesis'];
+
+function setStrategyBtn(name) {
+  const btn = document.getElementById('strategy-btn');
+  if (btn) btn.textContent = name;
+}
+
+async function cycleStrategy() {
+  const btn = document.getElementById('strategy-btn');
+  if (!btn) return;
+  const cur  = btn.textContent;
+  const idx  = strategies.indexOf(cur);
+  const next = strategies[(idx + 1) % strategies.length];
+  setStrategyBtn(next);
+  try {
+    const res  = await fetch('/api/strategy?name=' + next, { method: 'POST' });
+    const data = await res.json();
+    setStrategyBtn(data.strategy);
+  } catch { setStrategyBtn(cur); }
+}
+
+async function loadLogs() {
+  try {
+    const entries = await fetch('/api/logs').then(r => r.json());
+    const container = document.getElementById('log-entries');
+    if (!container) return;
+    container.innerHTML = entries.map(e => `<div class="log-entry">${esc(e)}</div>`).join('');
+    const panel = document.getElementById('log-panel');
+    if (panel) panel.scrollTop = panel.scrollHeight;
+  } catch { /* ignore */ }
+}
+
+
+// ---- Random ----
+
+function dismissRandom() {
+  const spot = document.getElementById('random-spotlight');
+  const btn  = document.querySelector('.random-btn');
+  spot.style.display = 'none';
+  if (btn) btn.classList.remove('active');
+}
+
+async function loadSharedItem() {
+  const params = new URLSearchParams(location.search);
+  const id   = params.get('id');
+  const type = params.get('type') || 'dweet';
+  if (!id) return;
+  try {
+    const item = await fetch(`/api/item?id=${encodeURIComponent(id)}&type=${encodeURIComponent(type)}`).then(r => r.json());
+    if (!item || item.error) return;
+    const spot = document.getElementById('random-spotlight');
+    const el   = renderItem(item, false);
+    el.classList.add('shared-item');
+    spot.innerHTML = '';
+    spot.appendChild(el);
+    applyRendering(el);
+    spot.style.display = '';
+  } catch { /* ignore */ }
+}
+loadSharedItem();
+
+async function pickRandom() {
+  const spot = document.getElementById('random-spotlight');
+  const btn  = document.querySelector('.random-btn');
+  if (spot.style.display !== 'none') { dismissRandom(); return; }
+  try {
+    const item = await fetch('/api/random').then(r => r.json());
+    if (!item) return;
+    const el = renderItem(item, false);
+    spot.innerHTML = '';
+    spot.appendChild(el);
+    applyRendering(el);
+    spot.style.display = '';
+    if (btn) btn.classList.add('active');
+    spot.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  } catch { /* ignore */ }
+}
+
+async function confirmResetFeed() {
+  if (!confirm('Re-queue all posted items? The feed will restart from the beginning.')) return;
+  const btn = document.getElementById('rewind-btn');
+  if (!btn || btn.disabled) return;
+  btn.disabled = true;
+  try {
+    await fetch('/api/reset-feed', { method: 'POST' });
+    resetFeed();
+  } catch { /* ignore */ }
+  setTimeout(() => { btn.disabled = false; }, 1500);
+}
+
+let _filterSearchTimer = null;
+
+function onFilterSearch(q) {
+  clearTimeout(_filterSearchTimer);
+  const drop = document.getElementById('filter-search-dropdown');
+  if (q.trim().length < 2) { drop.style.display = 'none'; return; }
+  _filterSearchTimer = setTimeout(() => doFilterSearch(q.trim()), 200);
+}
+
+async function doFilterSearch(q) {
+  const drop = document.getElementById('filter-search-dropdown');
+  try {
+    const res  = await fetch('/api/filter-search?q=' + encodeURIComponent(q));
+    const data = await res.json();
+    renderFilterSearchResults(data, drop);
+  } catch { drop.style.display = 'none'; }
+}
+
+function renderFilterSearchResults({docs, tags}, drop) {
+  if (!docs.length && !tags.length) {
+    drop.innerHTML = '<div class="fsd-empty">no matches</div>';
+    drop.style.display = '';
+    return;
+  }
+  let html = '';
+  if (docs.length) {
+    html += '<div class="fsd-section">titles</div>';
+    docs.forEach(d => {
+      const name = d.replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '');
+      html += `<div class="fsd-item fsd-doc" onmousedown="addDocFilter('${esc(d)}');closeFilterSearch()">📄 ${esc(name)}</div>`;
+    });
+  }
+  if (tags.length) {
+    html += '<div class="fsd-section">tags</div>';
+    tags.forEach(t => {
+      html += `<div class="fsd-item fsd-tag" onmousedown="addTagFilter('${esc(t)}');closeFilterSearch()"># ${esc(t)}</div>`;
+    });
+  }
+  drop.innerHTML = html;
+  drop.style.display = '';
+}
+
+function closeFilterSearch() {
+  document.getElementById('filter-search-dropdown').style.display = 'none';
+  document.getElementById('filter-search-input').value = '';
+}
+
+function scheduleSearchClose() {
+  setTimeout(closeFilterSearch, 150);
+}
+
+async function forcePost() {
+  const btn = document.getElementById('more-btn');
+  if (!btn || btn.disabled) return;
+  btn.disabled = true;
+  btn.classList.remove('empty');
+  try {
+    const res  = await fetch('/api/post', { method: 'POST' });
+    const data = await res.json();
+    if (!data.ok) {
+      btn.classList.add('empty');
+      btn.textContent = 'empty';
+      setTimeout(() => { btn.textContent = 'more'; btn.classList.remove('empty'); }, 2000);
+    }
+  } catch { /* ignore */ }
+  setTimeout(() => { btn.disabled = false; }, 1500);
+}
+</script>
+</body>
+</html>

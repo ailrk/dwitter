@@ -1,0 +1,554 @@
+open Types
+
+(* In-memory cache for the three expensive status queries.
+   Refreshed every 2 s by a background fiber so HTTP handlers never wait. *)
+type status_cache = {
+  mutable jobs        : Store.doc_status_row list;
+  mutable stats_data  : Store.stats;
+  mutable leaderboard : Store.leaderboard_row list;
+}
+
+let make_status_cache () = {
+  jobs        = [];
+  stats_data  = Store.empty_stats;
+  leaderboard = [];
+}
+
+type broker = {
+  mutable streams : string Eio.Stream.t list;
+  mutex           : Eio.Mutex.t;
+}
+
+let make_broker () = { streams = []; mutex = Eio.Mutex.create () }
+
+let subscribe broker stream =
+  Eio.Mutex.lock broker.mutex;
+  broker.streams <- stream :: broker.streams;
+  Eio.Mutex.unlock broker.mutex
+
+let unsubscribe broker stream =
+  Eio.Mutex.lock broker.mutex;
+  broker.streams <- List.filter (fun s -> s != stream) broker.streams;
+  Eio.Mutex.unlock broker.mutex
+
+let broadcast broker msg =
+  Eio.Mutex.lock broker.mutex;
+  let ss = broker.streams in
+  Eio.Mutex.unlock broker.mutex;
+  List.iter (fun s -> Eio.Stream.add s msg) ss
+
+(* Background loop: runs the heavy queries in a systhread (doesn't block
+   the Eio event loop) and updates the cache.  One systhread at a time —
+   the previous refresh must finish before the next sleep completes. *)
+let run_status_refresh ~env ~store ~status_cache ~broker =
+  let clock = Eio.Stdenv.clock env in
+  let refresh () =
+    try
+      let snap = Eio_unix.run_in_systhread (fun () ->
+        let j = Store.get_pipeline_status store in
+        let s = Store.get_stats           store in
+        let l = Store.get_leaderboard     store in
+        (j, s, l))
+      in
+      let (j, s, l) = snap in
+      status_cache.jobs        <- j;
+      status_cache.stats_data  <- s;
+      status_cache.leaderboard <- l;
+      broadcast broker {|{"type":"status"}|}
+    with exn ->
+      Printf.eprintf "status refresh: %s\n%!" (Printexc.to_string exn)
+  in
+  let rec loop () = refresh (); Eio.Time.sleep clock 2.0; loop () in
+  loop ()
+
+(* --- Auth middleware --- *)
+
+let get_cookie (req : Http_server.request) name =
+  match List.assoc_opt "Cookie" req.headers with
+  | None -> None
+  | Some v ->
+    String.split_on_char ';' v
+    |> List.find_map (fun s ->
+       let s = String.trim s in
+       match String.index_opt s '=' with
+       | None -> None
+       | Some i ->
+         let k = String.trim (String.sub s 0 i) in
+         let v = String.sub s (i+1) (String.length s - i - 1) in
+         if k = name then Some (String.trim v) else None)
+
+let ct_equal a b =
+  let n = String.length a in
+  if String.length b <> n then false
+  else
+    let r = ref 0 in
+    String.iteri (fun i c -> r := !r lor (Char.code c lxor Char.code b.[i])) a;
+    !r = 0
+
+let is_authed ~session_token (req : Http_server.request) =
+  session_token = "" ||
+  (match get_cookie req "authId" with
+   | Some v -> ct_equal v session_token
+   | None   -> false)
+
+let check_password ~stored_hash submitted =
+  (* stored_hash is "<hex_salt>:<hex_sha256>" produced at startup *)
+  match String.index_opt stored_hash ':' with
+  | None -> false
+  | Some i ->
+    let salt = String.sub stored_hash 0 i in
+    let expected = String.sub stored_hash (i+1) (String.length stored_hash - i - 1) in
+    let actual = Digestif.SHA256.(to_hex (digest_string (salt ^ submitted))) in
+    ct_equal actual expected
+
+let handle_login ~admin_password ~session_token flow (req : Http_server.request) =
+  if admin_password = "" then
+    Http_server.write_redirect flow "/admin"
+  else
+    let pairs =
+      String.split_on_char '&' req.body
+      |> List.filter_map (fun s ->
+         match String.index_opt s '=' with
+         | None -> None
+         | Some i ->
+           Some (Http_server.url_decode (String.sub s 0 i),
+                 Http_server.url_decode (String.sub s (i+1) (String.length s - i - 1))))
+    in
+    let submitted = List.assoc_opt "password" pairs |> Option.value ~default:"" in
+    if check_password ~stored_hash:admin_password submitted then
+      Http_server.write_response flow 302 ""
+        ~headers:[ "Location",   "/admin"
+                 ; "Set-Cookie", Printf.sprintf
+                     "authId=%s; HttpOnly; Path=/; SameSite=Strict" session_token ]
+    else
+      Http_server.write_redirect flow "/login?error=1"
+
+let handle_logout flow =
+  Http_server.write_response flow 302 ""
+    ~headers:[ "Location",   "/"
+             ; "Set-Cookie", "authId=; HttpOnly; Path=/; Max-Age=0" ]
+
+let dweet_to_json (d : dweet) =
+  let fields = [
+    ("id",         `Int    d.id);
+    ("content",    `String d.content);
+    ("tags",       `List (List.map (fun s -> `String s) d.tags));
+    ("source_doc", `String d.source_doc);
+    ("created_at", `Float  d.created_at);
+  ] in
+  let fields = match d.diagram with
+    | None   -> fields
+    | Some s -> fields @ [("diagram", `String s)]
+  in
+  `Assoc fields |> Yojson.Basic.to_string
+
+let dweet_event_json (d : dweet) =
+  let fields = [
+    ("type",       `String "dweet");
+    ("id",         `Int    d.id);
+    ("content",    `String d.content);
+    ("tags",       `List (List.map (fun s -> `String s) d.tags));
+    ("source_doc", `String d.source_doc);
+    ("created_at", `Float  d.created_at);
+  ] in
+  let fields = match d.diagram with
+    | None   -> fields
+    | Some s -> fields @ [("diagram", `String s)]
+  in
+  `Assoc fields |> Yojson.Basic.to_string
+
+let synthesis_event_json (s : Types.synthesis) =
+  let fields = [
+    ("type",        `String "synthesis");
+    ("id",          `Int    s.id);
+    ("content",     `String s.content);
+    ("tags",        `List (List.map (fun t -> `String t) s.tags));
+    ("source_pois", `List (List.map (fun i -> `Int i) s.source_pois));
+    ("source_docs", `List (List.map (fun d -> `String d) s.source_docs));
+    ("created_at",  `Float  s.created_at);
+  ] in
+  let fields = match s.diagram with
+    | None   -> fields
+    | Some d -> fields @ [("diagram", `String d)]
+  in
+  `Assoc fields |> Yojson.Basic.to_string
+
+(* SSE: occupies this fiber (already forked by http_server), blocks until
+   the client disconnects. No inner fork needed. *)
+let handle_sse broker flow =
+  let headers =
+    "HTTP/1.1 200 OK\r\n" ^
+    "Content-Type: text/event-stream\r\n" ^
+    "Cache-Control: no-cache\r\n" ^
+    "Connection: keep-alive\r\n\r\n"
+  in
+  let stream = Eio.Stream.create 64 in
+  subscribe broker stream;
+  Fun.protect
+    ~finally:(fun () -> unsubscribe broker stream)
+    (fun () ->
+      Eio.Buf_write.with_flow flow (fun bw ->
+        Eio.Buf_write.string bw headers;
+        Eio.Buf_write.printf bw "data: %s\n\n" {|{"type":"status"}|};
+        Eio.Buf_write.flush bw;
+        while true do
+          let msg = Eio.Stream.take stream in
+          Eio.Buf_write.printf bw "data: %s\n\n" msg;
+          Eio.Buf_write.flush bw
+        done
+      )
+    )
+
+let handle_dweets ~store flow (req : Http_server.request) =
+  let get_int key def =
+    match List.assoc_opt key req.query with
+    | Some s -> (try int_of_string s with _ -> def)
+    | None   -> def
+  in
+  let limit  = get_int "limit"  20 in
+  let offset = get_int "offset"  0 in
+  let dweets = Store.recent_dweets ~limit ~offset store in
+  let json =
+    `List (List.map (fun d -> Yojson.Basic.from_string (dweet_to_json d)) dweets)
+    |> Yojson.Basic.to_string
+  in
+  Http_server.write_json flow 200 json
+
+let doc_status_to_json ~boost ~llm_active (r : Store.doc_status_row) =
+  `Assoc [
+    ("doc_id",      `Int    r.doc_id);
+    ("file_name",   `String r.file_name);
+    ("doc_status",  `String r.doc_status);
+    ("active_kind", `String r.active_kind);
+    ("pending",     `Int    r.pending);
+    ("running",     `Int    r.running);
+    ("done",        `Int    r.done_count);
+    ("failed",      `Int    r.failed);
+    ("poi_count",      `Int    r.poi_count);
+    ("dweet_count",    `Int    r.dweet_count);
+    ("queue_priority", `Int    r.queue_priority);
+    ("boost",          `String boost);
+    ("llm_active",     `Bool   llm_active);
+    ("pending_kinds",  `List (List.map (fun (k, n) ->
+       `Assoc [("k", `String k); ("n", `Int n)]) r.pending_kinds));
+    ("error",          `String r.error);
+    ("updated_at",     `Float  r.updated_at);
+  ] |> Yojson.Basic.to_string
+
+let handle_stats ~status_cache flow =
+  let s = status_cache.stats_data in
+  let json = `Assoc [
+    ("doc_total",      `Int s.doc_total);
+    ("doc_processing", `Int s.doc_processing);
+    ("doc_done",       `Int s.doc_done);
+    ("doc_failed",     `Int s.doc_failed);
+    ("task_pending",   `Int s.task_pending);
+    ("task_running",   `Int s.task_running);
+    ("task_done",      `Int s.task_done);
+    ("task_failed",    `Int s.task_failed);
+    ("poi_count",      `Int s.poi_count);
+    ("dweet_queued",   `Int s.dweet_queued);
+    ("dweet_posted",   `Int s.dweet_posted);
+    ("dweet_flagged",  `Int s.dweet_flagged);
+    ("synth_count",    `Int s.synth_count);
+  ] |> Yojson.Basic.to_string in
+  Http_server.write_json flow 200 json
+
+let handle_jobs ~status_cache ~boosts_state ~llm_active_docs ~serve_mode flow =
+  let rows = status_cache.jobs in
+  let done_ids = List.filter_map (fun (r : Store.doc_status_row) ->
+    if r.doc_status = "done" || r.doc_status = "failed" then Some r.doc_id else None) rows in
+  boosts_state := List.filter (fun (id, _) -> not (List.mem id done_ids)) !boosts_state;
+  let active = !llm_active_docs in
+  let jobs =
+    `List (List.map (fun r ->
+      let boost = match List.assoc_opt r.Store.doc_id !boosts_state with
+        | Some b -> b | None -> "none" in
+      let llm_active = List.mem r.Store.doc_id active in
+      Yojson.Basic.from_string (doc_status_to_json ~boost ~llm_active r)) rows)
+  in
+  let json = `Assoc [("serve_mode", `Bool serve_mode); ("jobs", jobs)]
+             |> Yojson.Basic.to_string in
+  Http_server.write_json flow 200 json
+
+let synthesis_to_json (s : Types.synthesis) =
+  let fields = [
+    ("id",          `Int    s.id);
+    ("content",     `String s.content);
+    ("tags",        `List (List.map (fun t -> `String t) s.tags));
+    ("source_pois", `List (List.map (fun i -> `Int i) s.source_pois));
+    ("source_docs", `List (List.map (fun d -> `String d) s.source_docs));
+    ("created_at",  `Float  s.created_at);
+  ] in
+  let fields = match s.diagram with
+    | None   -> fields
+    | Some d -> fields @ [("diagram", `String d)]
+  in
+  `Assoc fields |> Yojson.Basic.to_string
+
+let handle_syntheses ~store flow (req : Http_server.request) =
+  let get_int key def =
+    match List.assoc_opt key req.query with
+    | Some s -> (try int_of_string s with _ -> def)
+    | None   -> def
+  in
+  let limit  = get_int "limit"  20 in
+  let offset = get_int "offset"  0 in
+  let rows   = Store.recent_syntheses ~limit ~offset store in
+  let json =
+    `List (List.map (fun s -> Yojson.Basic.from_string (synthesis_to_json s)) rows)
+    |> Yojson.Basic.to_string
+  in
+  Http_server.write_json flow 200 json
+
+let feed_item_to_json (fi : Store.feed_item) =
+  let base = [
+    ("type",       `String fi.fi_type);
+    ("id",         `Int    fi.fi_id);
+    ("content",    `String fi.fi_content);
+    ("tags",       `List (List.map (fun t -> `String t) fi.fi_tags));
+    ("created_at", `Float  fi.fi_created_at);
+  ] in
+  let base =
+    if fi.fi_type = "dweet" then
+      base @ [("source_doc",  `String fi.fi_source_doc)]
+    else
+      base @ [("source_docs", `List (List.map (fun d -> `String d) fi.fi_source_docs))]
+  in
+  let base = match fi.fi_diagram with
+    | None   -> base
+    | Some d -> base @ [("diagram", `String d)]
+  in
+  `Assoc base |> Yojson.Basic.to_string
+
+let handle_feed ~store flow (req : Http_server.request) =
+  let get_int key def =
+    match List.assoc_opt key req.query with
+    | Some s -> (try int_of_string s with _ -> def)
+    | None   -> def
+  in
+  let split_csv = function
+    | None   -> []
+    | Some s ->
+      String.split_on_char ',' s
+      |> List.map String.trim
+      |> List.filter (fun s -> s <> "")
+  in
+  let limit     = get_int "limit" 20 in
+  let offset    = get_int "offset" 0 in
+  let item_type = List.assoc_opt "type" req.query in
+  let tags      = split_csv (List.assoc_opt "tags" req.query) in
+  let docs      = split_csv (List.assoc_opt "docs" req.query) in
+  let items     = Store.get_feed store ~limit ~offset ~item_type ~tags ~docs in
+  let json =
+    `List (List.map (fun fi -> Yojson.Basic.from_string (feed_item_to_json fi)) items)
+    |> Yojson.Basic.to_string
+  in
+  Http_server.write_json flow 200 json
+
+let handle_bump ~bump_queue ~boosts_state flow (req : Http_server.request) =
+  let doc_id = match List.assoc_opt "id" req.query with
+    | Some s -> (try int_of_string s with _ -> 0)
+    | None   -> 0
+  in
+  if doc_id <= 0 then
+    Http_server.write_json flow 400 {|{"error":"missing id"}|}
+  else begin
+    bump_queue   := doc_id :: !bump_queue;
+    boosts_state := (doc_id, "up") :: List.remove_assoc doc_id !boosts_state;
+    Http_server.write_json flow 200 {|{"ok":true}|}
+  end
+
+let handle_drop ~drop_queue ~boosts_state flow (req : Http_server.request) =
+  let doc_id = match List.assoc_opt "id" req.query with
+    | Some s -> (try int_of_string s with _ -> 0)
+    | None   -> 0
+  in
+  if doc_id <= 0 then
+    Http_server.write_json flow 400 {|{"error":"missing id"}|}
+  else begin
+    drop_queue   := doc_id :: !drop_queue;
+    boosts_state := (doc_id, "down") :: List.remove_assoc doc_id !boosts_state;
+    Http_server.write_json flow 200 {|{"ok":true}|}
+  end
+
+let handle_reset_boost ~reset_boost_queue ~boosts_state flow (req : Http_server.request) =
+  let doc_id = match List.assoc_opt "id" req.query with
+    | Some s -> (try int_of_string s with _ -> 0)
+    | None   -> 0
+  in
+  if doc_id <= 0 then
+    Http_server.write_json flow 400 {|{"error":"missing id"}|}
+  else begin
+    reset_boost_queue := doc_id :: !reset_boost_queue;
+    boosts_state := List.remove_assoc doc_id !boosts_state;
+    Http_server.write_json flow 200 {|{"ok":true}|}
+  end
+
+let handle_filter_search ~store ~filter_cache flow (req : Http_server.request) =
+  let q = List.assoc_opt "q" req.query |> Option.value ~default:"" in
+  let (docs, tags) = Store.search_filters store ~cache:filter_cache ~query:q in
+  let json = `Assoc [
+    ("docs", `List (List.map (fun s -> `String s) docs));
+    ("tags", `List (List.map (fun s -> `String s) tags));
+  ] |> Yojson.Basic.to_string in
+  Http_server.write_json flow 200 json
+
+let handle_random ~store flow =
+  match Store.random_feed_item store with
+  | None    -> Http_server.write_json flow 200 "null"
+  | Some fi -> Http_server.write_json flow 200 (feed_item_to_json fi)
+
+let handle_item ~store flow (req : Http_server.request) =
+  let id        = match List.assoc_opt "id"   req.query with
+    | Some s -> (try int_of_string s with _ -> 0) | None -> 0 in
+  let item_type = List.assoc_opt "type" req.query |> Option.value ~default:"dweet" in
+  if id <= 0 then Http_server.write_json flow 404 {|{"error":"not found"}|}
+  else match Store.get_item_by_id store id item_type with
+    | None    -> Http_server.write_json flow 404 {|{"error":"not found"}|}
+    | Some fi -> Http_server.write_json flow 200 (feed_item_to_json fi)
+
+let handle_logs ~get_logs flow =
+  let entries = get_logs () in
+  let json = `List (List.map (fun s -> `String s) entries) |> Yojson.Basic.to_string in
+  Http_server.write_json flow 200 json
+
+let handle_leaderboard ~status_cache flow =
+  let rows = status_cache.leaderboard in
+  let row_to_json (r : Store.leaderboard_row) =
+    let name = r.lb_name |> Filename.basename |> Filename.remove_extension in
+    `Assoc [
+      ("name",  `String name);
+      ("total", `Int    r.lb_total);
+      ("kinds", `Assoc (List.map (fun (k, n) -> (k, `Int n)) r.lb_kinds));
+    ]
+  in
+  let json = `List (List.map row_to_json rows) |> Yojson.Basic.to_string in
+  Http_server.write_json flow 200 json
+
+let handle_flag ~store flow (req : Http_server.request) =
+  let id = match List.assoc_opt "id" req.query with
+    | Some s -> (try int_of_string s with _ -> 0)
+    | None   -> 0
+  in
+  if id <= 0 then
+    Http_server.write_json flow 400 {|{"error":"missing id"}|}
+  else begin
+    let comment = String.trim req.body in
+    Store.flag_dweet store id comment;
+    Http_server.write_json flow 200 {|{"ok":true}|}
+  end
+
+let handle_post_now ~post_now flow =
+  if post_now () then
+    Http_server.write_json flow 200 {|{"ok":true}|}
+  else
+    Http_server.write_json flow 200 {|{"ok":false,"reason":"empty"}|}
+
+let handle_get_strategy ~strategy_ref flow =
+  Http_server.write_json flow 200
+    (Printf.sprintf {|{"strategy":"%s"}|}
+       (Types.strategy_name !strategy_ref))
+
+let handle_set_strategy ~strategy_ref flow (req : Http_server.request) =
+  match List.assoc_opt "name" req.query with
+  | None -> Http_server.write_json flow 400 {|{"error":"missing name"}|}
+  | Some name ->
+    match Types.strategy_of_string name with
+    | None -> Http_server.write_json flow 400 {|{"error":"unknown strategy"}|}
+    | Some s ->
+      strategy_ref := s;
+      Printf.printf "  *** strategy: %s ***\n%!" name;
+      Http_server.write_json flow 200
+        (Printf.sprintf {|{"strategy":"%s"}|} name)
+
+let handle_pause ~paused flow =
+  paused := true;
+  Printf.printf "  *** paused ***\n%!";
+  Http_server.write_json flow 200 {|{"paused":true}|}
+
+let handle_resume ~paused flow =
+  paused := false;
+  Printf.printf "  *** resumed ***\n%!";
+  Http_server.write_json flow 200 {|{"paused":false}|}
+
+let handle_paused ~paused flow =
+  Http_server.write_json flow 200
+    (Printf.sprintf {|{"paused":%b}|} !paused)
+
+let handle_reset_feed ~store flow =
+  Store.reset_feed store;
+  Printf.printf "  *** feed reset ***\n%!";
+  Http_server.write_json flow 200 {|{"ok":true}|}
+
+let handle_static ~env ~web_dir flow path =
+  let safe  = if path = "/" then "index.html"
+              else String.sub path 1 (String.length path - 1) in
+  let base, dir =
+    if String.length web_dir > 0 && web_dir.[0] = '/' then
+      (Eio.Stdenv.fs env, String.sub web_dir 1 (String.length web_dir - 1))
+    else
+      (Eio.Stdenv.cwd env, web_dir)
+  in
+  let fpath = Filename.concat dir safe in
+  match Eio.Path.load Eio.Path.(base / fpath) with
+  | content ->
+    Http_server.write_response flow 200 content
+      ~headers:["Content-Type", Http_server.content_type safe]
+  | exception _ ->
+    Http_server.write_response flow 404 "Not Found"
+
+let make_handler ~env ~web_dir ~store ~broker ~paused ~bump_queue ~drop_queue ~reset_boost_queue ~strategy_ref ~boosts_state ~get_logs ~post_now ~llm_active_docs ~filter_cache ~status_cache ~serve_mode ~admin_password ~session_token flow (req : Http_server.request) =
+  let authed      = is_authed ~session_token req in
+  let deny_api  () = Http_server.write_json     flow 401 {|{"error":"unauthorized"}|} in
+  let deny_page () = Http_server.write_redirect flow "/login" in
+  let guard_api  f = if authed then f () else deny_api  () in
+  let guard_page f = if authed then f () else deny_page () in
+  match req.meth, req.path with
+  (* Public *)
+  | "GET",  "/api/feed"          -> handle_feed          ~store flow req
+  | "GET",  "/api/stream"        -> handle_sse           broker flow
+  | "GET",  "/api/random"        -> handle_random        ~store flow
+  | "GET",  "/api/item"          -> handle_item          ~store flow req
+  | "GET",  "/api/filter-search" -> handle_filter_search ~store ~filter_cache flow req
+  (* Auth *)
+  | "GET",  "/login"            -> handle_static       ~env ~web_dir flow "/login.html"
+  | "POST", "/api/login"        -> handle_login        ~admin_password ~session_token flow req
+  | "POST", "/api/logout"       -> handle_logout       flow
+  (* Admin page *)
+  | "GET",  "/admin"            -> guard_page (fun () -> handle_static ~env ~web_dir flow "/admin.html")
+  | "GET",  "/admin.html"       -> guard_page (fun () -> handle_static ~env ~web_dir flow "/admin.html")
+  (* Admin APIs *)
+  | "GET",  "/api/stats"        -> guard_api (fun () -> handle_stats        ~status_cache flow)
+  | "GET",  "/api/dweets"       -> guard_api (fun () -> handle_dweets       ~store flow req)
+  | "GET",  "/api/syntheses"    -> guard_api (fun () -> handle_syntheses    ~store flow req)
+  | "GET",  "/api/jobs"         -> guard_api (fun () -> handle_jobs         ~status_cache ~boosts_state ~llm_active_docs ~serve_mode flow)
+  | "GET",  "/api/logs"         -> guard_api (fun () -> handle_logs         ~get_logs flow)
+  | "GET",  "/api/leaderboard"  -> guard_api (fun () -> handle_leaderboard  ~status_cache flow)
+  | "GET",  "/api/paused"       -> guard_api (fun () -> handle_paused       ~paused flow)
+  | "POST", "/api/post"         -> guard_api (fun () -> handle_post_now     ~post_now flow)
+  | "POST", "/api/pause"        -> guard_api (fun () -> handle_pause        ~paused flow)
+  | "POST", "/api/resume"       -> guard_api (fun () -> handle_resume       ~paused flow)
+  | "POST", "/api/bump"         -> guard_api (fun () -> handle_bump         ~bump_queue ~boosts_state flow req)
+  | "POST", "/api/drop"         -> guard_api (fun () -> handle_drop         ~drop_queue ~boosts_state flow req)
+  | "POST", "/api/reset-boost"  -> guard_api (fun () -> handle_reset_boost  ~reset_boost_queue ~boosts_state flow req)
+  | "POST", "/api/flag"         -> guard_api (fun () -> handle_flag         ~store flow req)
+  | "POST", "/api/reset-feed"   -> guard_api (fun () -> handle_reset_feed   ~store flow)
+  | "GET",  "/api/strategy"     -> guard_api (fun () -> handle_get_strategy ~strategy_ref flow)
+  | "POST", "/api/strategy"     -> guard_api (fun () -> handle_set_strategy ~strategy_ref flow req)
+  | "GET",  path                -> handle_static       ~env ~web_dir flow path
+  | _,      _                   -> Http_server.write_response flow 405 "Method Not Allowed"
+
+let start ~env ~sw ~cfg ~web_dir ~store ~broker ~paused ~bump_queue ~drop_queue ~reset_boost_queue ~strategy_ref ~boosts_state ~get_logs ~post_now ~llm_active_docs ~filter_cache ~status_cache ~serve_mode ~session_token =
+  (* Dedicated connection for the background refresh — never shared with HTTP handlers *)
+  let refresh_store = Store.open_db cfg.Types.db_path in
+  Eio.Fiber.fork ~sw (fun () ->
+    run_status_refresh ~env ~store:refresh_store ~status_cache ~broker);
+  let admin_password = cfg.Types.admin_password in
+  if admin_password <> "" then
+    Printf.printf "Admin auth enabled\n%!"
+  else
+    Printf.printf "Admin auth disabled (set DWITTER_ADMIN_PASSWORD to enable)\n%!";
+  Printf.printf "Listening on http://localhost:%d\n%!" cfg.port;
+  Http_server.run ~env ~sw ~port:cfg.port
+    (make_handler ~env ~web_dir ~store ~broker ~paused ~bump_queue ~drop_queue ~reset_boost_queue ~strategy_ref ~boosts_state ~get_logs ~post_now ~llm_active_docs ~filter_cache ~status_cache ~serve_mode ~admin_password ~session_token)

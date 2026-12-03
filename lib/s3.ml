@@ -1,0 +1,206 @@
+(* S3 HTTP client — AWS Signature Version 4, path-style, plain HTTP.
+   Credentials: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY.
+   Works with AWS S3 and any S3-compatible service. *)
+
+(* --- Crypto helpers (digestif) --- *)
+
+let sha256_hex s =
+  let module H = Digestif.SHA256 in
+  H.to_hex (H.digest_string s)
+
+let hmac_sha256_raw ~key data =
+  let module H = Digestif.SHA256 in
+  H.to_raw_string (H.hmac_string ~key data)
+
+let hex_of s =
+  let buf = Buffer.create (String.length s * 2) in
+  String.iter (fun c -> Buffer.add_string buf (Printf.sprintf "%02x" (Char.code c))) s;
+  Buffer.contents buf
+
+(* --- URL percent-encoding (unreserved chars: RFC 3986) --- *)
+
+let url_encode s =
+  let buf = Buffer.create (String.length s) in
+  String.iter (fun c ->
+    match c with
+    | 'A'..'Z' | 'a'..'z' | '0'..'9' | '-' | '_' | '.' | '~' ->
+      Buffer.add_char buf c
+    | _ ->
+      Buffer.add_string buf (Printf.sprintf "%%%02X" (Char.code c))
+  ) s;
+  Buffer.contents buf
+
+(* --- UTC datetime --- *)
+
+let utc_datetime () =
+  let t = Unix.gmtime (Unix.gettimeofday ()) in
+  Printf.sprintf "%04d%02d%02dT%02d%02d%02dZ"
+    (1900 + t.tm_year) (t.tm_mon + 1) t.tm_mday
+    t.tm_hour t.tm_min t.tm_sec
+
+(* --- AWS Signature V4 --- *)
+
+(* Returns the Authorization header value for a request. *)
+let sign_v4 ~access_key ~secret_key ~region ~service
+    ~datetime ~method_ ~path ~query_params ~req_headers =
+  let date = String.sub datetime 0 8 in
+  let empty_hash = sha256_hex "" in
+  (* Canonical headers: sorted, lowercase name, trimmed value *)
+  let all_headers =
+    req_headers @
+    [("x-amz-content-sha256", empty_hash); ("x-amz-date", datetime)]
+    |> List.map (fun (k, v) -> (String.lowercase_ascii k, String.trim v))
+    |> List.sort (fun (a, _) (b, _) -> compare a b)
+  in
+  let canonical_headers =
+    List.map (fun (k, v) -> k ^ ":" ^ v ^ "\n") all_headers |> String.concat ""
+  in
+  let signed_headers =
+    List.map fst all_headers |> String.concat ";"
+  in
+  (* Canonical query string: sorted, URL-encoded *)
+  let canonical_qs =
+    List.sort (fun (a, _) (b, _) -> compare a b) query_params
+    |> List.map (fun (k, v) -> url_encode k ^ "=" ^ url_encode v)
+    |> String.concat "&"
+  in
+  let canonical_request = String.concat "\n"
+    [method_; path; canonical_qs; canonical_headers; signed_headers; empty_hash]
+  in
+  let credential_scope =
+    String.concat "/" [date; region; service; "aws4_request"]
+  in
+  let string_to_sign = String.concat "\n"
+    ["AWS4-HMAC-SHA256"; datetime; credential_scope;
+     sha256_hex canonical_request]
+  in
+  let signing_key =
+    hmac_sha256_raw ~key:("AWS4" ^ secret_key) date
+    |> (fun k -> hmac_sha256_raw ~key:k region)
+    |> (fun k -> hmac_sha256_raw ~key:k service)
+    |> (fun k -> hmac_sha256_raw ~key:k "aws4_request")
+  in
+  let signature = hex_of (hmac_sha256_raw ~key:signing_key string_to_sign) in
+  ( Printf.sprintf
+      "AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s"
+      access_key credential_scope signed_headers signature
+  , all_headers )
+
+(* Build the full header list for an authenticated GET request. *)
+let auth_headers ~access_key ~secret_key ~region ~host ~datetime ~path ~query_params =
+  let (auth, computed) =
+    sign_v4 ~access_key ~secret_key ~region ~service:"s3"
+      ~datetime ~method_:"GET" ~path ~query_params
+      ~req_headers:[("host", host)]
+  in
+  ("authorization", auth) :: computed
+
+(* Decode the five predefined XML entities. *)
+let xml_decode s =
+  let replacements = [
+    "&amp;",  "&";
+    "&lt;",   "<";
+    "&gt;",   ">";
+    "&quot;", "\"";
+    "&apos;", "'";
+  ] in
+  List.fold_left (fun acc (entity, ch) ->
+    let buf   = Buffer.create (String.length acc) in
+    let elen  = String.length entity in
+    let slen  = String.length acc in
+    let i     = ref 0 in
+    while !i < slen do
+      if !i + elen <= slen && String.sub acc !i elen = entity then begin
+        Buffer.add_string buf ch;
+        i := !i + elen
+      end else begin
+        Buffer.add_char buf acc.[!i];
+        incr i
+      end
+    done;
+    Buffer.contents buf
+  ) s replacements
+
+(* --- XML helpers --- *)
+
+let extract_xml_all tag xml =
+  let otag = "<" ^ tag ^ ">" in
+  let ctag = "</" ^ tag ^ ">" in
+  let olen = String.length otag in
+  let clen = String.length ctag in
+  let slen = String.length xml in
+  let acc  = ref [] in
+  let i    = ref 0 in
+  while !i + olen <= slen do
+    if String.sub xml !i olen = otag then begin
+      let start = !i + olen in
+      let j = ref start in
+      while !j + clen <= slen && String.sub xml !j clen <> ctag do incr j done;
+      if !j + clen <= slen then
+        acc := xml_decode (String.sub xml start (!j - start)) :: !acc;
+      i := !j + clen
+    end else incr i
+  done;
+  List.rev !acc
+
+(* URL-encode an S3 key: encode each path segment but preserve '/' separators. *)
+let encode_key key =
+  String.split_on_char '/' key
+  |> List.map url_encode
+  |> String.concat "/"
+
+(* --- Host construction --- *)
+
+(* Returns the Host header value and base_url for a given endpoint and bucket.
+   If base_url is provided, use it (path-style).
+   Otherwise, derive the AWS virtual-hosted URL from region. *)
+let endpoint_host ~base_url ~bucket:_ ~region =
+  match base_url with
+  | Some url ->
+    let host, port = Http_client.parse_base_url url in
+    let h = if port = 80 || port = 443 then host
+            else Printf.sprintf "%s:%d" host port in
+    (url, h)
+  | None ->
+    let url = Printf.sprintf "http://s3.%s.amazonaws.com" region in
+    let host = Printf.sprintf "s3.%s.amazonaws.com" region in
+    (url, host)
+
+(* --- Public API --- *)
+
+let list_objects ~env ~base_url ~bucket ~prefix ~region ~access_key ~secret_key =
+  let datetime = utc_datetime () in
+  let (url, host) = endpoint_host ~base_url ~bucket ~region in
+  let path = "/" ^ bucket ^ "/" in
+  let qp   = [("list-type", "2"); ("prefix", prefix)] in
+  let hdrs = auth_headers ~access_key ~secret_key ~region ~host ~datetime ~path
+               ~query_params:qp in
+  let qs   = List.map (fun (k, v) -> url_encode k ^ "=" ^ url_encode v) qp
+             |> String.concat "&" in
+  match Http_client.get ~env ~base_url:url ~path:(path ^ "?" ^ qs) ~headers:hdrs with
+  | exception exn ->
+    Printf.eprintf "[s3] list %s/%s: %s\n%!" bucket prefix (Printexc.to_string exn);
+    []
+  | (status, body) when status <> 200 ->
+    Printf.eprintf "[s3] list %s/%s: HTTP %d\n%s\n%!" bucket prefix status
+      (if String.length body > 300 then String.sub body 0 300 else body);
+    []
+  | (_, body) ->
+    extract_xml_all "Key" body
+    |> List.filter (fun k -> Filename.check_suffix k ".pdf")
+
+let get_object ~env ~base_url ~bucket ~key ~region ~access_key ~secret_key ~dest_path =
+  let datetime = utc_datetime () in
+  let (url, host) = endpoint_host ~base_url ~bucket ~region in
+  let path = "/" ^ bucket ^ "/" ^ encode_key key in
+  let hdrs = auth_headers ~access_key ~secret_key ~region ~host ~datetime ~path
+               ~query_params:[] in
+  match Http_client.get ~env ~base_url:url ~path ~headers:hdrs with
+  | exception exn ->
+    Printf.eprintf "[s3] get %s: %s\n%!" key (Printexc.to_string exn)
+  | (status, _) when status <> 200 ->
+    Printf.eprintf "[s3] get %s: HTTP %d\n%!" key status
+  | (_, body) ->
+    let oc = open_out_bin dest_path in
+    output_string oc body;
+    close_out oc

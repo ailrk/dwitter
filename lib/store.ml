@@ -1,0 +1,1326 @@
+open Types
+
+type t = {
+  db      : Sqlite3.db;
+  has_vec : bool;
+}
+
+let schema = {|
+  CREATE TABLE IF NOT EXISTS doc_texts (
+    doc_hash  TEXT PRIMARY KEY,
+    text      TEXT NOT NULL,
+    method    TEXT NOT NULL,
+    cached_at REAL NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS docs (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    file_name       TEXT    NOT NULL,
+    file_path       TEXT    NOT NULL,
+    hash            TEXT    NOT NULL UNIQUE,
+    status          TEXT    NOT NULL DEFAULT 'pending',
+    pass_count      INTEGER NOT NULL DEFAULT 0,
+    needs_recompile INTEGER NOT NULL DEFAULT 0,
+    lang            TEXT    NOT NULL DEFAULT 'en',
+    boost           INTEGER NOT NULL DEFAULT 0,
+    created_at      REAL    NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS pois (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_hash       TEXT    NOT NULL,
+    chunk_idx      INTEGER NOT NULL DEFAULT -1,
+    fact           TEXT    NOT NULL,
+    why            TEXT    NOT NULL,
+    hook           TEXT    NOT NULL,
+    tags           TEXT    NOT NULL,
+    corrections    TEXT,
+    synthesized_at REAL,
+    created_at     REAL    NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS dweets (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    poi_id     INTEGER,
+    content    TEXT    NOT NULL,
+    tags       TEXT    NOT NULL,
+    source_doc TEXT    NOT NULL,
+    created_at REAL    NOT NULL,
+    status     TEXT    NOT NULL DEFAULT 'queued',
+    posted_at  REAL,
+    diagram    TEXT
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS dweets_poi_id ON dweets(poi_id) WHERE poi_id IS NOT NULL;
+  CREATE TABLE IF NOT EXISTS tasks (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_id     INTEGER NOT NULL,
+    kind       TEXT    NOT NULL,
+    payload    TEXT    NOT NULL DEFAULT '{}',
+    status     TEXT    NOT NULL DEFAULT 'pending',
+    error      TEXT    NOT NULL DEFAULT '',
+    created_at REAL    NOT NULL,
+    updated_at REAL    NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS tasks_pending ON tasks(status, id);
+  CREATE TABLE IF NOT EXISTS doc_pages (
+    doc_id  INTEGER NOT NULL,
+    page_n  INTEGER NOT NULL,
+    text    TEXT    NOT NULL,
+    PRIMARY KEY (doc_id, page_n)
+  );
+  CREATE TABLE IF NOT EXISTS syntheses (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    content     TEXT NOT NULL,
+    tags        TEXT NOT NULL,
+    source_pois TEXT NOT NULL,
+    source_docs TEXT NOT NULL,
+    created_at  REAL NOT NULL,
+    diagram     TEXT
+  );
+|}
+
+let load_sqlite_vec db =
+  match Sys.getenv_opt "SQLITE_VEC_PATH" with
+  | None -> false
+  | Some path ->
+    if not (Sqlite3.enable_load_extension db true) then false
+    else begin
+      let rc = Sqlite3.exec db
+        (Printf.sprintf "SELECT load_extension('%s')"
+           (String.concat "''" (String.split_on_char '\'' path)))
+      in
+      ignore (Sqlite3.enable_load_extension db false);
+      if rc = Sqlite3.Rc.OK then true
+      else begin
+        Printf.eprintf "Warning: sqlite-vec load failed: %s\n%!" (Sqlite3.errmsg db);
+        false
+      end
+    end
+
+let open_db path =
+  let db = Sqlite3.db_open path in
+  if Sqlite3.exec db schema <> Sqlite3.Rc.OK then
+    failwith (Printf.sprintf "Schema init failed: %s" (Sqlite3.errmsg db));
+  ignore (Sqlite3.exec db "PRAGMA journal_mode=WAL");
+  ignore (Sqlite3.exec db "PRAGMA synchronous=NORMAL");
+  ignore (Sqlite3.exec db "PRAGMA busy_timeout=5000");
+  ignore (Sqlite3.exec db "PRAGMA cache_size=-8000");
+  ignore (Sqlite3.exec db "CREATE INDEX IF NOT EXISTS pois_chunk         ON pois(doc_hash, chunk_idx)");
+  ignore (Sqlite3.exec db "CREATE INDEX IF NOT EXISTS pois_synthesized   ON pois(doc_hash, synthesized_at)");
+  ignore (Sqlite3.exec db "CREATE INDEX IF NOT EXISTS tasks_doc          ON tasks(doc_id, status)");
+  ignore (Sqlite3.exec db "CREATE INDEX IF NOT EXISTS tasks_doc_kind     ON tasks(doc_id, status, kind)");
+  ignore (Sqlite3.exec db "CREATE INDEX IF NOT EXISTS tasks_kind_status  ON tasks(kind, status)");
+  ignore (Sqlite3.exec db "CREATE INDEX IF NOT EXISTS dweets_status_time ON dweets(status, created_at DESC)");
+  ignore (Sqlite3.exec db "CREATE INDEX IF NOT EXISTS dweets_source_doc  ON dweets(source_doc, status)");
+  ignore (Sqlite3.exec db "CREATE INDEX IF NOT EXISTS docs_status        ON docs(status)");
+  ignore (Sqlite3.exec db "CREATE INDEX IF NOT EXISTS syntheses_created  ON syntheses(created_at DESC)");
+  (* Load sqlite-vec; create vector table if available *)
+  let has_vec = load_sqlite_vec db in
+  if has_vec then
+    ignore (Sqlite3.exec db
+      "CREATE VIRTUAL TABLE IF NOT EXISTS poi_vecs USING vec0(embedding float[768])");
+  { db; has_vec }
+
+let exec_exn db sql =
+  match Sqlite3.exec db sql with
+  | Sqlite3.Rc.OK -> ()
+  | rc -> failwith (Printf.sprintf "SQLite %s failed: %s (%s)" sql
+                      (Sqlite3.Rc.to_string rc) (Sqlite3.errmsg db))
+
+let with_transaction store f =
+  exec_exn store.db "BEGIN";
+  match f () with
+  | v    -> exec_exn store.db "COMMIT"; v
+  | exception e -> (try exec_exn store.db "ROLLBACK" with _ -> ()); raise e
+
+let tags_to_json tags =
+  `List (List.map (fun s -> `String s) tags) |> Yojson.Basic.to_string
+
+let tags_of_json s =
+  try Yojson.Basic.from_string s
+      |> Yojson.Basic.Util.to_list
+      |> List.map Yojson.Basic.Util.to_string
+  with _ -> []
+
+let col_diagram stmt n =
+  match Sqlite3.column stmt n with
+  | Sqlite3.Data.TEXT s when s <> "" -> Some s
+  | _ -> None
+
+(* --- Docs --- *)
+
+let insert_doc store (doc : doc) =
+  let (DocHash h) = doc.hash in
+  let sql  = "INSERT OR IGNORE INTO docs (file_name, file_path, hash, created_at) VALUES (?,?,?,?)" in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_text   stmt 1 doc.file_name          |> ignore;
+  Sqlite3.bind_text   stmt 2 doc.file_path          |> ignore;
+  Sqlite3.bind_text   stmt 3 h                      |> ignore;
+  Sqlite3.bind_double stmt 4 (Unix.gettimeofday ()) |> ignore;
+  ignore (Sqlite3.step stmt);
+  Sqlite3.finalize stmt |> ignore
+
+let get_doc_id store (DocHash h) =
+  let sql  = "SELECT id FROM docs WHERE hash = ? LIMIT 1" in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_text stmt 1 h |> ignore;
+  let result =
+    if Sqlite3.step stmt = Sqlite3.Rc.ROW
+    then Some (Sqlite3.column_int stmt 0)
+    else None
+  in
+  Sqlite3.finalize stmt |> ignore;
+  result
+
+let get_doc_by_id store doc_id =
+  let sql  = "SELECT file_name, file_path, hash FROM docs WHERE id = ? LIMIT 1" in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_int stmt 1 doc_id |> ignore;
+  let result =
+    if Sqlite3.step stmt = Sqlite3.Rc.ROW then
+      let file_name = Sqlite3.column_text stmt 0 in
+      let file_path = Sqlite3.column_text stmt 1 in
+      let hash      = DocHash (Sqlite3.column_text stmt 2) in
+      Some { file_name; file_path; hash }
+    else None
+  in
+  Sqlite3.finalize stmt |> ignore;
+  result
+
+let update_doc_status store (DocHash h) status =
+  let sql  = "UPDATE docs SET status = ? WHERE hash = ?" in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_text stmt 1 status |> ignore;
+  Sqlite3.bind_text stmt 2 h      |> ignore;
+  ignore (Sqlite3.step stmt);
+  Sqlite3.finalize stmt |> ignore
+
+let get_pass_count store (DocHash h) =
+  let sql  = "SELECT pass_count FROM docs WHERE hash = ? LIMIT 1" in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_text stmt 1 h |> ignore;
+  let n = if Sqlite3.step stmt = Sqlite3.Rc.ROW then Sqlite3.column_int stmt 0 else 0 in
+  Sqlite3.finalize stmt |> ignore;
+  n
+
+let increment_pass_count store (DocHash h) =
+  let sql  = "UPDATE docs SET pass_count = pass_count + 1 WHERE hash = ?" in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_text stmt 1 h |> ignore;
+  ignore (Sqlite3.step stmt);
+  Sqlite3.finalize stmt |> ignore
+
+(* --- Tasks --- *)
+
+let insert_task store ~doc_id ~(kind : Task.kind) =
+  let sql = {|INSERT INTO tasks (doc_id, kind, payload, status, created_at, updated_at)
+              VALUES (?,?,?,'pending',?,?)|} in
+  let stmt = Sqlite3.prepare store.db sql in
+  let now  = Unix.gettimeofday () in
+  Sqlite3.bind_int    stmt 1 doc_id                        |> ignore;
+  Sqlite3.bind_text   stmt 2 (Task.kind_name kind)         |> ignore;
+  Sqlite3.bind_text   stmt 3 (Task.payload_of_kind kind)   |> ignore;
+  Sqlite3.bind_double stmt 4 now                           |> ignore;
+  Sqlite3.bind_double stmt 5 now                           |> ignore;
+  ignore (Sqlite3.step stmt);
+  Sqlite3.finalize stmt |> ignore;
+  Int64.to_int (Sqlite3.last_insert_rowid store.db)
+
+let mark_task_running store id =
+  let sql  = "UPDATE tasks SET status='running', updated_at=? WHERE id=?" in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_double stmt 1 (Unix.gettimeofday ()) |> ignore;
+  Sqlite3.bind_int    stmt 2 id                     |> ignore;
+  ignore (Sqlite3.step stmt);
+  Sqlite3.finalize stmt |> ignore
+
+let mark_task_done store id =
+  let sql  = "UPDATE tasks SET status='done', updated_at=? WHERE id=?" in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_double stmt 1 (Unix.gettimeofday ()) |> ignore;
+  Sqlite3.bind_int    stmt 2 id                     |> ignore;
+  ignore (Sqlite3.step stmt);
+  Sqlite3.finalize stmt |> ignore
+
+let mark_task_failed store id msg =
+  let sql  = "UPDATE tasks SET status='failed', error=?, updated_at=? WHERE id=?" in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_text   stmt 1 msg                    |> ignore;
+  Sqlite3.bind_double stmt 2 (Unix.gettimeofday ()) |> ignore;
+  Sqlite3.bind_int    stmt 3 id                     |> ignore;
+  ignore (Sqlite3.step stmt);
+  Sqlite3.finalize stmt |> ignore
+
+let reset_running_tasks store =
+  ignore (Sqlite3.exec store.db
+    "UPDATE tasks SET status='pending', updated_at=unixepoch() WHERE status='running'")
+
+let task_kind_exists store doc_id kind_name =
+  let sql  = "SELECT 1 FROM tasks WHERE doc_id = ? AND kind = ? LIMIT 1" in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_int  stmt 1 doc_id    |> ignore;
+  Sqlite3.bind_text stmt 2 kind_name |> ignore;
+  let found = Sqlite3.step stmt = Sqlite3.Rc.ROW in
+  Sqlite3.finalize stmt |> ignore;
+  found
+
+let any_task_exists store doc_id =
+  let sql  = "SELECT 1 FROM tasks WHERE doc_id = ? LIMIT 1" in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_int stmt 1 doc_id |> ignore;
+  let found = Sqlite3.step stmt = Sqlite3.Rc.ROW in
+  Sqlite3.finalize stmt |> ignore;
+  found
+
+let pending_task_count store doc_id =
+  let sql  = "SELECT COUNT(*) FROM tasks WHERE doc_id = ? AND status IN ('pending','running')" in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_int stmt 1 doc_id |> ignore;
+  let n = if Sqlite3.step stmt = Sqlite3.Rc.ROW then Sqlite3.column_int stmt 0 else 0 in
+  Sqlite3.finalize stmt |> ignore;
+  n
+
+type resume_row = {
+  task_id  : int;
+  doc_id   : int;
+  kind_str : string;
+  payload  : string;
+  doc      : doc;
+  pass     : int;
+}
+
+let load_pending_resume_rows store =
+  let sql = {|
+    SELECT t.id, t.doc_id, t.kind, t.payload,
+           d.file_name, d.file_path, d.hash,
+           d.pass_count
+    FROM tasks t
+    JOIN docs d ON d.id = t.doc_id
+    WHERE t.status = 'pending'
+    ORDER BY t.id|} in
+  let stmt = Sqlite3.prepare store.db sql in
+  let rows = ref [] in
+  while Sqlite3.step stmt = Sqlite3.Rc.ROW do
+    let task_id   = Sqlite3.column_int  stmt 0 in
+    let doc_id    = Sqlite3.column_int  stmt 1 in
+    let kind_str  = Sqlite3.column_text stmt 2 in
+    let payload   = Sqlite3.column_text stmt 3 in
+    let file_name = Sqlite3.column_text stmt 4 in
+    let file_path = Sqlite3.column_text stmt 5 in
+    let hash      = DocHash (Sqlite3.column_text stmt 6) in
+    let pass      = Sqlite3.column_int  stmt 7 in
+    let doc       = { file_name; file_path; hash } in
+    rows := { task_id; doc_id; kind_str; payload; doc; pass } :: !rows
+  done;
+  Sqlite3.finalize stmt |> ignore;
+  List.rev !rows
+
+(* --- POIs --- *)
+
+(* Within the same (doc_hash, chunk_idx), if an existing POI has a similar fact,
+   merge it (pick longer fields, union tags) and return None.
+   Otherwise insert a new POI and return Some id. *)
+let insert_poi_merge store (DocHash h) chunk_idx (p : poi) =
+  let sql_sel = "SELECT id, fact, why, hook, tags FROM pois WHERE doc_hash = ? AND chunk_idx = ?" in
+  let stmt    = Sqlite3.prepare store.db sql_sel in
+  Sqlite3.bind_text stmt 1 h         |> ignore;
+  Sqlite3.bind_int  stmt 2 chunk_idx |> ignore;
+  let candidates = ref [] in
+  while Sqlite3.step stmt = Sqlite3.Rc.ROW do
+    let id   = Sqlite3.column_int  stmt 0 in
+    let fact = Sqlite3.column_text stmt 1 in
+    let why  = Sqlite3.column_text stmt 2 in
+    let hook = Sqlite3.column_text stmt 3 in
+    let tags = tags_of_json (Sqlite3.column_text stmt 4) in
+    candidates := (id, { fact; why; hook; tags }) :: !candidates
+  done;
+  Sqlite3.finalize stmt |> ignore;
+  match List.find_opt (fun (_, q) -> Generate.similar p.fact q.fact) !candidates with
+  | Some (existing_id, existing_poi) ->
+    let merged  = Generate.merge_pois existing_poi p in
+    let sql_upd = "UPDATE pois SET fact=?, why=?, hook=?, tags=? WHERE id=?" in
+    let upd     = Sqlite3.prepare store.db sql_upd in
+    Sqlite3.bind_text upd 1 merged.fact                |> ignore;
+    Sqlite3.bind_text upd 2 merged.why                 |> ignore;
+    Sqlite3.bind_text upd 3 merged.hook                |> ignore;
+    Sqlite3.bind_text upd 4 (tags_to_json merged.tags) |> ignore;
+    Sqlite3.bind_int  upd 5 existing_id                |> ignore;
+    ignore (Sqlite3.step upd);
+    Sqlite3.finalize upd |> ignore;
+    None
+  | None ->
+    let sql_ins = "INSERT INTO pois (doc_hash, chunk_idx, fact, why, hook, tags, created_at) VALUES (?,?,?,?,?,?,?)" in
+    let ins = Sqlite3.prepare store.db sql_ins in
+    Sqlite3.bind_text   ins 1 h                      |> ignore;
+    Sqlite3.bind_int    ins 2 chunk_idx              |> ignore;
+    Sqlite3.bind_text   ins 3 p.fact                 |> ignore;
+    Sqlite3.bind_text   ins 4 p.why                  |> ignore;
+    Sqlite3.bind_text   ins 5 p.hook                 |> ignore;
+    Sqlite3.bind_text   ins 6 (tags_to_json p.tags)  |> ignore;
+    Sqlite3.bind_double ins 7 (Unix.gettimeofday ()) |> ignore;
+    ignore (Sqlite3.step ins);
+    Sqlite3.finalize ins |> ignore;
+    Some (Int64.to_int (Sqlite3.last_insert_rowid store.db))
+
+let get_poi_by_id store id =
+  let sql  = "SELECT fact, why, hook, tags FROM pois WHERE id = ? LIMIT 1" in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_int stmt 1 id |> ignore;
+  let result =
+    if Sqlite3.step stmt = Sqlite3.Rc.ROW then
+      let fact = Sqlite3.column_text stmt 0 in
+      let why  = Sqlite3.column_text stmt 1 in
+      let hook = Sqlite3.column_text stmt 2 in
+      let tags = tags_of_json (Sqlite3.column_text stmt 3) in
+      Some { fact; why; hook; tags }
+    else None
+  in
+  Sqlite3.finalize stmt |> ignore;
+  result
+
+let mark_poi_synthesized store poi_id =
+  let sql  = "UPDATE pois SET synthesized_at = ? WHERE id = ?" in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_double stmt 1 (Unix.gettimeofday ()) |> ignore;
+  Sqlite3.bind_int    stmt 2 poi_id                 |> ignore;
+  ignore (Sqlite3.step stmt);
+  Sqlite3.finalize stmt |> ignore
+
+let add_poi_correction store poi_id correction =
+  let sql_get = "SELECT COALESCE(corrections, '[]') FROM pois WHERE id = ? LIMIT 1" in
+  let stmt    = Sqlite3.prepare store.db sql_get in
+  Sqlite3.bind_int stmt 1 poi_id |> ignore;
+  let cur_json =
+    if Sqlite3.step stmt = Sqlite3.Rc.ROW then Sqlite3.column_text stmt 0 else "[]"
+  in
+  Sqlite3.finalize stmt |> ignore;
+  let cur = try Yojson.Basic.from_string cur_json
+                |> Yojson.Basic.Util.to_list
+                |> List.map Yojson.Basic.Util.to_string
+            with _ -> [] in
+  let new_json =
+    `List (List.map (fun s -> `String s) (cur @ [correction]))
+    |> Yojson.Basic.to_string
+  in
+  let sql_upd = "UPDATE pois SET corrections = ? WHERE id = ?" in
+  let upd = Sqlite3.prepare store.db sql_upd in
+  Sqlite3.bind_text upd 1 new_json |> ignore;
+  Sqlite3.bind_int  upd 2 poi_id   |> ignore;
+  ignore (Sqlite3.step upd);
+  Sqlite3.finalize upd |> ignore
+
+let get_chunk_corrections store (DocHash h) chunk_idx =
+  let sql  = {|SELECT corrections FROM pois
+               WHERE doc_hash = ? AND chunk_idx = ? AND corrections IS NOT NULL|} in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_text stmt 1 h         |> ignore;
+  Sqlite3.bind_int  stmt 2 chunk_idx |> ignore;
+  let all = ref [] in
+  while Sqlite3.step stmt = Sqlite3.Rc.ROW do
+    let json = Sqlite3.column_text stmt 0 in
+    let cs = try Yojson.Basic.from_string json
+                 |> Yojson.Basic.Util.to_list
+                 |> List.map Yojson.Basic.Util.to_string
+             with _ -> [] in
+    all := !all @ cs
+  done;
+  Sqlite3.finalize stmt |> ignore;
+  !all
+
+(* Flag a dweet: change its status, store the correction on its source POI,
+   and mark the doc for recompile on the next watcher tick. *)
+let flag_dweet store dweet_id comment =
+  let sql_poi = "SELECT poi_id FROM dweets WHERE id = ? LIMIT 1" in
+  let stmt    = Sqlite3.prepare store.db sql_poi in
+  Sqlite3.bind_int stmt 1 dweet_id |> ignore;
+  let poi_id_opt =
+    if Sqlite3.step stmt = Sqlite3.Rc.ROW then
+      match Sqlite3.column stmt 0 with
+      | Sqlite3.Data.INT i -> Some (Int64.to_int i)
+      | _                  -> None
+    else None
+  in
+  Sqlite3.finalize stmt |> ignore;
+  let sql_flag = "UPDATE dweets SET status = 'flagged' WHERE id = ?" in
+  let sf = Sqlite3.prepare store.db sql_flag in
+  Sqlite3.bind_int sf 1 dweet_id |> ignore;
+  ignore (Sqlite3.step sf);
+  Sqlite3.finalize sf |> ignore;
+  (match poi_id_opt with
+  | None        -> ()
+  | Some poi_id ->
+    if String.length (String.trim comment) > 0 then
+      add_poi_correction store poi_id comment;
+    let sql_hash = "SELECT doc_hash FROM pois WHERE id = ? LIMIT 1" in
+    let sh = Sqlite3.prepare store.db sql_hash in
+    Sqlite3.bind_int sh 1 poi_id |> ignore;
+    let hash_opt =
+      if Sqlite3.step sh = Sqlite3.Rc.ROW then Some (Sqlite3.column_text sh 0) else None
+    in
+    Sqlite3.finalize sh |> ignore;
+    (match hash_opt with
+    | None   -> ()
+    | Some h ->
+      let sql_nr = "UPDATE docs SET needs_recompile = 1 WHERE hash = ?" in
+      let sn = Sqlite3.prepare store.db sql_nr in
+      Sqlite3.bind_text sn 1 h |> ignore;
+      ignore (Sqlite3.step sn);
+      Sqlite3.finalize sn |> ignore))
+
+let docs_needing_recompile store =
+  let sql  = "SELECT id, file_name, file_path, hash FROM docs WHERE needs_recompile = 1" in
+  let stmt = Sqlite3.prepare store.db sql in
+  let rows = ref [] in
+  while Sqlite3.step stmt = Sqlite3.Rc.ROW do
+    let doc_id    = Sqlite3.column_int  stmt 0 in
+    let file_name = Sqlite3.column_text stmt 1 in
+    let file_path = Sqlite3.column_text stmt 2 in
+    let hash      = DocHash (Sqlite3.column_text stmt 3) in
+    rows := (doc_id, { file_name; file_path; hash }) :: !rows
+  done;
+  Sqlite3.finalize stmt |> ignore;
+  List.rev !rows
+
+let set_needs_recompile store (DocHash h) v =
+  let sql  = "UPDATE docs SET needs_recompile = ? WHERE hash = ?" in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_int  stmt 1 (if v then 1 else 0) |> ignore;
+  Sqlite3.bind_text stmt 2 h                     |> ignore;
+  ignore (Sqlite3.step stmt);
+  Sqlite3.finalize stmt |> ignore
+
+let set_doc_boost store doc_id v =
+  let sql  = "UPDATE docs SET boost = ? WHERE id = ?" in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_int stmt 1 v      |> ignore;
+  Sqlite3.bind_int stmt 2 doc_id |> ignore;
+  ignore (Sqlite3.step stmt);
+  Sqlite3.finalize stmt |> ignore
+
+let get_all_boosts store =
+  let sql  = "SELECT id, boost FROM docs WHERE boost != 0" in
+  let stmt = Sqlite3.prepare store.db sql in
+  let rows = ref [] in
+  while Sqlite3.step stmt = Sqlite3.Rc.ROW do
+    let doc_id = Sqlite3.column_int stmt 0 in
+    let boost  = Sqlite3.column_int stmt 1 in
+    rows := (doc_id, boost) :: !rows
+  done;
+  Sqlite3.finalize stmt |> ignore;
+  !rows
+
+let set_doc_lang store doc_id lang =
+  let sql  = "UPDATE docs SET lang = ? WHERE id = ?" in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_text stmt 1 lang   |> ignore;
+  Sqlite3.bind_int  stmt 2 doc_id |> ignore;
+  ignore (Sqlite3.step stmt);
+  Sqlite3.finalize stmt |> ignore
+
+let get_doc_lang store doc_id =
+  let sql  = "SELECT lang FROM docs WHERE id = ? LIMIT 1" in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_int stmt 1 doc_id |> ignore;
+  let lang = if Sqlite3.step stmt = Sqlite3.Rc.ROW
+             then Sqlite3.column_text stmt 0
+             else "en" in
+  Sqlite3.finalize stmt |> ignore;
+  lang
+
+(* Returns the POI along with its source chunk text and document filename. *)
+let get_poi_chunk store poi_id =
+  let sql = {|SELECT p.fact, p.why, p.hook, p.tags, p.chunk_idx, dt.text, d.file_name
+              FROM pois p
+              JOIN doc_texts dt ON dt.doc_hash = p.doc_hash
+              JOIN docs d       ON d.hash       = p.doc_hash
+              WHERE p.id = ? LIMIT 1|} in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_int stmt 1 poi_id |> ignore;
+  let result =
+    if Sqlite3.step stmt = Sqlite3.Rc.ROW then begin
+      let fact      = Sqlite3.column_text stmt 0 in
+      let why       = Sqlite3.column_text stmt 1 in
+      let hook      = Sqlite3.column_text stmt 2 in
+      let tags      = tags_of_json (Sqlite3.column_text stmt 3) in
+      let chunk_idx = Sqlite3.column_int  stmt 4 in
+      let doc_text  = Sqlite3.column_text stmt 5 in
+      let doc_name  = Sqlite3.column_text stmt 6 in
+      let poi       = { fact; why; hook; tags } in
+      let chunks    = Generate.chunk_text doc_text in
+      let chunk     = Option.value ~default:doc_text (List.nth_opt chunks chunk_idx) in
+      Some (poi, chunk, doc_name)
+    end else None
+  in
+  Sqlite3.finalize stmt |> ignore;
+  result
+
+(* --- Vector store (requires sqlite-vec) --- *)
+
+let upsert_poi_vec store poi_id json_vec =
+  let del = Sqlite3.prepare store.db "DELETE FROM poi_vecs WHERE rowid = ?" in
+  Sqlite3.bind_int del 1 poi_id |> ignore;
+  ignore (Sqlite3.step del);
+  Sqlite3.finalize del |> ignore;
+  let ins = Sqlite3.prepare store.db
+    "INSERT INTO poi_vecs(rowid, embedding) VALUES (?, vec_f32(?))" in
+  Sqlite3.bind_int  ins 1 poi_id  |> ignore;
+  Sqlite3.bind_text ins 2 json_vec |> ignore;
+  ignore (Sqlite3.step ins);
+  Sqlite3.finalize ins |> ignore
+
+let get_poi_embedding store poi_id =
+  let sql  = "SELECT embedding FROM poi_vecs WHERE rowid = ?" in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_int stmt 1 poi_id |> ignore;
+  let result =
+    if Sqlite3.step stmt = Sqlite3.Rc.ROW then
+      match Sqlite3.column stmt 0 with
+      | Sqlite3.Data.BLOB b -> Some b
+      | _ -> None
+    else None
+  in
+  Sqlite3.finalize stmt |> ignore;
+  result
+
+(* KNN search: returns (poi_id, distance) list, excluding exclude_id. *)
+let find_similar_pois store ~exclude_id ~limit emb_blob =
+  let sql = {|SELECT rowid, distance FROM poi_vecs
+              WHERE embedding MATCH ? ORDER BY distance LIMIT ?|} in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind stmt 1 (Sqlite3.Data.BLOB emb_blob) |> ignore;
+  Sqlite3.bind_int stmt 2 (limit + 1) |> ignore;
+  let rows = ref [] in
+  while Sqlite3.step stmt = Sqlite3.Rc.ROW do
+    let id   = Sqlite3.column_int stmt 0 in
+    let dist = Sqlite3.column_double stmt 1 in
+    if id <> exclude_id then rows := (id, dist) :: !rows
+  done;
+  Sqlite3.finalize stmt |> ignore;
+  List.rev !rows |> List.filteri (fun i _ -> i < limit)
+
+(* Return poi_id + doc_id pairs ready for synthesis:
+   unsynth'd, doc has >= 2 POIs, no pending/running task already queued.
+   Random order so each loop tick covers different seeds. *)
+let find_synthesis_seeds store ~limit =
+  let sql = {|SELECT p.id, d.id
+              FROM pois p JOIN docs d ON d.hash = p.doc_hash
+              WHERE p.synthesized_at IS NULL
+              AND (SELECT COUNT(*) FROM pois p2 WHERE p2.doc_hash = p.doc_hash) >= 2
+              AND NOT EXISTS (
+                SELECT 1 FROM tasks t
+                WHERE t.kind = 'synthesize'
+                AND t.status IN ('pending','running')
+                AND CAST(json_extract(t.payload, '$.poi_id') AS INTEGER) = p.id
+              )
+              ORDER BY RANDOM() LIMIT ?|} in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_int stmt 1 limit |> ignore;
+  let rows = ref [] in
+  while Sqlite3.step stmt = Sqlite3.Rc.ROW do
+    let poi_id = Sqlite3.column_int stmt 0 in
+    let doc_id = Sqlite3.column_int stmt 1 in
+    rows := (poi_id, doc_id) :: !rows
+  done;
+  Sqlite3.finalize stmt |> ignore;
+  List.rev !rows
+
+(* Same-doc companions for a seed POI: prefer nearby chunks (adjacent sections
+   are more thematically related), include already-synthesised POIs as context. *)
+let find_same_doc_companions store poi_id ~limit =
+  let sql = {|SELECT p2.id FROM pois p
+              JOIN pois p2 ON p2.doc_hash = p.doc_hash AND p2.id <> p.id
+              WHERE p.id = ?
+              ORDER BY ABS(p2.chunk_idx - p.chunk_idx) ASC, p2.id ASC
+              LIMIT ?|} in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_int stmt 1 poi_id |> ignore;
+  Sqlite3.bind_int stmt 2 limit  |> ignore;
+  let rows = ref [] in
+  while Sqlite3.step stmt = Sqlite3.Rc.ROW do
+    rows := Sqlite3.column_int stmt 0 :: !rows
+  done;
+  Sqlite3.finalize stmt |> ignore;
+  List.rev !rows
+
+let embedded_doc_count store =
+  let sql = "SELECT COUNT(DISTINCT doc_hash) FROM pois WHERE EXISTS (SELECT 1 FROM poi_vecs WHERE rowid = pois.id)" in
+  let stmt = Sqlite3.prepare store.db sql in
+  let n = if Sqlite3.step stmt = Sqlite3.Rc.ROW then Sqlite3.column_int stmt 0 else 0 in
+  Sqlite3.finalize stmt |> ignore;
+  n
+
+let embedded_poi_count store =
+  let sql = "SELECT COUNT(*) FROM poi_vecs" in
+  let stmt = Sqlite3.prepare store.db sql in
+  let n = if Sqlite3.step stmt = Sqlite3.Rc.ROW then Sqlite3.column_int stmt 0 else 0 in
+  Sqlite3.finalize stmt |> ignore;
+  n
+
+(* --- Syntheses --- *)
+
+let pois_to_json ids =
+  `List (List.map (fun i -> `Int i) ids) |> Yojson.Basic.to_string
+
+let pois_of_json s =
+  try Yojson.Basic.from_string s
+      |> Yojson.Basic.Util.to_list
+      |> List.map Yojson.Basic.Util.to_int
+  with _ -> []
+
+let insert_synthesis store ~source_pois ~source_docs (s : synthesis) =
+  let sql = {|INSERT INTO syntheses (content, tags, source_pois, source_docs, created_at, diagram)
+              VALUES (?,?,?,?,?,?)|} in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_text   stmt 1 s.content                       |> ignore;
+  Sqlite3.bind_text   stmt 2 (tags_to_json s.tags)           |> ignore;
+  Sqlite3.bind_text   stmt 3 (pois_to_json source_pois)      |> ignore;
+  Sqlite3.bind_text   stmt 4 (tags_to_json source_docs)      |> ignore;
+  Sqlite3.bind_double stmt 5 s.created_at                    |> ignore;
+  (match s.diagram with
+  | None   -> Sqlite3.bind stmt 6 Sqlite3.Data.NULL
+  | Some d -> Sqlite3.bind_text stmt 6 d)                    |> ignore;
+  ignore (Sqlite3.step stmt);
+  Sqlite3.finalize stmt |> ignore;
+  let id = Int64.to_int (Sqlite3.last_insert_rowid store.db) in
+  { s with id; source_pois; source_docs }
+
+let recent_syntheses ?(limit = 20) ?(offset = 0) store =
+  let sql = {|SELECT id, content, tags, source_pois, source_docs, created_at, diagram
+              FROM syntheses ORDER BY created_at DESC LIMIT ? OFFSET ?|} in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_int stmt 1 limit  |> ignore;
+  Sqlite3.bind_int stmt 2 offset |> ignore;
+  let rows = ref [] in
+  while Sqlite3.step stmt = Sqlite3.Rc.ROW do
+    let id          = Sqlite3.column_int    stmt 0 in
+    let content     = Sqlite3.column_text   stmt 1 in
+    let tags        = tags_of_json  (Sqlite3.column_text stmt 2) in
+    let source_pois = pois_of_json  (Sqlite3.column_text stmt 3) in
+    let source_docs = tags_of_json  (Sqlite3.column_text stmt 4) in
+    let created_at  = Sqlite3.column_double stmt 5 in
+    let diagram     = col_diagram           stmt 6 in
+    rows := { id; content; tags; source_pois; source_docs; created_at; diagram } :: !rows
+  done;
+  Sqlite3.finalize stmt |> ignore;
+  List.rev !rows
+
+(* --- Dweets --- *)
+
+let insert_dweet store ~poi_id (d : dweet) =
+  let sql = {|INSERT OR IGNORE INTO dweets (poi_id, content, tags, source_doc, created_at, diagram)
+              VALUES (?,?,?,?,?,?)|} in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_int    stmt 1 poi_id                  |> ignore;
+  Sqlite3.bind_text   stmt 2 d.content               |> ignore;
+  Sqlite3.bind_text   stmt 3 (tags_to_json d.tags)   |> ignore;
+  Sqlite3.bind_text   stmt 4 d.source_doc            |> ignore;
+  Sqlite3.bind_double stmt 5 d.created_at            |> ignore;
+  (match d.diagram with
+  | None   -> Sqlite3.bind stmt 6 Sqlite3.Data.NULL
+  | Some s -> Sqlite3.bind_text stmt 6 s)             |> ignore;
+  ignore (Sqlite3.step stmt);
+  Sqlite3.finalize stmt |> ignore;
+  let id = Int64.to_int (Sqlite3.last_insert_rowid store.db) in
+  { d with id }
+
+let recent_dweets ?(limit = 50) ?(offset = 0) store =
+  let sql  = "SELECT id, content, tags, source_doc, created_at, diagram FROM dweets WHERE status='posted' ORDER BY posted_at DESC LIMIT ? OFFSET ?" in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_int stmt 1 limit  |> ignore;
+  Sqlite3.bind_int stmt 2 offset |> ignore;
+  let rows = ref [] in
+  while Sqlite3.step stmt = Sqlite3.Rc.ROW do
+    let id         = Sqlite3.column_int    stmt 0 in
+    let content    = Sqlite3.column_text   stmt 1 in
+    let tags_json  = Sqlite3.column_text   stmt 2 in
+    let source_doc = Sqlite3.column_text   stmt 3 in
+    let created_at = Sqlite3.column_double stmt 4 in
+    let diagram    = col_diagram           stmt 5 in
+    rows := { id; content; tags = tags_of_json tags_json; source_doc; created_at; diagram } :: !rows
+  done;
+  Sqlite3.finalize stmt |> ignore;
+  List.rev !rows
+
+(* --- Filter search --- *)
+
+(* Subsequence fuzzy match (port of the Haskell Text.Fuzzy match).
+   Returns a score >= 0 if every character of [pat] appears in [str] in order,
+   or None if the match fails.  Consecutive matched characters earn a run bonus
+   so "qt" scores higher against "quantum" than "squat". *)
+let fuzzy_char pat str =
+  let pn = String.length pat and sn = String.length str in
+  let rec go pi si score run =
+    if pi = pn then Some score
+    else if si = sn then None
+    else if pat.[pi] = str.[si] then go (pi+1) (si+1) (score + 1 + run) (run + 1)
+    else                              go pi     (si+1) score              0
+  in
+  go 0 0 0 0
+
+(* Split query into words; each word must independently fuzzy-match somewhere
+   in [target].  Word order in the query does not matter.  Returns combined
+   score or None if any word fails to match. *)
+let fuzzy_score query target =
+  let t = String.lowercase_ascii target in
+  let words = String.split_on_char ' ' (String.lowercase_ascii (String.trim query))
+              |> List.filter (fun s -> String.length s > 0) in
+  List.fold_left (fun acc word ->
+    match acc with
+    | None -> None
+    | Some total ->
+      match fuzzy_char word t with
+      | None   -> None
+      | Some s -> Some (total + s)
+  ) (Some 0) words
+
+let filter_cache_ttl = 60.0
+
+(* Load all distinct doc names and tags from the DB (no caching here). *)
+let load_filter_candidates store =
+  let doc_stmt = Sqlite3.prepare store.db
+    {|SELECT DISTINCT source_doc FROM dweets
+      WHERE status IN ('posted','queued') AND source_doc IS NOT NULL AND source_doc != ''|} in
+  let docs = ref [] in
+  while Sqlite3.step doc_stmt = Sqlite3.Rc.ROW do
+    docs := Sqlite3.column_text doc_stmt 0 :: !docs
+  done;
+  Sqlite3.finalize doc_stmt |> ignore;
+  let tag_stmt = Sqlite3.prepare store.db
+    {|SELECT DISTINCT je.value FROM dweets, json_each(dweets.tags) AS je
+      WHERE dweets.status IN ('posted','queued')|} in
+  let tags = ref [] in
+  while Sqlite3.step tag_stmt = Sqlite3.Rc.ROW do
+    tags := Sqlite3.column_text tag_stmt 0 :: !tags
+  done;
+  Sqlite3.finalize tag_stmt |> ignore;
+  (!docs, !tags)
+
+let search_filters store ~cache ~query =
+  if String.trim query = "" then ([], [])
+  else begin
+    let now = Unix.gettimeofday () in
+    let (all_docs, all_tags) =
+      match !cache with
+      | Some (ts, docs, tags) when now -. ts < filter_cache_ttl -> (docs, tags)
+      | _ ->
+        let result = load_filter_candidates store in
+        cache := Some (now, fst result, snd result);
+        result
+    in
+    let top_n n xs =
+      List.filter_map (fun x ->
+        Option.map (fun s -> (s, x)) (fuzzy_score query x)) xs
+      |> List.sort (fun (a, _) (b, _) -> compare b a)
+      |> List.filteri (fun i _ -> i < n)
+      |> List.map snd
+    in
+    (top_n 15 all_docs, top_n 15 all_tags)
+  end
+
+(* --- Poster (feed posting queue) --- *)
+
+let queued_count store =
+  let stmt = Sqlite3.prepare store.db "SELECT COUNT(*) FROM dweets WHERE status='queued'" in
+  let n = if Sqlite3.step stmt = Sqlite3.Rc.ROW then Sqlite3.column_int stmt 0 else 0 in
+  Sqlite3.finalize stmt |> ignore; n
+
+let fetch_one store sql =
+  let stmt = Sqlite3.prepare store.db sql in
+  let result =
+    if Sqlite3.step stmt = Sqlite3.Rc.ROW then
+      let id         = Sqlite3.column_int    stmt 0 in
+      let content    = Sqlite3.column_text   stmt 1 in
+      let tags_json  = Sqlite3.column_text   stmt 2 in
+      let source_doc = Sqlite3.column_text   stmt 3 in
+      let created_at = Sqlite3.column_double stmt 4 in
+      let diagram    = col_diagram           stmt 5 in
+      Some { id; content; tags = tags_of_json tags_json; source_doc; created_at; diagram }
+    else None
+  in
+  Sqlite3.finalize stmt |> ignore;
+  result
+
+let dequeue_spread store =
+  fetch_one store {|
+    WITH last_posted AS (
+      SELECT source_doc, MAX(posted_at) AS last_at
+      FROM dweets WHERE status = 'posted'
+      GROUP BY source_doc
+    )
+    SELECT d.id, d.content, d.tags, d.source_doc, d.created_at, d.diagram
+    FROM dweets d
+    LEFT JOIN last_posted lp ON lp.source_doc = d.source_doc
+    WHERE d.status = 'queued'
+    ORDER BY COALESCE(lp.last_at, 0) ASC, d.created_at ASC
+    LIMIT 1|}
+
+
+let mark_posted store id =
+  let now  = Unix.gettimeofday () in
+  let stmt = Sqlite3.prepare store.db
+    "UPDATE dweets SET status='posted', posted_at=?, created_at=? WHERE id=?" in
+  Sqlite3.bind_double stmt 1 now |> ignore;
+  Sqlite3.bind_double stmt 2 now |> ignore;
+  Sqlite3.bind_int    stmt 3 id  |> ignore;
+  ignore (Sqlite3.step stmt);
+  Sqlite3.finalize stmt |> ignore
+
+let reset_feed store =
+  ignore (Sqlite3.exec store.db
+    "UPDATE dweets SET status='queued', posted_at=NULL WHERE status='posted'")
+
+(* --- OCR text cache --- *)
+
+let save_doc_text store (DocHash h) text method_ =
+  let sql  = {|INSERT INTO doc_texts (doc_hash, text, method, cached_at)
+               VALUES (?,?,?,?)
+               ON CONFLICT(doc_hash) DO UPDATE SET
+                 text=excluded.text, method=excluded.method, cached_at=excluded.cached_at|} in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_text   stmt 1 h                      |> ignore;
+  Sqlite3.bind_text   stmt 2 text                   |> ignore;
+  Sqlite3.bind_text   stmt 3 method_                |> ignore;
+  Sqlite3.bind_double stmt 4 (Unix.gettimeofday ()) |> ignore;
+  ignore (Sqlite3.step stmt);
+  Sqlite3.finalize stmt |> ignore
+
+let get_doc_text store (DocHash h) =
+  let sql  = "SELECT text FROM doc_texts WHERE doc_hash = ? LIMIT 1" in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_text stmt 1 h |> ignore;
+  let result =
+    if Sqlite3.step stmt = Sqlite3.Rc.ROW
+    then Some (Sqlite3.column_text stmt 0)
+    else None
+  in
+  Sqlite3.finalize stmt |> ignore;
+  result
+
+(* --- OCR page accumulation (for fan-in coordination) --- *)
+
+(* Returns true if the row was inserted (i.e. this page is new). *)
+let save_page_text store doc_id page_n text =
+  let sql  = "INSERT OR IGNORE INTO doc_pages (doc_id, page_n, text) VALUES (?,?,?)" in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_int  stmt 1 doc_id |> ignore;
+  Sqlite3.bind_int  stmt 2 page_n |> ignore;
+  Sqlite3.bind_text stmt 3 text   |> ignore;
+  ignore (Sqlite3.step stmt);
+  Sqlite3.finalize stmt |> ignore;
+  Sqlite3.changes store.db = 1
+
+let count_ocr_tasks store doc_id =
+  let sql  = "SELECT COUNT(*) FROM tasks WHERE doc_id = ? AND kind = 'ocr_page'" in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_int stmt 1 doc_id |> ignore;
+  let n = if Sqlite3.step stmt = Sqlite3.Rc.ROW then Sqlite3.column_int stmt 0 else 0 in
+  Sqlite3.finalize stmt |> ignore;
+  n
+
+let count_saved_pages store doc_id =
+  let sql  = "SELECT COUNT(*) FROM doc_pages WHERE doc_id = ?" in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_int stmt 1 doc_id |> ignore;
+  let n = if Sqlite3.step stmt = Sqlite3.Rc.ROW then Sqlite3.column_int stmt 0 else 0 in
+  Sqlite3.finalize stmt |> ignore;
+  n
+
+let get_page_texts store doc_id =
+  let sql  = "SELECT page_n, text FROM doc_pages WHERE doc_id = ? ORDER BY page_n" in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_int stmt 1 doc_id |> ignore;
+  let rows = ref [] in
+  while Sqlite3.step stmt = Sqlite3.Rc.ROW do
+    let page_n = Sqlite3.column_int  stmt 0 in
+    let text   = Sqlite3.column_text stmt 1 in
+    rows := (page_n, text) :: !rows
+  done;
+  Sqlite3.finalize stmt |> ignore;
+  List.rev !rows
+
+(* --- Pipeline status (for UI) --- *)
+
+type doc_status_row = {
+  doc_id      : int;
+  file_name   : string;
+  doc_status  : string;
+  active_kind : string;
+  pending     : int;
+  running     : int;
+  done_count  : int;
+  failed      : int;
+  poi_count      : int;
+  dweet_count    : int;
+  queue_priority : int;
+  pending_kinds  : (string * int) list;
+  error          : string;
+  updated_at     : float;
+}
+
+type feed_item = {
+  fi_type       : string;
+  fi_id         : int;
+  fi_content    : string;
+  fi_tags       : string list;
+  fi_source_doc : string;
+  fi_source_docs: string list;
+  fi_created_at : float;
+  fi_diagram    : string option;
+}
+
+let get_feed store ~limit ~offset ~item_type ~tags ~docs =
+  let tag_clause =
+    if tags = [] then ""
+    else " AND " ^
+      String.concat " AND "
+        (List.map (fun _ ->
+           "EXISTS (SELECT 1 FROM json_each(tags) WHERE value = ?)") tags)
+  in
+  let dweet_doc_clause =
+    if docs = [] then ""
+    else " AND (" ^
+      String.concat " OR " (List.map (fun _ -> "source_doc LIKE ?") docs) ^ ")"
+  in
+  let synth_doc_clause =
+    if docs = [] then ""
+    else " AND (" ^
+      String.concat " OR " (List.map (fun _ -> "source_docs LIKE ?") docs) ^ ")"
+  in
+  let dweet_q = match item_type with
+    | Some "synthesis" -> None
+    | _ -> Some (Printf.sprintf
+        {|SELECT 'dweet',id,content,tags,source_doc,'[]',created_at,diagram
+          FROM dweets WHERE status='posted'%s%s|}
+        tag_clause dweet_doc_clause)
+  in
+  let synth_q = match item_type with
+    | Some "dweet" -> None
+    | _ -> Some (Printf.sprintf
+        {|SELECT 'synthesis',id,content,tags,'',source_docs,created_at,diagram
+          FROM syntheses WHERE 1=1%s%s|}
+        tag_clause synth_doc_clause)
+  in
+  let parts = List.filter_map Fun.id [dweet_q; synth_q] in
+  if parts = [] then []
+  else
+    let sql = String.concat " UNION ALL " parts
+              ^ " ORDER BY created_at DESC LIMIT ? OFFSET ?" in
+    let stmt = Sqlite3.prepare store.db sql in
+    let pos  = ref 1 in
+    let bind_part () =
+      List.iter (fun t ->
+        Sqlite3.bind_text stmt !pos t |> ignore; incr pos) tags;
+      List.iter (fun d ->
+        Sqlite3.bind_text stmt !pos ("%" ^ d ^ "%") |> ignore; incr pos) docs
+    in
+    (match item_type with
+    | Some _ -> bind_part ()
+    | None   -> bind_part (); bind_part ());
+    Sqlite3.bind_int stmt !pos limit  |> ignore; incr pos;
+    Sqlite3.bind_int stmt !pos offset |> ignore;
+    let rows = ref [] in
+    while Sqlite3.step stmt = Sqlite3.Rc.ROW do
+      rows := {
+        fi_type        = Sqlite3.column_text   stmt 0;
+        fi_id          = Sqlite3.column_int    stmt 1;
+        fi_content     = Sqlite3.column_text   stmt 2;
+        fi_tags        = tags_of_json  (Sqlite3.column_text stmt 3);
+        fi_source_doc  = Sqlite3.column_text   stmt 4;
+        fi_source_docs = tags_of_json  (Sqlite3.column_text stmt 5);
+        fi_created_at  = Sqlite3.column_double stmt 6;
+        fi_diagram     = col_diagram           stmt 7;
+      } :: !rows
+    done;
+    Sqlite3.finalize stmt |> ignore;
+    List.rev !rows
+
+let random_feed_item store =
+  let sql = {|
+    SELECT type, id, content, tags, source_doc, source_docs, created_at, diagram FROM (
+      SELECT 'dweet' AS type, id, content, tags, source_doc, '[]' AS source_docs, created_at, diagram
+      FROM dweets WHERE status = 'posted'
+      UNION ALL
+      SELECT 'synthesis', id, content, tags, '' AS source_doc, source_docs, created_at, diagram
+      FROM syntheses
+    ) ORDER BY RANDOM() LIMIT 1
+  |} in
+  let stmt = Sqlite3.prepare store.db sql in
+  let result =
+    if Sqlite3.step stmt = Sqlite3.Rc.ROW then
+      Some {
+        fi_type        = Sqlite3.column_text   stmt 0;
+        fi_id          = Sqlite3.column_int    stmt 1;
+        fi_content     = Sqlite3.column_text   stmt 2;
+        fi_tags        = tags_of_json  (Sqlite3.column_text stmt 3);
+        fi_source_doc  = Sqlite3.column_text   stmt 4;
+        fi_source_docs = tags_of_json  (Sqlite3.column_text stmt 5);
+        fi_created_at  = Sqlite3.column_double stmt 6;
+        fi_diagram     = col_diagram           stmt 7;
+      }
+    else None
+  in
+  Sqlite3.finalize stmt |> ignore;
+  result
+
+let get_item_by_id store id item_type =
+  let sql = match item_type with
+    | "synthesis" ->
+      {|SELECT 'synthesis', id, content, tags, '', source_docs, created_at, diagram
+        FROM syntheses WHERE id = ? LIMIT 1|}
+    | _ ->
+      {|SELECT 'dweet', id, content, tags, source_doc, '[]', created_at, diagram
+        FROM dweets WHERE id = ? AND status = 'posted' LIMIT 1|}
+  in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_int stmt 1 id |> ignore;
+  let result =
+    if Sqlite3.step stmt = Sqlite3.Rc.ROW then
+      Some {
+        fi_type        = Sqlite3.column_text   stmt 0;
+        fi_id          = Sqlite3.column_int    stmt 1;
+        fi_content     = Sqlite3.column_text   stmt 2;
+        fi_tags        = tags_of_json  (Sqlite3.column_text stmt 3);
+        fi_source_doc  = Sqlite3.column_text   stmt 4;
+        fi_source_docs = tags_of_json  (Sqlite3.column_text stmt 5);
+        fi_created_at  = Sqlite3.column_double stmt 6;
+        fi_diagram     = col_diagram           stmt 7;
+      }
+    else None
+  in
+  Sqlite3.finalize stmt |> ignore;
+  result
+
+type stats = {
+  doc_total      : int;
+  doc_processing : int;
+  doc_done       : int;
+  doc_failed     : int;
+  task_pending   : int;
+  task_running   : int;
+  task_done      : int;
+  task_failed    : int;
+  poi_count      : int;
+  dweet_queued   : int;
+  dweet_posted   : int;
+  dweet_flagged  : int;
+  synth_count    : int;
+}
+
+let empty_stats = {
+  doc_total = 0; doc_processing = 0; doc_done = 0; doc_failed = 0;
+  task_pending = 0; task_running = 0; task_done = 0; task_failed = 0;
+  poi_count = 0; dweet_queued = 0; dweet_posted = 0; dweet_flagged = 0;
+  synth_count = 0;
+}
+
+let get_stats store =
+  (* 5 single-pass scans instead of 13 scalar subqueries *)
+  let sql = {|WITH
+    dc AS (SELECT
+      COUNT(*) AS total,
+      SUM(CASE WHEN status='processing' THEN 1 ELSE 0 END) AS processing,
+      SUM(CASE WHEN status='done'       THEN 1 ELSE 0 END) AS done_,
+      SUM(CASE WHEN status='failed'     THEN 1 ELSE 0 END) AS failed_
+      FROM docs),
+    tc AS (SELECT
+      SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) AS pending,
+      SUM(CASE WHEN status='running' THEN 1 ELSE 0 END) AS running,
+      SUM(CASE WHEN status='done'    THEN 1 ELSE 0 END) AS done_,
+      SUM(CASE WHEN status='failed'  THEN 1 ELSE 0 END) AS failed_
+      FROM tasks),
+    pc AS (SELECT COUNT(*) AS cnt FROM pois),
+    dw AS (SELECT
+      SUM(CASE WHEN status='queued'  THEN 1 ELSE 0 END) AS queued,
+      SUM(CASE WHEN status='posted'  THEN 1 ELSE 0 END) AS posted,
+      SUM(CASE WHEN status='flagged' THEN 1 ELSE 0 END) AS flagged
+      FROM dweets),
+    sc AS (SELECT COUNT(*) AS cnt FROM syntheses)
+  SELECT
+    dc.total,    dc.processing, dc.done_,   dc.failed_,
+    tc.pending,  tc.running,    tc.done_,   tc.failed_,
+    pc.cnt,
+    dw.queued,   dw.posted,     dw.flagged,
+    sc.cnt
+  FROM dc, tc, pc, dw, sc|} in
+  let stmt   = Sqlite3.prepare store.db sql in
+  let result =
+    if Sqlite3.step stmt = Sqlite3.Rc.ROW then {
+      doc_total      = Sqlite3.column_int stmt 0;
+      doc_processing = Sqlite3.column_int stmt 1;
+      doc_done       = Sqlite3.column_int stmt 2;
+      doc_failed     = Sqlite3.column_int stmt 3;
+      task_pending   = Sqlite3.column_int stmt 4;
+      task_running   = Sqlite3.column_int stmt 5;
+      task_done      = Sqlite3.column_int stmt 6;
+      task_failed    = Sqlite3.column_int stmt 7;
+      poi_count      = Sqlite3.column_int stmt 8;
+      dweet_queued   = Sqlite3.column_int stmt 9;
+      dweet_posted   = Sqlite3.column_int stmt 10;
+      dweet_flagged  = Sqlite3.column_int stmt 11;
+      synth_count    = Sqlite3.column_int stmt 12;
+    } else {
+      doc_total = 0; doc_processing = 0; doc_done = 0; doc_failed = 0;
+      task_pending = 0; task_running = 0; task_done = 0; task_failed = 0;
+      poi_count = 0; dweet_queued = 0; dweet_posted = 0; dweet_flagged = 0;
+      synth_count = 0;
+    }
+  in
+  Sqlite3.finalize stmt |> ignore;
+  result
+
+type leaderboard_row = {
+  lb_doc_id : int;
+  lb_name   : string;
+  lb_total  : int;
+  lb_kinds  : (string * int) list;
+}
+
+let get_leaderboard store =
+  let sql = {|
+    WITH totals AS (
+      SELECT doc_id, COUNT(*) AS total
+      FROM tasks WHERE status = 'done'
+      GROUP BY doc_id
+    )
+    SELECT d.id, d.file_name, t.kind, COUNT(t.id) AS cnt
+    FROM docs d
+    LEFT JOIN tasks  t  ON t.doc_id  = d.id AND t.status = 'done'
+    LEFT JOIN totals tt ON tt.doc_id = d.id
+    GROUP BY d.id, d.file_name, t.kind
+    ORDER BY COALESCE(tt.total, 0) DESC, d.id, t.kind
+  |} in
+  let stmt = Sqlite3.prepare store.db sql in
+  let raw  = ref [] in
+  while Sqlite3.step stmt = Sqlite3.Rc.ROW do
+    raw := ( Sqlite3.column_int  stmt 0
+           , Sqlite3.column_text stmt 1
+           , Sqlite3.column_text stmt 2
+           , Sqlite3.column_int  stmt 3 ) :: !raw
+  done;
+  Sqlite3.finalize stmt |> ignore;
+  let cur_id    = ref (-1) in
+  let cur_name  = ref "" in
+  let cur_kinds = ref [] in
+  let cur_total = ref 0 in
+  let result    = ref [] in
+  let flush () =
+    if !cur_id >= 0 then
+      result := { lb_doc_id = !cur_id; lb_name = !cur_name;
+                  lb_total  = !cur_total;
+                  lb_kinds  = List.rev !cur_kinds } :: !result
+  in
+  List.iter (fun (doc_id, name, kind, cnt) ->
+    if doc_id <> !cur_id then begin
+      flush ();
+      cur_id := doc_id; cur_name := name;
+      cur_kinds := []; cur_total := 0
+    end;
+    if kind <> "" then begin
+      cur_kinds := (kind, cnt) :: !cur_kinds;
+      cur_total := !cur_total + cnt
+    end
+  ) (List.rev !raw);
+  flush ();
+  List.rev !result
+
+let get_pipeline_status store =
+  let sql = {|
+    WITH
+      task_agg AS (
+        SELECT
+          doc_id,
+          SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) AS pending,
+          SUM(CASE WHEN status='running' THEN 1 ELSE 0 END) AS running,
+          SUM(CASE WHEN status='done'    THEN 1 ELSE 0 END) AS done_count,
+          SUM(CASE WHEN status='failed'  THEN 1 ELSE 0 END) AS failed,
+          MAX(updated_at) AS updated_at,
+          MIN(CASE WHEN status='failed' THEN error END) AS error
+        FROM tasks GROUP BY doc_id
+      ),
+      active_kind AS (
+        SELECT doc_id, kind FROM (
+          SELECT doc_id, kind,
+            ROW_NUMBER() OVER (
+              PARTITION BY doc_id ORDER BY
+                CASE status WHEN 'running' THEN 0 ELSE 1 END,
+                CASE kind
+                  WHEN 'generate_dweet' THEN 1 WHEN 'synthesize' THEN 1 WHEN 'embed_poi' THEN 2
+                  WHEN 'compile_chunk'  THEN 3 WHEN 'ocr_page'   THEN 4 WHEN 'render'    THEN 5
+                  WHEN 'extract'        THEN 6 ELSE 7
+                END, id
+            ) AS rn
+          FROM tasks WHERE status IN ('pending','running')
+        ) WHERE rn = 1
+      ),
+      priority_agg AS (
+        SELECT doc_id,
+          MIN(CASE kind
+            WHEN 'generate_dweet' THEN 1 WHEN 'synthesize' THEN 1 WHEN 'embed_poi' THEN 1
+            WHEN 'compile_chunk'  THEN 2 WHEN 'ocr_page'   THEN 3 WHEN 'render'    THEN 3
+            WHEN 'extract'        THEN 4 ELSE 2
+          END) AS queue_priority
+        FROM tasks WHERE status IN ('pending','running') GROUP BY doc_id
+      ),
+      pending_kinds AS (
+        SELECT doc_id,
+          '[' || GROUP_CONCAT(json_object('k', kind, 'n', cnt)) || ']' AS pending_kinds
+        FROM (
+          SELECT doc_id, kind, COUNT(*) AS cnt FROM tasks
+          WHERE status IN ('pending','running') GROUP BY doc_id, kind
+        ) GROUP BY doc_id
+      ),
+      poi_counts AS (
+        SELECT doc_hash, COUNT(*) AS poi_count FROM pois GROUP BY doc_hash
+      ),
+      dweet_counts AS (
+        SELECT source_doc, COUNT(*) AS dweet_count FROM dweets GROUP BY source_doc
+      )
+    SELECT
+      d.id, d.file_name, d.status,
+      COALESCE(ak.kind,  '') AS active_kind,
+      COALESCE(ta.pending,    0),
+      COALESCE(ta.running,    0),
+      COALESCE(ta.done_count, 0),
+      COALESCE(ta.failed,     0),
+      COALESCE(pc.poi_count,    0),
+      COALESCE(dc.dweet_count,  0),
+      COALESCE(pa.queue_priority, 999),
+      COALESCE(pk.pending_kinds, '[]'),
+      COALESCE(ta.error, ''),
+      COALESCE(ta.updated_at, d.created_at)
+    FROM docs d
+    LEFT JOIN task_agg     ta ON ta.doc_id    = d.id
+    LEFT JOIN active_kind  ak ON ak.doc_id    = d.id
+    LEFT JOIN priority_agg pa ON pa.doc_id    = d.id
+    LEFT JOIN pending_kinds pk ON pk.doc_id   = d.id
+    LEFT JOIN poi_counts    pc ON pc.doc_hash  = d.hash
+    LEFT JOIN dweet_counts  dc ON dc.source_doc = d.file_name
+    ORDER BY
+      CASE d.status WHEN 'processing' THEN 0 WHEN 'pending' THEN 1 WHEN 'done' THEN 2 ELSE 3 END,
+      d.created_at DESC
+  |} in
+  let stmt = Sqlite3.prepare store.db sql in
+  let rows = ref [] in
+  while Sqlite3.step stmt = Sqlite3.Rc.ROW do
+    rows := {
+      doc_id      = Sqlite3.column_int    stmt 0;
+      file_name   = Sqlite3.column_text   stmt 1;
+      doc_status  = Sqlite3.column_text   stmt 2;
+      active_kind = Sqlite3.column_text   stmt 3;
+      pending     = Sqlite3.column_int    stmt 4;
+      running     = Sqlite3.column_int    stmt 5;
+      done_count  = Sqlite3.column_int    stmt 6;
+      failed      = Sqlite3.column_int    stmt 7;
+      poi_count   = Sqlite3.column_int    stmt 8;
+      dweet_count    = Sqlite3.column_int    stmt 9;
+      queue_priority = Sqlite3.column_int    stmt 10;
+      pending_kinds  = (let s = Sqlite3.column_text stmt 11 in
+        (try Yojson.Basic.from_string s |> Yojson.Basic.Util.to_list
+             |> List.filter_map (fun o ->
+               let open Yojson.Basic.Util in
+               try Some (o |> member "k" |> to_string, o |> member "n" |> to_int)
+               with _ -> None)
+         with _ -> []));
+      error          = Sqlite3.column_text   stmt 12;
+      updated_at     = Sqlite3.column_double stmt 13;
+    } :: !rows
+  done;
+  Sqlite3.finalize stmt |> ignore;
+  List.rev !rows

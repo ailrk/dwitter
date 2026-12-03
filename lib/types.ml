@@ -1,0 +1,77 @@
+type strategy = Spread | Focused | Random | Synthesis
+
+let strategy_name = function
+  | Spread    -> "spread"
+  | Focused   -> "focused"
+  | Random    -> "random"
+  | Synthesis -> "synthesis"
+
+let strategy_of_string = function
+  | "spread"    -> Some Spread
+  | "focused"   -> Some Focused
+  | "random"    -> Some Random
+  | "synthesis" -> Some Synthesis
+  | _           -> None
+
+type doc_hash = DocHash of string [@@deriving show, eq]
+
+type doc = {
+  file_name : string;
+  file_path : string;
+  hash      : doc_hash;
+} [@@deriving show]
+
+type page = {
+  page_n    : int;
+  file_path : string;
+  content   : string;
+} [@@deriving show]
+
+type poi = {
+  fact : string;
+  why  : string;
+  hook : string;
+  tags : string list;
+} [@@deriving show]
+
+type synthesis = {
+  id          : int;
+  content     : string;
+  tags        : string list;
+  source_pois : int list;
+  source_docs : string list;
+  created_at  : float;
+  diagram     : string option;
+} [@@deriving show]
+
+type dweet = {
+  id         : int;
+  content    : string;
+  tags       : string list;
+  source_doc : string;
+  created_at : float;
+  diagram    : string option;
+} [@@deriving show]
+
+(* One entry in the LLM pool.  concurrency = number of parallel slots. *)
+type llm_backend = {
+  url         : string;
+  model       : string;
+  concurrency : int;
+} [@@deriving show]
+
+type config = {
+  ollama_url        : string;  (* derived from first backend *)
+  ocr_model         : string;
+  llm_model         : string;  (* derived from first backend *)
+  embed_model       : string;
+  llm_backends      : llm_backend list;
+  db_path           : string;
+  port              : int;
+  verbose           : bool;
+  lang_map          : (string * string) list;
+  compile_prompt    : string;
+  dweet_prompt      : string;
+  synthesize_prompt : string;
+  admin_password    : string;  (* empty = no auth required *)
+} [@@deriving show]
