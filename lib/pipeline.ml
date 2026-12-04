@@ -1,4 +1,5 @@
 open Types
+open Util
 
 (* --- Priority queue with round-robin scheduling ---
    by_doc is both the task store and the serving order: list position = next-to-serve. *)
@@ -19,15 +20,14 @@ module PQueue = struct
     if b < 0 then 0 else if b = 0 then 1 else 2
 
   let push q doc_id item =
-    Eio.Mutex.lock q.mutex;
-    (match List.assoc_opt doc_id q.by_doc with
-    | Some tasks ->
-      q.by_doc <- List.map (fun (d, ts) -> if d = doc_id then (d, tasks @ [item]) else (d, ts)) q.by_doc
-    | None ->
-      let entry = (doc_id, [item]) in
-      if tier q doc_id = 0 then q.by_doc <- entry :: q.by_doc
-      else                       q.by_doc <- q.by_doc @ [entry]);
-    Eio.Mutex.unlock q.mutex
+    with_mutex q.mutex (fun () ->
+      match List.assoc_opt doc_id q.by_doc with
+      | Some tasks ->
+        q.by_doc <- List.map (fun (d, ts) -> if d = doc_id then (d, tasks @ [item]) else (d, ts)) q.by_doc
+      | None ->
+        let entry = (doc_id, [item]) in
+        if tier q doc_id = 0 then q.by_doc <- entry :: q.by_doc
+        else                       q.by_doc <- q.by_doc @ [entry])
 
   (* Within a doc's task list, pick the highest-stage task first:
      generate/synthesize before compile, compile before extract. *)
@@ -74,8 +74,7 @@ module PQueue = struct
       scan [] q.by_doc
 
   let try_pop q =
-    Eio.Mutex.lock q.mutex;
-    let result = match !(q.strategy) with
+    with_mutex q.mutex (fun () -> begin match !(q.strategy) with
 
     | Types.Spread -> spread_pop_locked q
 
@@ -125,9 +124,7 @@ module PQueue = struct
         Some item
       | None -> spread_pop_locked q)
 
-    in
-    Eio.Mutex.unlock q.mutex;
-    result
+    end)
 
   let pop q clock =
     let rec loop () =
@@ -138,25 +135,22 @@ module PQueue = struct
     loop ()
 
   let bump_doc q doc_id =
-    Eio.Mutex.lock q.mutex;
-    q.boosts <- (doc_id, -1000) :: List.remove_assoc doc_id q.boosts;
-    (match List.assoc_opt doc_id q.by_doc with
-    | Some tasks -> q.by_doc <- (doc_id, tasks) :: List.remove_assoc doc_id q.by_doc
-    | None -> ());
-    Eio.Mutex.unlock q.mutex
+    with_mutex q.mutex (fun () ->
+      q.boosts <- (doc_id, -1000) :: List.remove_assoc doc_id q.boosts;
+      match List.assoc_opt doc_id q.by_doc with
+      | Some tasks -> q.by_doc <- (doc_id, tasks) :: List.remove_assoc doc_id q.by_doc
+      | None -> ())
 
   let drop_doc q doc_id =
-    Eio.Mutex.lock q.mutex;
-    q.boosts <- (doc_id, 1000) :: List.remove_assoc doc_id q.boosts;
-    (match List.assoc_opt doc_id q.by_doc with
-    | Some tasks -> q.by_doc <- List.remove_assoc doc_id q.by_doc @ [(doc_id, tasks)]
-    | None -> ());
-    Eio.Mutex.unlock q.mutex
+    with_mutex q.mutex (fun () ->
+      q.boosts <- (doc_id, 1000) :: List.remove_assoc doc_id q.boosts;
+      match List.assoc_opt doc_id q.by_doc with
+      | Some tasks -> q.by_doc <- List.remove_assoc doc_id q.by_doc @ [(doc_id, tasks)]
+      | None -> ())
 
   let reset_boost_doc q doc_id =
-    Eio.Mutex.lock q.mutex;
-    q.boosts <- List.remove_assoc doc_id q.boosts;
-    Eio.Mutex.unlock q.mutex
+    with_mutex q.mutex (fun () ->
+      q.boosts <- List.remove_assoc doc_id q.boosts)
 
   let bulk_load q items =
     let tbl = Hashtbl.create 128 in
@@ -164,10 +158,9 @@ module PQueue = struct
       let cur = try Hashtbl.find tbl doc_id with Not_found -> [] in
       Hashtbl.replace tbl doc_id (task :: cur)
     ) items;
-    Eio.Mutex.lock q.mutex;
-    q.by_doc <- Hashtbl.fold (fun doc_id tasks acc ->
-      (doc_id, List.rev tasks) :: acc) tbl [];
-    Eio.Mutex.unlock q.mutex
+    with_mutex q.mutex (fun () ->
+      q.by_doc <- Hashtbl.fold (fun doc_id tasks acc ->
+        (doc_id, List.rev tasks) :: acc) tbl [])
 end
 
 (* --- Logging --- *)
@@ -314,17 +307,31 @@ let resolve_lang cfg detected =
 type state = {
   store           : Store.t;
   render_sem      : Eio.Semaphore.t;
-  llm_pool        : llm_slot list;
+  llm_pool        : llm_slot Eio.Stream.t;
   fan_in_mutex    : Eio.Mutex.t;
   queue           : PQueue.t;
   on_dweet        : Types.dweet -> unit;
   on_synthesis    : Types.synthesis -> unit;
   paused          : bool ref;
-  log_fn          : string -> string -> string -> unit;
-  llm_active_docs : (int * string) list ref;
+  log_fn          : string -> unit;
+  llm_active_docs : int list ref;
+  (* Cached (full_text, chunks) per doc hash — avoids re-fetching full text per chunk task *)
+  text_cache      : (string, string * string list) Hashtbl.t;
 }
 
 (* --- Execute one task; enqueues children directly --- *)
+
+let doc_text_cached (s : state) hash =
+  let (DocHash h) = hash in
+  match Hashtbl.find_opt s.text_cache h with
+  | Some v -> Some v
+  | None   ->
+    match Store.get_doc_text s.store hash with
+    | None -> None
+    | Some text ->
+      let chunks = Generate.chunk_text text in
+      Hashtbl.replace s.text_cache h (text, chunks);
+      Some (text, chunks)
 
 let execute ~env ~sw ~cfg (s : state) (task : Task.t) =
   let { store; render_sem; llm_pool; fan_in_mutex; queue;
@@ -335,9 +342,8 @@ let execute ~env ~sw ~cfg (s : state) (task : Task.t) =
   match task.kind with
 
   | Task.Extract ->
-    (match Store.get_doc_text store doc.hash with
-    | Some text ->
-      let chunks = Generate.chunk_text text in
+    (match doc_text_cached s doc.hash with
+    | Some (text, chunks) ->
       let total  = List.length chunks in
       log doc.file_name "extract" (Printf.sprintf "cache hit — %s, %d chunks"
         (fmt_size (String.length text)) total);
@@ -347,20 +353,25 @@ let execute ~env ~sw ~cfg (s : state) (task : Task.t) =
           if i mod 10 = 0 then Eio.Fiber.yield ()
         ) chunks)
     | None ->
+      let cache_and_enqueue text method_label =
+        let chunks = Generate.chunk_text text in
+        let total  = List.length chunks in
+        let (DocHash h) = doc.hash in
+        Hashtbl.replace s.text_cache h (text, chunks);
+        log doc.file_name "extract" (Printf.sprintf "%s — %s, %d chunks"
+          method_label (fmt_size (String.length text)) total);
+        Store.with_transaction store (fun () ->
+          List.iteri (fun i _ ->
+            enqueue store queue doc doc_id (Task.CompileChunk { chunk_idx = i; total });
+            if i mod 10 = 0 then Eio.Fiber.yield ()
+          ) chunks)
+      in
       if Ocr.looks_like_text doc.file_path then begin
         log doc.file_name "extract" "reading text file...";
         let text = Ocr.read_file_text ~env doc.file_path in
         if Ocr.nonws text >= Ocr.min_nonws then begin
-          let chunks = Generate.chunk_text text in
-          let total  = List.length chunks in
-          log doc.file_name "extract" (Printf.sprintf "text file — %s, %d chunks"
-            (fmt_size (String.length text)) total);
           Store.save_doc_text store doc.hash text "plaintext";
-          Store.with_transaction store (fun () ->
-            List.iteri (fun i _ ->
-              enqueue store queue doc doc_id (Task.CompileChunk { chunk_idx = i; total });
-              if i mod 10 = 0 then Eio.Fiber.yield ()
-            ) chunks)
+          cache_and_enqueue text "text file"
         end else
           log doc.file_name "extract" "text file too short, skipping"
       end else begin
@@ -368,17 +379,9 @@ let execute ~env ~sw ~cfg (s : state) (task : Task.t) =
         let work_dir = Ocr.make_work_dir ~env doc.file_path in
         let text = Ocr.extract_text ~env ~sw ~pdf_path:doc.file_path ~out_dir:work_dir in
         if Ocr.nonws text >= Ocr.min_nonws then begin
-          let chunks = Generate.chunk_text text in
-          let total  = List.length chunks in
-          log doc.file_name "extract" (Printf.sprintf "text PDF — %s, %d chunks"
-            (fmt_size (String.length text)) total);
           Store.save_doc_text store doc.hash text "native";
           Ocr.rm_rf ~env ~sw work_dir;
-          Store.with_transaction store (fun () ->
-            List.iteri (fun i _ ->
-              enqueue store queue doc doc_id (Task.CompileChunk { chunk_idx = i; total });
-              if i mod 10 = 0 then Eio.Fiber.yield ()
-            ) chunks)
+          cache_and_enqueue text "text PDF"
         end else begin
           log doc.file_name "extract" "scanned PDF — needs vision OCR";
           enqueue store queue doc doc_id Task.Render
@@ -386,8 +389,7 @@ let execute ~env ~sw ~cfg (s : state) (task : Task.t) =
       end)
 
   | Task.Render ->
-    Eio.Semaphore.acquire render_sem;
-    Fun.protect ~finally:(fun () -> Eio.Semaphore.release render_sem) (fun () ->
+    with_semaphore render_sem (fun () ->
       let cwd      = Eio.Stdenv.cwd env in
       let work_dir = Ocr.make_work_dir ~env doc.file_path in
       let existing =
@@ -427,8 +429,7 @@ let execute ~env ~sw ~cfg (s : state) (task : Task.t) =
       in
       let inserted = Store.save_page_text store doc_id page_n page_text in
       if inserted then begin
-        Eio.Mutex.lock fan_in_mutex;
-        Fun.protect ~finally:(fun () -> Eio.Mutex.unlock fan_in_mutex) (fun () ->
+        with_mutex fan_in_mutex (fun () ->
           let saved     = Store.count_saved_pages store doc_id in
           let ocr_total = Store.count_ocr_tasks  store doc_id in
           if saved = ocr_total
@@ -458,11 +459,10 @@ let execute ~env ~sw ~cfg (s : state) (task : Task.t) =
 
   | Task.CompileChunk { chunk_idx; total } ->
     log doc.file_name "compile" (Printf.sprintf "chunk %d/%d" (chunk_idx + 1) total);
-    (match Store.get_doc_text store doc.hash with
+    (match doc_text_cached s doc.hash with
     | None ->
       failwith (Printf.sprintf "no text for doc %s" doc.file_name)
-    | Some full_text ->
-      let chunks = Generate.chunk_text full_text in
+    | Some (full_text, chunks) ->
       (match List.nth_opt chunks chunk_idx with
       | None ->
         failwith (Printf.sprintf "chunk %d out of range (have %d)" chunk_idx (List.length chunks))
@@ -559,19 +559,21 @@ let execute ~env ~sw ~cfg (s : state) (task : Task.t) =
 
 (* --- Worker fiber: pop -> execute -> mark done -> check completion --- *)
 
-let enqueue_repass ~store ~queue ~log_fn doc doc_id =
-  match Store.get_doc_text store doc.Types.hash with
+let enqueue_repass (s : state) doc doc_id =
+  (* Clear the text cache for this doc so the next pass re-fetches fresh text. *)
+  let (DocHash h) = doc.Types.hash in
+  Hashtbl.remove s.text_cache h;
+  match doc_text_cached s doc.Types.hash with
   | None -> ()
-  | Some text ->
-    let chunks = Generate.chunk_text text in
-    let total  = List.length chunks in
-    let pass   = Store.get_pass_count store doc.Types.hash in
-    Store.increment_pass_count store doc.Types.hash;
-    log ~log_fn doc.Types.file_name "re-pass"
+  | Some (_, chunks) ->
+    let total = List.length chunks in
+    let pass  = Store.get_pass_count s.store doc.Types.hash in
+    Store.increment_pass_count s.store doc.Types.hash;
+    log ~log_fn:s.log_fn doc.Types.file_name "re-pass"
       (Printf.sprintf "pass %d — %d chunks" (pass + 1) total);
-    Store.with_transaction store (fun () ->
+    Store.with_transaction s.store (fun () ->
       List.iteri (fun i _ ->
-        enqueue store queue doc doc_id (Task.CompileChunk { chunk_idx = i; total });
+        enqueue s.store s.queue doc doc_id (Task.CompileChunk { chunk_idx = i; total });
         if i mod 10 = 0 then Eio.Fiber.yield ()
       ) chunks)
 
@@ -585,12 +587,11 @@ let worker ~env ~sw ~cfg (s : state) =
       Store.mark_task_running s.store task.id;
       execute ~env ~sw ~cfg s task;
       Store.mark_task_done s.store task.id;
-      Eio.Mutex.lock s.fan_in_mutex;
-      Fun.protect ~finally:(fun () -> Eio.Mutex.unlock s.fan_in_mutex) (fun () ->
+      with_mutex s.fan_in_mutex (fun () ->
         if Store.pending_task_count s.store task.doc_id = 0 then begin
           PQueue.reset_boost_doc s.queue task.doc_id;
           Store.set_doc_boost s.store task.doc_id 0;
-          enqueue_repass ~store:s.store ~queue:s.queue ~log_fn:s.log_fn task.doc task.doc_id
+          enqueue_repass s task.doc task.doc_id
         end)
     with exn ->
       let msg = Printexc.to_string exn in
@@ -612,8 +613,10 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : T
   let clock        = Eio.Stdenv.clock env in
   let s = { store; render_sem; llm_pool; fan_in_mutex; queue;
             on_dweet; on_synthesis; paused = ctl.paused;
-            log_fn; llm_active_docs = ctl.llm_active_docs } in
+            log_fn; llm_active_docs = ctl.llm_active_docs;
+            text_cache = Hashtbl.create 16 } in
 
+  Eio.Fiber.yield ();  (* let server start accepting before we do heavy startup work *)
   Store.reset_running_tasks store;
 
   let resume_rows = Store.load_pending_resume_rows store in
@@ -630,6 +633,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : T
       Some (row.doc_id, task)
   ) resume_rows in
   PQueue.bulk_load queue resume_items;
+  Eio.Fiber.yield ();  (* let server breathe after O(N) bulk load *)
   Hashtbl.iter (fun name count ->
     log ~log_fn name "resume" (Printf.sprintf "%d tasks" count)
   ) resume_counts;
@@ -675,7 +679,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : T
         List.iter (fun (doc_id, doc) ->
           Store.set_needs_recompile store doc.hash false;
           Store.update_doc_status store doc.hash "processing";
-          enqueue_repass ~store ~queue ~log_fn doc doc_id
+          enqueue_repass s doc doc_id
         ) flagged
       end;
       Eio.Time.sleep clock 5.0;

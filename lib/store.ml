@@ -115,8 +115,15 @@ let open_db path =
   ignore (Sqlite3.exec db "PRAGMA synchronous=NORMAL");
   ignore (Sqlite3.exec db "PRAGMA busy_timeout=5000");
   ignore (Sqlite3.exec db "PRAGMA cache_size=-8000");
-  if Sqlite3.exec db schema <> Sqlite3.Rc.OK then
-    failwith (Printf.sprintf "Schema init failed: %s" (Sqlite3.errmsg db));
+  let stmt = Sqlite3.prepare db "PRAGMA user_version" in
+  ignore (Sqlite3.step stmt);
+  let schema_version = Sqlite3.column_int stmt 0 in
+  Sqlite3.finalize stmt |> ignore;
+  if schema_version = 0 then begin
+    if Sqlite3.exec db schema <> Sqlite3.Rc.OK then
+      failwith (Printf.sprintf "Schema init failed: %s" (Sqlite3.errmsg db));
+    ignore (Sqlite3.exec db "PRAGMA user_version=1")
+  end;
   let has_vec = load_sqlite_vec db in
   if has_vec then
     ignore (Sqlite3.exec db

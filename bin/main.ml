@@ -219,16 +219,16 @@ let () = Eio_main.run @@ fun env ->
   } in
 
   let cwd = Eio.Stdenv.cwd env in
-  (try Eio.Path.mkdir ~perm:0o755 Eio.Path.(cwd / "_cache")     with _ -> ());
-  (try Eio.Path.mkdir ~perm:0o755 Eio.Path.(cwd / "_cache/tmp") with _ -> ());
+  try Eio.Path.mkdir ~perm:0o755 Eio.Path.(cwd / "_cache")     with _ -> ();
+  try Eio.Path.mkdir ~perm:0o755 Eio.Path.(cwd / "_cache/tmp") with _ -> ();
 
   if is_debug then begin
     run_debug ~env ~sw ~cfg !debug_path_ref;
     exit 0
   end;
 
-  let store             = Store.open_db cfg.db_path in  (* pipeline: writes + reads *)
-  let server_store      = Store.open_db cfg.db_path in  (* server: reads + rare writes via systhread *)
+  let store             = Store.open_db cfg.db_path in
+  let server_store      = Store.open_db cfg.db_path in
   let broker            = Server.make_broker () in
   let paused            = ref !paused_ref in
   let bump_queue        = ref [] in
@@ -238,16 +238,12 @@ let () = Eio_main.run @@ fun env ->
   let log_mutex   = Eio.Mutex.create () in
   let log_entries = ref ([] : string list) in
   let push_log line =
-    Eio.Mutex.lock log_mutex;
-    (let e = line :: !log_entries in
-     log_entries := if List.length e > 50 then List.filteri (fun i _ -> i < 50) e else e);
-    Eio.Mutex.unlock log_mutex
+    Util.with_mutex log_mutex (fun () ->
+      let e = line :: !log_entries in
+      log_entries := if List.length e > 50 then List.filteri (fun i _ -> i < 50) e else e);
   in
   let get_logs () =
-    Eio.Mutex.lock log_mutex;
-    let e = List.rev !log_entries in
-    Eio.Mutex.unlock log_mutex;
-    e
+    Util.with_mutex log_mutex (fun () -> let e = List.rev !log_entries in e)
   in
   let strategy_ref    = ref Types.Spread in
   let llm_active_docs = ref [] in
