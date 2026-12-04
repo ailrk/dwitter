@@ -18,14 +18,14 @@ let utf8_next s i =
 
 (* Detect dominant script from first ~3000 bytes. Returns an ISO 639-1 code. *)
 let detect_lang text =
-  let n    = min 3000 (String.length text) in
-  let cjk  = ref 0 in
-  let kana = ref 0 in
-  let cyr  = ref 0 in
-  let arab = ref 0 in
-  let hebr = ref 0 in
+  let n     = min 3000 (String.length text) in
+  let cjk   = ref 0 in
+  let kana  = ref 0 in
+  let cyr   = ref 0 in
+  let arab  = ref 0 in
+  let hebr  = ref 0 in
   let total = ref 0 in
-  let i    = ref 0 in
+  let i     = ref 0 in
   while !i < n do
     let (cp, bytes) = utf8_next text !i in
     i := !i + bytes;
@@ -177,10 +177,10 @@ let extract_mermaid_from_content content =
     let before = String.trim (String.sub content 0 open_pos) in
     let after  = String.trim (String.sub content close_end (slen - close_end)) in
     let clean  = match before, after with
-      | "", ""  -> ""
-      | b,  ""  -> b
-      | "",  a  -> a
-      | b,   a  -> b ^ "\n\n" ^ a
+      | "", "" -> ""
+      | b,  "" -> b
+      | "",  a -> a
+      | b,   a -> b ^ "\n\n" ^ a
     in
     (clean, if mermaid_code = "" then None else Some mermaid_code)
 
@@ -461,7 +461,7 @@ or with diagram:
 let generate_synthesis ~env ~sw ~cfg ~lang (sources : (poi * string * string) list) =
   let prompt = with_lang cfg.synthesize_prompt lang in
   let user_msg = sources |> List.mapi (fun i (p, chunk, doc_name) ->
-    let name    = Filename.remove_extension doc_name in
+    let name   = Filename.remove_extension doc_name in
     let passage = if String.length chunk > 1500
                   then String.sub chunk 0 1497 ^ "..."
                   else chunk in

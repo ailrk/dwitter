@@ -19,6 +19,21 @@ type broker = {
   mutex           : Eio.Mutex.t;
 }
 
+type ctx = {
+  store         : Store.t;
+  broker        : broker;
+  filter_cache  : (float * string list * string list) option ref;
+  status_cache  : status_cache;
+  ctl           : Types.pipeline_control;
+  boosts_state  : (int * string) list ref;
+  get_logs      : unit -> string list;
+  post_now      : unit -> unit;
+  serve_mode    : bool;
+  web_dir       : string;
+  admin_password : string;
+  session_token  : string;
+}
+
 let make_broker () = { streams = []; mutex = Eio.Mutex.create () }
 
 let subscribe broker stream =
@@ -220,14 +235,14 @@ let handle_dweets ~store flow (req : Http_server.request) =
 
 let doc_status_to_json ~boost ~llm_active (r : Store.doc_status_row) =
   `Assoc [
-    ("doc_id",      `Int    r.doc_id);
-    ("file_name",   `String r.file_name);
-    ("doc_status",  `String r.doc_status);
-    ("active_kind", `String r.active_kind);
-    ("pending",     `Int    r.pending);
-    ("running",     `Int    r.running);
-    ("done",        `Int    r.done_count);
-    ("failed",      `Int    r.failed);
+    ("doc_id",         `Int    r.doc_id);
+    ("file_name",      `String r.file_name);
+    ("doc_status",     `String r.doc_status);
+    ("active_kind",    `String r.active_kind);
+    ("pending",        `Int    r.pending);
+    ("running",        `Int    r.running);
+    ("done",           `Int    r.done_count);
+    ("failed",         `Int    r.failed);
     ("poi_count",      `Int    r.poi_count);
     ("dweet_count",    `Int    r.dweet_count);
     ("queue_priority", `Int    r.queue_priority);
@@ -506,57 +521,54 @@ let handle_static ~env ~web_dir flow path =
   | exception _ ->
     Http_server.write_response flow 404 "Not Found"
 
-let make_handler ~env ~web_dir ~store ~broker ~paused ~bump_queue ~drop_queue ~reset_boost_queue ~strategy_ref ~boosts_state ~get_logs ~post_now ~llm_active_docs ~filter_cache ~status_cache ~serve_mode ~admin_password ~session_token flow (req : Http_server.request) =
-  let authed      = is_authed ~session_token req in
+let make_handler ~env (c : ctx) flow (req : Http_server.request) =
+  let authed      = is_authed ~session_token:c.session_token req in
   let deny_api  () = Http_server.write_json     flow 401 {|{"error":"unauthorized"}|} in
   let deny_page () = Http_server.write_redirect flow "/login" in
   let guard_api  f = if authed then f () else deny_api  () in
   let guard_page f = if authed then f () else deny_page () in
   match req.meth, req.path with
   (* Public *)
-  | "GET",  "/api/feed"          -> handle_feed          ~store flow req
-  | "GET",  "/api/stream"        -> handle_sse           broker flow
-  | "GET",  "/api/random"        -> handle_random        ~store flow
-  | "GET",  "/api/item"          -> handle_item          ~store flow req
-  | "GET",  "/api/filter-search" -> handle_filter_search ~store ~filter_cache flow req
+  | "GET",  "/api/feed"          -> handle_feed          ~store:c.store flow req
+  | "GET",  "/api/stream"        -> handle_sse           c.broker flow
+  | "GET",  "/api/random"        -> handle_random        ~store:c.store flow
+  | "GET",  "/api/item"          -> handle_item          ~store:c.store flow req
+  | "GET",  "/api/filter-search" -> handle_filter_search ~store:c.store ~filter_cache:c.filter_cache flow req
   (* Auth *)
-  | "GET",  "/login"            -> handle_static       ~env ~web_dir flow "/login.html"
-  | "POST", "/api/login"        -> handle_login        ~admin_password ~session_token flow req
+  | "GET",  "/login"            -> handle_static       ~env ~web_dir:c.web_dir flow "/login.html"
+  | "POST", "/api/login"        -> handle_login        ~admin_password:c.admin_password ~session_token:c.session_token flow req
   | "POST", "/api/logout"       -> handle_logout       flow
   (* Admin page *)
-  | "GET",  "/admin"            -> guard_page (fun () -> handle_static ~env ~web_dir flow "/admin.html")
-  | "GET",  "/admin.html"       -> guard_page (fun () -> handle_static ~env ~web_dir flow "/admin.html")
+  | "GET",  "/admin"            -> guard_page (fun () -> handle_static ~env ~web_dir:c.web_dir flow "/admin.html")
+  | "GET",  "/admin.html"       -> guard_page (fun () -> handle_static ~env ~web_dir:c.web_dir flow "/admin.html")
   (* Admin APIs *)
-  | "GET",  "/api/stats"        -> guard_api (fun () -> handle_stats        ~status_cache flow)
-  | "GET",  "/api/dweets"       -> guard_api (fun () -> handle_dweets       ~store flow req)
-  | "GET",  "/api/syntheses"    -> guard_api (fun () -> handle_syntheses    ~store flow req)
-  | "GET",  "/api/jobs"         -> guard_api (fun () -> handle_jobs         ~status_cache ~boosts_state ~llm_active_docs ~serve_mode flow)
-  | "GET",  "/api/logs"         -> guard_api (fun () -> handle_logs         ~get_logs flow)
-  | "GET",  "/api/leaderboard"  -> guard_api (fun () -> handle_leaderboard  ~status_cache flow)
-  | "GET",  "/api/paused"       -> guard_api (fun () -> handle_paused       ~paused flow)
-  | "POST", "/api/post"         -> guard_api (fun () -> handle_post_now     ~post_now flow)
-  | "POST", "/api/pause"        -> guard_api (fun () -> handle_pause        ~paused flow)
-  | "POST", "/api/resume"       -> guard_api (fun () -> handle_resume       ~paused flow)
-  | "POST", "/api/bump"         -> guard_api (fun () -> handle_bump         ~bump_queue ~boosts_state flow req)
-  | "POST", "/api/drop"         -> guard_api (fun () -> handle_drop         ~drop_queue ~boosts_state flow req)
-  | "POST", "/api/reset-boost"  -> guard_api (fun () -> handle_reset_boost  ~reset_boost_queue ~boosts_state flow req)
-  | "POST", "/api/flag"         -> guard_api (fun () -> handle_flag         ~store flow req)
-  | "POST", "/api/reset-feed"   -> guard_api (fun () -> handle_reset_feed   ~store flow)
-  | "GET",  "/api/strategy"     -> guard_api (fun () -> handle_get_strategy ~strategy_ref flow)
-  | "POST", "/api/strategy"     -> guard_api (fun () -> handle_set_strategy ~strategy_ref flow req)
-  | "GET",  path                -> handle_static       ~env ~web_dir flow path
+  | "GET",  "/api/stats"        -> guard_api (fun () -> handle_stats        ~status_cache:c.status_cache flow)
+  | "GET",  "/api/dweets"       -> guard_api (fun () -> handle_dweets       ~store:c.store flow req)
+  | "GET",  "/api/syntheses"    -> guard_api (fun () -> handle_syntheses    ~store:c.store flow req)
+  | "GET",  "/api/jobs"         -> guard_api (fun () -> handle_jobs         ~status_cache:c.status_cache ~boosts_state:c.boosts_state ~llm_active_docs:c.ctl.llm_active_docs ~serve_mode:c.serve_mode flow)
+  | "GET",  "/api/logs"         -> guard_api (fun () -> handle_logs         ~get_logs:c.get_logs flow)
+  | "GET",  "/api/leaderboard"  -> guard_api (fun () -> handle_leaderboard  ~status_cache:c.status_cache flow)
+  | "GET",  "/api/paused"       -> guard_api (fun () -> handle_paused       ~paused:c.ctl.paused flow)
+  | "POST", "/api/post"         -> guard_api (fun () -> handle_post_now     ~post_now:c.post_now flow)
+  | "POST", "/api/pause"        -> guard_api (fun () -> handle_pause        ~paused:c.ctl.paused flow)
+  | "POST", "/api/resume"       -> guard_api (fun () -> handle_resume       ~paused:c.ctl.paused flow)
+  | "POST", "/api/bump"         -> guard_api (fun () -> handle_bump         ~bump_queue:c.ctl.bump_queue ~boosts_state:c.boosts_state flow req)
+  | "POST", "/api/drop"         -> guard_api (fun () -> handle_drop         ~drop_queue:c.ctl.drop_queue ~boosts_state:c.boosts_state flow req)
+  | "POST", "/api/reset-boost"  -> guard_api (fun () -> handle_reset_boost  ~reset_boost_queue:c.ctl.reset_boost_queue ~boosts_state:c.boosts_state flow req)
+  | "POST", "/api/flag"         -> guard_api (fun () -> handle_flag         ~store:c.store flow req)
+  | "POST", "/api/reset-feed"   -> guard_api (fun () -> handle_reset_feed   ~store:c.store flow)
+  | "GET",  "/api/strategy"     -> guard_api (fun () -> handle_get_strategy ~strategy_ref:c.ctl.strategy flow)
+  | "POST", "/api/strategy"     -> guard_api (fun () -> handle_set_strategy ~strategy_ref:c.ctl.strategy flow req)
+  | "GET",  path                -> handle_static       ~env ~web_dir:c.web_dir flow path
   | _,      _                   -> Http_server.write_response flow 405 "Method Not Allowed"
 
-let start ~env ~sw ~cfg ~web_dir ~store ~broker ~paused ~bump_queue ~drop_queue ~reset_boost_queue ~strategy_ref ~boosts_state ~get_logs ~post_now ~llm_active_docs ~filter_cache ~status_cache ~serve_mode ~session_token =
-  (* Dedicated connection for the background refresh — never shared with HTTP handlers *)
+let start ~env ~sw ~cfg (c : ctx) =
   let refresh_store = Store.open_db cfg.Types.db_path in
   Eio.Fiber.fork ~sw (fun () ->
-    run_status_refresh ~env ~store:refresh_store ~status_cache ~broker);
-  let admin_password = cfg.Types.admin_password in
-  if admin_password <> "" then
+    run_status_refresh ~env ~store:refresh_store ~status_cache:c.status_cache ~broker:c.broker);
+  if c.admin_password <> "" then
     Printf.printf "Admin auth enabled\n%!"
   else
     Printf.printf "Admin auth disabled (set DWITTER_ADMIN_PASSWORD to enable)\n%!";
   Printf.printf "Listening on http://localhost:%d\n%!" cfg.port;
-  Http_server.run ~env ~sw ~port:cfg.port
-    (make_handler ~env ~web_dir ~store ~broker ~paused ~bump_queue ~drop_queue ~reset_boost_queue ~strategy_ref ~boosts_state ~get_logs ~post_now ~llm_active_docs ~filter_cache ~status_cache ~serve_mode ~admin_password ~session_token)
+  Http_server.run ~env ~sw ~port:cfg.port (make_handler ~env c)

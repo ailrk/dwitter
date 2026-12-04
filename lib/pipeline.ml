@@ -310,10 +310,25 @@ let resolve_lang cfg detected =
   | Some l -> l
   | None   -> script_lang detected
 
+(* Internal worker state; created by watch, passed down to execute/worker. *)
+type state = {
+  store           : Store.t;
+  render_sem      : Eio.Semaphore.t;
+  llm_pool        : llm_slot list;
+  fan_in_mutex    : Eio.Mutex.t;
+  queue           : PQueue.t;
+  on_dweet        : Types.dweet -> unit;
+  on_synthesis    : Types.synthesis -> unit;
+  paused          : bool ref;
+  log_fn          : string -> string -> string -> unit;
+  llm_active_docs : (int * string) list ref;
+}
+
 (* --- Execute one task; enqueues children directly --- *)
 
-let execute ~env ~sw ~cfg ~store ~render_sem ~llm_pool ~fan_in_mutex ~queue ~on_dweet ~on_synthesis ~log_fn ~llm_active_docs
-    (task : Task.t) =
+let execute ~env ~sw ~cfg (s : state) (task : Task.t) =
+  let { store; render_sem; llm_pool; fan_in_mutex; queue;
+        on_dweet; on_synthesis; log_fn; llm_active_docs; _ } = s in
   let doc    = task.doc in
   let doc_id = task.doc_id in
   let log    = log ~log_fn in
@@ -560,29 +575,28 @@ let enqueue_repass ~store ~queue ~log_fn doc doc_id =
         if i mod 10 = 0 then Eio.Fiber.yield ()
       ) chunks)
 
-let worker ~env ~sw ~cfg ~store ~render_sem ~llm_pool ~fan_in_mutex ~queue ~on_dweet ~on_synthesis ~paused ~log_fn ~llm_active_docs =
+let worker ~env ~sw ~cfg (s : state) =
   let clock = Eio.Stdenv.clock env in
   let rec loop () =
-    if !paused then (Eio.Time.sleep clock 0.5; loop ())
+    if !(s.paused) then (Eio.Time.sleep clock 0.5; loop ())
     else
-    let (task : Task.t) = PQueue.pop queue clock in
+    let (task : Task.t) = PQueue.pop s.queue clock in
     (try
-      Store.mark_task_running store task.id;
-      execute ~env ~sw ~cfg ~store ~render_sem ~llm_pool
-        ~fan_in_mutex ~queue ~on_dweet ~on_synthesis ~log_fn ~llm_active_docs task;
-      Store.mark_task_done store task.id;
-      Eio.Mutex.lock fan_in_mutex;
-      Fun.protect ~finally:(fun () -> Eio.Mutex.unlock fan_in_mutex) (fun () ->
-        if Store.pending_task_count store task.doc_id = 0 then begin
-          PQueue.reset_boost_doc queue task.doc_id;
-          Store.set_doc_boost store task.doc_id 0;
-          enqueue_repass ~store ~queue ~log_fn task.doc task.doc_id
+      Store.mark_task_running s.store task.id;
+      execute ~env ~sw ~cfg s task;
+      Store.mark_task_done s.store task.id;
+      Eio.Mutex.lock s.fan_in_mutex;
+      Fun.protect ~finally:(fun () -> Eio.Mutex.unlock s.fan_in_mutex) (fun () ->
+        if Store.pending_task_count s.store task.doc_id = 0 then begin
+          PQueue.reset_boost_doc s.queue task.doc_id;
+          Store.set_doc_boost s.store task.doc_id 0;
+          enqueue_repass ~store:s.store ~queue:s.queue ~log_fn:s.log_fn task.doc task.doc_id
         end)
     with exn ->
       let msg = Printexc.to_string exn in
-      log ~log_fn task.doc.file_name (Task.kind_name task.kind)
+      log ~log_fn:s.log_fn task.doc.file_name (Task.kind_name task.kind)
         (Printf.sprintf "ERROR: %s" msg);
-      Store.mark_task_failed store task.id msg);
+      Store.mark_task_failed s.store task.id msg);
     Eio.Fiber.yield ();
     loop ()
   in
@@ -590,12 +604,15 @@ let worker ~env ~sw ~cfg ~store ~render_sem ~llm_pool ~fan_in_mutex ~queue ~on_d
 
 (* --- Main entry point --- *)
 
-let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~paused ~bump_queue ~drop_queue ~reset_boost_queue ~strategy ~log_fn ~llm_active_docs =
+let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : Types.pipeline_control) =
   let render_sem   = Eio.Semaphore.make 2 in
   let llm_pool     = make_llm_pool cfg in
   let fan_in_mutex = Eio.Mutex.create () in
-  let queue        = PQueue.create ~strategy in
+  let queue        = PQueue.create ~strategy:ctl.strategy in
   let clock        = Eio.Stdenv.clock env in
+  let s = { store; render_sem; llm_pool; fan_in_mutex; queue;
+            on_dweet; on_synthesis; paused = ctl.paused;
+            log_fn; llm_active_docs = ctl.llm_active_docs } in
 
   Store.reset_running_tasks store;
 
@@ -625,7 +642,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~paused ~bump_qu
     let rec loop () =
       let ids     = backend.Backend.list_docs () in
       let new_ids = List.filter (fun id -> not (Hashtbl.mem known id)) ids in
-      if not !paused then begin
+      if not !(ctl.paused) then begin
         List.iter (fun id ->
           let path = backend.Backend.fetch_doc id in
           if not (Sys.file_exists path) then
@@ -647,9 +664,9 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~paused ~bump_qu
         ) new_ids;
         List.iter (fun id -> Hashtbl.replace known id ()) new_ids;
         (* Drain bump/drop/reset requests *)
-        let bumps  = !bump_queue        in bump_queue        := [];
-        let drops  = !drop_queue        in drop_queue        := [];
-        let resets = !reset_boost_queue in reset_boost_queue := [];
+        let bumps  = !(ctl.bump_queue)        in ctl.bump_queue        := [];
+        let drops  = !(ctl.drop_queue)        in ctl.drop_queue        := [];
+        let resets = !(ctl.reset_boost_queue) in ctl.reset_boost_queue := [];
         List.iter (fun id -> PQueue.bump_doc       queue id; Store.set_doc_boost store id (-1000)) bumps;
         List.iter (fun id -> PQueue.drop_doc       queue id; Store.set_doc_boost store id   1000 ) drops;
         List.iter (fun id -> PQueue.reset_boost_doc queue id; Store.set_doc_boost store id  0    ) resets;
@@ -671,7 +688,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~paused ~bump_qu
     let interval = 300.0 in
     let rec loop () =
       Eio.Time.sleep clock interval;
-      if not !paused then begin
+      if not !(ctl.paused) then begin
         let seeds = Store.find_synthesis_seeds store ~limit:5 in
         if seeds <> [] then
           log ~log_fn "(synthesis)" "synth-loop"
@@ -689,7 +706,5 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~paused ~bump_qu
     loop ()
   in
 
-  let make_worker () =
-    worker ~env ~sw ~cfg ~store ~render_sem ~llm_pool ~fan_in_mutex ~queue ~on_dweet ~on_synthesis ~paused ~log_fn ~llm_active_docs
-  in
+  let make_worker () = worker ~env ~sw ~cfg s in
   Eio.Fiber.all [watcher; synth_loop; make_worker; make_worker; make_worker]

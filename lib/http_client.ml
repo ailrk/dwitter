@@ -28,7 +28,7 @@ let parse_headers reader =
     if line = "" then ()
     else begin
       (let lc = String.lowercase_ascii line in
-       let n   = String.length lc in
+       let n = String.length lc in
        if n > 18 && String.sub lc 0 18 = "transfer-encoding:" then
          let v = String.trim (String.sub lc 18 (n - 18)) in
          if v = "chunked" then chunked := true);

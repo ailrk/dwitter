@@ -77,18 +77,18 @@ let schema = {|
     item_id   INTEGER NOT NULL,
     tag       TEXT    NOT NULL
   );
-  CREATE UNIQUE INDEX IF NOT EXISTS dweets_poi_id      ON dweets(poi_id) WHERE poi_id IS NOT NULL;
-  CREATE INDEX IF NOT EXISTS tasks_pending             ON tasks(status, id);
-  CREATE INDEX IF NOT EXISTS pois_chunk                ON pois(doc_hash, chunk_idx);
-  CREATE INDEX IF NOT EXISTS pois_synthesized          ON pois(doc_hash, synthesized_at);
-  CREATE INDEX IF NOT EXISTS tasks_doc                 ON tasks(doc_id, status);
-  CREATE INDEX IF NOT EXISTS tasks_doc_kind            ON tasks(doc_id, status, kind);
-  CREATE INDEX IF NOT EXISTS tasks_kind_status         ON tasks(kind, status);
-  CREATE INDEX IF NOT EXISTS dweets_status_time        ON dweets(status, created_at DESC);
-  CREATE INDEX IF NOT EXISTS dweets_source_doc         ON dweets(source_doc, status);
-  CREATE INDEX IF NOT EXISTS docs_status               ON docs(status);
-  CREATE INDEX IF NOT EXISTS syntheses_created         ON syntheses(created_at DESC);
-  CREATE INDEX IF NOT EXISTS feed_tags_tag             ON feed_tags(tag, item_type, item_id);
+  CREATE UNIQUE INDEX IF NOT EXISTS dweets_poi_id ON dweets(poi_id) WHERE poi_id IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS tasks_pending        ON tasks(status, id);
+  CREATE INDEX IF NOT EXISTS pois_chunk           ON pois(doc_hash, chunk_idx);
+  CREATE INDEX IF NOT EXISTS pois_synthesized     ON pois(doc_hash, synthesized_at);
+  CREATE INDEX IF NOT EXISTS tasks_doc            ON tasks(doc_id, status);
+  CREATE INDEX IF NOT EXISTS tasks_doc_kind       ON tasks(doc_id, status, kind);
+  CREATE INDEX IF NOT EXISTS tasks_kind_status    ON tasks(kind, status);
+  CREATE INDEX IF NOT EXISTS dweets_status_time   ON dweets(status, created_at DESC);
+  CREATE INDEX IF NOT EXISTS dweets_source_doc    ON dweets(source_doc, status);
+  CREATE INDEX IF NOT EXISTS docs_status          ON docs(status);
+  CREATE INDEX IF NOT EXISTS syntheses_created    ON syntheses(created_at DESC);
+  CREATE INDEX IF NOT EXISTS feed_tags_tag        ON feed_tags(tag, item_type, item_id);
 |}
 
 let load_sqlite_vec db =
@@ -219,11 +219,11 @@ let insert_task store ~doc_id ~(kind : Task.kind) =
               VALUES (?,?,?,'pending',?,?)|} in
   let stmt = Sqlite3.prepare store.db sql in
   let now  = Unix.gettimeofday () in
-  Sqlite3.bind_int    stmt 1 doc_id                        |> ignore;
-  Sqlite3.bind_text   stmt 2 (Task.kind_name kind)         |> ignore;
-  Sqlite3.bind_text   stmt 3 (Task.payload_of_kind kind)   |> ignore;
-  Sqlite3.bind_double stmt 4 now                           |> ignore;
-  Sqlite3.bind_double stmt 5 now                           |> ignore;
+  Sqlite3.bind_int    stmt 1 doc_id                      |> ignore;
+  Sqlite3.bind_text   stmt 2 (Task.kind_name kind)       |> ignore;
+  Sqlite3.bind_text   stmt 3 (Task.payload_of_kind kind) |> ignore;
+  Sqlite3.bind_double stmt 4 now                         |> ignore;
+  Sqlite3.bind_double stmt 5 now                         |> ignore;
   ignore (Sqlite3.step stmt);
   Sqlite3.finalize stmt |> ignore;
   Int64.to_int (Sqlite3.last_insert_rowid store.db)
@@ -673,8 +673,8 @@ let insert_item_tags store item_type item_id tags =
   let sql = "INSERT INTO feed_tags(item_type, item_id, tag) VALUES (?,?,?)" in
   let stmt = Sqlite3.prepare store.db sql in
   List.iter (fun tag ->
-    Sqlite3.bind_text stmt 1 item_type            |> ignore;
-    Sqlite3.bind_int  stmt 2 item_id              |> ignore;
+    Sqlite3.bind_text stmt 1 item_type |> ignore;
+    Sqlite3.bind_int  stmt 2 item_id   |> ignore;
     Sqlite3.bind_text stmt 3 (String.lowercase_ascii tag) |> ignore;
     ignore (Sqlite3.step stmt);
     ignore (Sqlite3.reset stmt)
@@ -685,11 +685,11 @@ let insert_synthesis store ~source_pois ~source_docs (s : synthesis) =
   let sql = {|INSERT INTO syntheses (content, tags, source_pois, source_docs, created_at, diagram)
               VALUES (?,?,?,?,?,?)|} in
   let stmt = Sqlite3.prepare store.db sql in
-  Sqlite3.bind_text   stmt 1 s.content                       |> ignore;
-  Sqlite3.bind_text   stmt 2 (tags_to_json s.tags)           |> ignore;
-  Sqlite3.bind_text   stmt 3 (pois_to_json source_pois)      |> ignore;
-  Sqlite3.bind_text   stmt 4 (tags_to_json source_docs)      |> ignore;
-  Sqlite3.bind_double stmt 5 s.created_at                    |> ignore;
+  Sqlite3.bind_text   stmt 1 s.content                  |> ignore;
+  Sqlite3.bind_text   stmt 2 (tags_to_json s.tags)      |> ignore;
+  Sqlite3.bind_text   stmt 3 (pois_to_json source_pois) |> ignore;
+  Sqlite3.bind_text   stmt 4 (tags_to_json source_docs) |> ignore;
+  Sqlite3.bind_double stmt 5 s.created_at               |> ignore;
   (match s.diagram with
   | None   -> Sqlite3.bind stmt 6 Sqlite3.Data.NULL
   | Some d -> Sqlite3.bind_text stmt 6 d)                    |> ignore;
@@ -707,13 +707,13 @@ let recent_syntheses ?(limit = 20) ?(offset = 0) store =
   Sqlite3.bind_int stmt 2 offset |> ignore;
   let rows = ref [] in
   while Sqlite3.step stmt = Sqlite3.Rc.ROW do
-    let id          = Sqlite3.column_int    stmt 0 in
-    let content     = Sqlite3.column_text   stmt 1 in
+    let id          = Sqlite3.column_int stmt 0 in
+    let content     = Sqlite3.column_text stmt 1 in
     let tags        = tags_of_json  (Sqlite3.column_text stmt 2) in
     let source_pois = pois_of_json  (Sqlite3.column_text stmt 3) in
     let source_docs = tags_of_json  (Sqlite3.column_text stmt 4) in
     let created_at  = Sqlite3.column_double stmt 5 in
-    let diagram     = col_diagram           stmt 6 in
+    let diagram     = col_diagram stmt 6 in
     rows := { id; content; tags; source_pois; source_docs; created_at; diagram } :: !rows
   done;
   Sqlite3.finalize stmt |> ignore;
@@ -974,14 +974,14 @@ let get_page_texts store doc_id =
 (* --- Pipeline status (for UI) --- *)
 
 type doc_status_row = {
-  doc_id      : int;
-  file_name   : string;
-  doc_status  : string;
-  active_kind : string;
-  pending     : int;
-  running     : int;
-  done_count  : int;
-  failed      : int;
+  doc_id         : int;
+  file_name      : string;
+  doc_status     : string;
+  active_kind    : string;
+  pending        : int;
+  running        : int;
+  done_count     : int;
+  failed         : int;
   poi_count      : int;
   dweet_count    : int;
   queue_priority : int;
@@ -1354,15 +1354,15 @@ let get_pipeline_status store =
   let rows = ref [] in
   while Sqlite3.step stmt = Sqlite3.Rc.ROW do
     rows := {
-      doc_id      = Sqlite3.column_int    stmt 0;
-      file_name   = Sqlite3.column_text   stmt 1;
-      doc_status  = Sqlite3.column_text   stmt 2;
-      active_kind = Sqlite3.column_text   stmt 3;
-      pending     = Sqlite3.column_int    stmt 4;
-      running     = Sqlite3.column_int    stmt 5;
-      done_count  = Sqlite3.column_int    stmt 6;
-      failed      = Sqlite3.column_int    stmt 7;
-      poi_count   = Sqlite3.column_int    stmt 8;
+      doc_id         = Sqlite3.column_int    stmt 0;
+      file_name      = Sqlite3.column_text   stmt 1;
+      doc_status     = Sqlite3.column_text   stmt 2;
+      active_kind    = Sqlite3.column_text   stmt 3;
+      pending        = Sqlite3.column_int    stmt 4;
+      running        = Sqlite3.column_int    stmt 5;
+      done_count     = Sqlite3.column_int    stmt 6;
+      failed         = Sqlite3.column_int    stmt 7;
+      poi_count      = Sqlite3.column_int    stmt 8;
       dweet_count    = Sqlite3.column_int    stmt 9;
       queue_priority = Sqlite3.column_int    stmt 10;
       pending_kinds  = (let s = Sqlite3.column_text stmt 11 in

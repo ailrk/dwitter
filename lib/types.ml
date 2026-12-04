@@ -61,6 +61,17 @@ type llm_backend = {
   concurrency : int;
 } [@@deriving show]
 
+(* Shared mutable state between the pipeline and server.
+   Created once in main and passed to both. *)
+type pipeline_control = {
+  paused            : bool ref;
+  bump_queue        : int list ref;
+  drop_queue        : int list ref;
+  reset_boost_queue : int list ref;
+  strategy          : strategy ref;
+  llm_active_docs   : (int * string) list ref;
+}
+
 type config = {
   ollama_url        : string;  (* derived from first backend *)
   ocr_model         : string;

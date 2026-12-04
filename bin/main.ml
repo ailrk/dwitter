@@ -6,25 +6,25 @@ let getenv key default =
   | _ -> default
 
 (* Defaults from env vars — evaluated before Arg.parse so CLI overrides them *)
-let port_ref           = ref (int_of_string (getenv "DWITTER_PORT" "8080"))
-let db_ref             = ref (getenv "DWITTER_DB" "dwitter.db")
-let embed_model_ref    = ref (getenv "DWITTER_EMBED_MODEL" "nomic-embed-text")
-let watch_dir_ref      = ref (getenv "DWITTER_WATCH_DIR" "_cache/docs")
-let s3_bucket_ref      = ref (getenv "DWITTER_S3_BUCKET" "")
-let s3_prefix_ref      = ref (getenv "DWITTER_S3_PREFIX" "")
-let s3_url_ref         = ref (getenv "DWITTER_S3_URL"
-                               (getenv "AWS_ENDPOINT_URL" ""))
-let s3_region_ref      = ref (getenv "DWITTER_S3_REGION"
-                               (getenv "AWS_DEFAULT_REGION" "us-east-1"))
-let admin_password_ref = ref (getenv "DWITTER_ADMIN_PASSWORD" "")
-let web_dir_ref        = ref (getenv "DWITTER_WEB_DIR" "js/dist")
-let debug_path_ref     = ref ""
-let paused_ref         = ref false
-let serve_ref          = ref (getenv "DWITTER_SERVE" "" <> "")
-let llm_backends_ref   = ref ([] : Types.llm_backend list)
+let port_ref               = ref (int_of_string (getenv "DWITTER_PORT" "8080"))
+let db_ref                 = ref (getenv "DWITTER_DB" "dwitter.db")
+let embed_model_ref        = ref (getenv "DWITTER_EMBED_MODEL" "nomic-embed-text")
+let watch_dir_ref          = ref (getenv "DWITTER_WATCH_DIR" "_cache/docs")
+let s3_bucket_ref          = ref (getenv "DWITTER_S3_BUCKET" "")
+let s3_prefix_ref          = ref (getenv "DWITTER_S3_PREFIX" "")
+let s3_url_ref             = ref (getenv "DWITTER_S3_URL"
+                                   (getenv "AWS_ENDPOINT_URL" ""))
+let s3_region_ref          = ref (getenv "DWITTER_S3_REGION"
+                                   (getenv "AWS_DEFAULT_REGION" "us-east-1"))
+let admin_password_ref     = ref (getenv "DWITTER_ADMIN_PASSWORD" "")
+let web_dir_ref            = ref (getenv "DWITTER_WEB_DIR" "js/dist")
+let debug_path_ref         = ref ""
+let paused_ref             = ref false
+let serve_ref              = ref (getenv "DWITTER_SERVE" "" <> "")
+let llm_backends_ref       = ref ([] : Types.llm_backend list)
 
-let compile_prompt_file   = ref ""
-let dweet_prompt_file     = ref ""
+let compile_prompt_file    = ref ""
+let dweet_prompt_file      = ref ""
 let synthesize_prompt_file = ref ""
 
 let read_prompt_file path default =
@@ -61,48 +61,32 @@ let parse_llm_backends s =
   if s = "" then []
   else String.split_on_char ';' s |> List.filter_map parse_llm_backend
 
-let () = Arg.parse
-  [ "--port",       Arg.Int    (fun v -> port_ref := v),
-                    " HTTP port                  [DWITTER_PORT, default 8080]";
-    "--db",         Arg.String (fun v -> db_ref := v),
-                    " SQLite DB path             [DWITTER_DB, default _cache/dwitter.db]";
-    "--embed-model", Arg.String (fun v -> embed_model_ref := v),
-                     " Embed model name           [DWITTER_EMBED_MODEL, default nomic-embed-text]";
-    "--watch-dir",  Arg.String (fun v -> watch_dir_ref := v),
-                    " Local PDF directory        [DWITTER_WATCH_DIR, default _cache/docs]";
-    "--s3-bucket",  Arg.String (fun v -> s3_bucket_ref := v),
-                    " S3 bucket (enables S3 mode)[DWITTER_S3_BUCKET]";
-    "--s3-prefix",  Arg.String (fun v -> s3_prefix_ref := v),
-                    " S3 key prefix              [DWITTER_S3_PREFIX]";
-    "--s3-url",     Arg.String (fun v -> s3_url_ref := v),
-                    " S3 endpoint URL            [DWITTER_S3_URL / AWS_ENDPOINT_URL, e.g. https://….r2.cloudflarestorage.com]";
-    "--s3-region",  Arg.String (fun v -> s3_region_ref := v),
-                    " AWS region                 [DWITTER_S3_REGION / AWS_DEFAULT_REGION, default us-east-1]";
-    "--debug",            Arg.String (fun v -> debug_path_ref := v),
-                          " Run end-to-end debug on a single PDF and exit (no server started)";
-    "--admin-password", Arg.String (fun v -> admin_password_ref := v),
-                        " Admin password for protected UI [DWITTER_ADMIN_PASSWORD]";
-    "--web-dir",        Arg.String (fun v -> web_dir_ref := v),
-                        " Directory serving static files  [DWITTER_WEB_DIR, default js/dist]";
-    "--paused",           Arg.Unit   (fun () -> paused_ref := true),
-                          " Start with pipeline paused";
-    "--serve",            Arg.Unit   (fun () -> serve_ref := true),
-                          " Serve-only mode: no pipeline, no Ollama required [DWITTER_SERVE]";
-    "--compile-prompt",   Arg.String (fun v -> compile_prompt_file := v),
-                          " Path to compile prompt file (overrides built-in default)";
-    "--dweet-prompt",     Arg.String (fun v -> dweet_prompt_file := v),
-                          " Path to dweet prompt file (overrides built-in default)";
-    "--synthesize-prompt",Arg.String (fun v -> synthesize_prompt_file := v),
-                          " Path to synthesize prompt file (overrides built-in default)";
-    "--llm-backend",     Arg.String (fun v ->
-                           match parse_llm_backend v with
-                           | Some b -> llm_backends_ref := !llm_backends_ref @ [b]
-                           | None   -> ()),
-                         " LLM backend: url[,model[,concurrency]] (repeatable) [DWITTER_LLM_BACKENDS]";
-  ]
-  (fun _ -> ())
+let flag name spec doc = (name, spec, doc)
+
+let () = Arg.parse [
+  flag "--port"             (Arg.Int    (fun v -> port_ref            := v)) " HTTP port [DWITTER_PORT, default 8080]";
+  flag "--db"               (Arg.String (fun v -> db_ref              := v)) " SQLite DB path [DWITTER_DB, default _cache/dwitter.db]";
+  flag "--watch-dir"        (Arg.String (fun v -> watch_dir_ref       := v)) " Local PDF directory [DWITTER_WATCH_DIR, default _cache/docs]";
+  flag "--web-dir"          (Arg.String (fun v -> web_dir_ref         := v)) " Static files directory [DWITTER_WEB_DIR, default js/dist]";
+  flag "--admin-password"   (Arg.String (fun v -> admin_password_ref  := v)) " Admin password [DWITTER_ADMIN_PASSWORD]";
+  flag "--embed-model"      (Arg.String (fun v -> embed_model_ref     := v)) " Embed model [DWITTER_EMBED_MODEL, default nomic-embed-text]";
+  flag "--llm-backend"      (Arg.String (fun v ->
+    match parse_llm_backend v with
+    | Some b -> llm_backends_ref := !llm_backends_ref @ [b]
+    | None   -> ()))                                                          " LLM backend: url,model[,concurrency] (repeatable) [DWITTER_LLM_BACKENDS]";
+  flag "--s3-bucket"        (Arg.String (fun v -> s3_bucket_ref       := v)) " S3 bucket, enables S3 mode [DWITTER_S3_BUCKET]";
+  flag "--s3-prefix"        (Arg.String (fun v -> s3_prefix_ref       := v)) " S3 key prefix [DWITTER_S3_PREFIX]";
+  flag "--s3-url"           (Arg.String (fun v -> s3_url_ref          := v)) " S3 endpoint URL [DWITTER_S3_URL / AWS_ENDPOINT_URL]";
+  flag "--s3-region"        (Arg.String (fun v -> s3_region_ref       := v)) " AWS region [DWITTER_S3_REGION / AWS_DEFAULT_REGION, default us-east-1]";
+  flag "--compile-prompt"   (Arg.String (fun v -> compile_prompt_file   := v)) " Compile prompt file (overrides built-in)";
+  flag "--dweet-prompt"     (Arg.String (fun v -> dweet_prompt_file     := v)) " Dweet prompt file (overrides built-in)";
+  flag "--synthesize-prompt"(Arg.String (fun v -> synthesize_prompt_file := v)) " Synthesize prompt file (overrides built-in)";
+  flag "--paused"           (Arg.Unit   (fun () -> paused_ref         := true)) " Start with pipeline paused";
+  flag "--serve"            (Arg.Unit   (fun () -> serve_ref          := true)) " Serve-only mode: no pipeline [DWITTER_SERVE]";
+  flag "--debug"            (Arg.String (fun v -> debug_path_ref      := v)) " Debug a single PDF and exit";
+] (fun _ -> ())
   "dwitter [options]\n\
-   S3 credentials: set AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_DEFAULT_REGION"
+   S3 credentials: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_DEFAULT_REGION"
 
 (* ---- Debug mode ---- *)
 
@@ -243,10 +227,10 @@ let () = Eio_main.run @@ fun env ->
     exit 0
   end;
 
-  let store        = Store.open_db cfg.db_path in  (* pipeline: writes + reads *)
-  let server_store = Store.open_db cfg.db_path in  (* server: reads + rare writes via systhread *)
-  let broker     = Server.make_broker () in
-  let paused     = ref !paused_ref in
+  let store             = Store.open_db cfg.db_path in  (* pipeline: writes + reads *)
+  let server_store      = Store.open_db cfg.db_path in  (* server: reads + rare writes via systhread *)
+  let broker            = Server.make_broker () in
+  let paused            = ref !paused_ref in
   let bump_queue        = ref [] in
   let drop_queue        = ref [] in
   let reset_boost_queue = ref [] in
@@ -269,17 +253,21 @@ let () = Eio_main.run @@ fun env ->
   let llm_active_docs = ref [] in
   let filter_cache    = ref None in
   let status_cache    = Server.make_status_cache () in
-  let boosts_state  =
+  let boosts_state =
     ref (Store.get_all_boosts server_store
          |> List.map (fun (id, v) -> (id, if v < 0 then "up" else "down"))) in
 
-  let on_post       d = Server.broadcast broker (Server.dweet_event_json d) in
-  let on_synthesis  s = Server.broadcast broker (Server.synthesis_event_json s) in
+  let on_post      d = Server.broadcast broker (Server.dweet_event_json d) in
+  let on_synthesis s = Server.broadcast broker (Server.synthesis_event_json s) in
+
+  let ctl = Types.{
+    paused; bump_queue; drop_queue; reset_boost_queue;
+    strategy = strategy_ref; llm_active_docs;
+  } in
 
   let poster = Poster.make ~interval_s:60.0 ~burst:1 () in
 
   if not !serve_ref then begin
-    let on_dweet _d = () in
     let backend =
       if !s3_bucket_ref <> "" then begin
         let s3_cache = "_cache/s3" in
@@ -296,7 +284,7 @@ let () = Eio_main.run @@ fun env ->
       end
     in
     Eio.Fiber.fork ~sw (fun () ->
-      Pipeline.watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~paused ~bump_queue ~drop_queue ~reset_boost_queue ~strategy:strategy_ref ~log_fn:push_log ~llm_active_docs)
+      Pipeline.watch ~env ~sw ~cfg ~store ~on_dweet:(fun _ -> ()) ~on_synthesis ~backend ~log_fn:push_log ctl)
   end else
     Printf.printf "Serve-only mode: pipeline disabled\n%!";
 
@@ -311,6 +299,12 @@ let () = Eio_main.run @@ fun env ->
     end
   in
 
+  let ctx = Server.{
+    store = server_store; broker; filter_cache; status_cache; ctl; boosts_state;
+    get_logs; post_now; serve_mode = !serve_ref;
+    web_dir = !web_dir_ref; admin_password = cfg.Types.admin_password; session_token;
+  } in
+
   Eio.Fiber.fork ~sw (fun () ->
     Poster.run ~env ~store ~on_post poster);
-  Server.start ~env ~sw ~cfg ~web_dir:!web_dir_ref ~store:server_store ~broker ~paused ~bump_queue ~drop_queue ~reset_boost_queue ~strategy_ref ~boosts_state ~get_logs ~post_now ~llm_active_docs ~filter_cache ~status_cache ~serve_mode:!serve_ref ~session_token
+  Server.start ~env ~sw ~cfg ctx
