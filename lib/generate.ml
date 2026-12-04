@@ -399,7 +399,7 @@ let generate_dweet ~env ~sw ~cfg ~source_doc ~lang (p : poi) =
           let (c, d) = extract_mermaid_from_content content in
           (c, match diagram0 with Some _ -> diagram0 | None -> d)
         in
-        Some { id = 0; content; tags; source_doc; created_at = Unix.gettimeofday (); diagram }
+        Some { id = 0; content; tags; source_doc; created_at = Unix.gettimeofday (); diagram; doc_position = None }
       end
     with _ ->
       let clean = strip_think response in
@@ -414,7 +414,7 @@ let generate_dweet ~env ~sw ~cfg ~source_doc ~lang (p : poi) =
             | _ -> None
           in
           Some { id = 0; content = String.trim content; tags = []; source_doc;
-                 created_at = Unix.gettimeofday (); diagram }
+                 created_at = Unix.gettimeofday (); diagram; doc_position = None }
         end
       | _ ->
         Printf.eprintf "  dweet parse error: truncated/unparseable response\n%!"; None)

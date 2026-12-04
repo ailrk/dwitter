@@ -155,6 +155,10 @@ let dweet_event_json (d : dweet) =
     | None   -> fields
     | Some s -> fields @ [("diagram", `String s)]
   in
+  let fields = match d.doc_position with
+    | None   -> fields
+    | Some p -> fields @ [("doc_position", `Float p)]
+  in
   `Assoc fields |> Yojson.Basic.to_string
 
 let synthesis_event_json (s : Types.synthesis) =
@@ -318,6 +322,10 @@ let feed_item_to_json (fi : Store.feed_item) =
   let base = match fi.fi_diagram with
     | None   -> base
     | Some d -> base @ [("diagram", `String d)]
+  in
+  let base = match fi.fi_doc_position with
+    | None   -> base
+    | Some p -> base @ [("doc_position", `Float p)]
   in
   `Assoc base |> Yojson.Basic.to_string
 

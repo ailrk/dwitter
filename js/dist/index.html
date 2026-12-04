@@ -119,6 +119,37 @@ header h1 {
   gap: 12px;
 }
 
+.doc-position {
+  position: relative;
+  height: 2px;
+  background: #e8e2da;
+  margin: 14px -24px 14px;
+  cursor: default;
+}
+.doc-position-fill {
+  height: 100%;
+  background: #b8aa96;
+  pointer-events: none;
+}
+.doc-position::after {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: 8px;
+  left: var(--tip-x, 50%);
+  transform: translateX(-50%);
+  background: #3a3028;
+  color: #f0ebe3;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 11px;
+  padding: 3px 7px;
+  border-radius: 3px;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s;
+}
+.doc-position:hover::after { opacity: 1; }
+
 .tags { display: flex; flex-wrap: wrap; gap: 8px; }
 
 .tag {
@@ -538,6 +569,14 @@ function copyShare(btn, type, id) {
   });
 }
 
+function docPositionBar(pos) {
+  if (pos == null) return '';
+  const pct  = Math.round(pos * 100);
+  const tip  = `~${pct}% through the document`;
+  return `<div class="doc-position" data-tip="${tip}">` +
+         `<div class="doc-position-fill" style="width:${pct}%"></div></div>`;
+}
+
 function renderDweet(d, prepend) {
   const el = document.createElement('div');
   el.className = 'dweet' + (prepend ? ' new-item' : '');
@@ -553,6 +592,7 @@ function renderDweet(d, prepend) {
     ${src ? `<div class="dweet-source" onclick="addDocFilter('${esc(src)}')">${esc(src)}</div>` : ''}
     <div class="dweet-content">${buildContentHtml(d.content)}</div>
     ${d.diagram ? `<div class="dweet-diagram"><div class="mermaid">${esc(d.diagram)}</div></div>` : ''}
+    ${docPositionBar(d.doc_position)}
     <div class="dweet-footer">
       <div class="tags">${tags}</div>
       <div class="dweet-actions">

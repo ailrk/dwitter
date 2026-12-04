@@ -703,6 +703,22 @@ let recent_syntheses ?(limit = 20) ?(offset = 0) store =
 
 (* --- Dweets --- *)
 
+let get_poi_doc_position store poi_id =
+  let sql = {|SELECT CAST(p.chunk_idx AS REAL) /
+                     CAST((SELECT MAX(p2.chunk_idx)+1 FROM pois p2 WHERE p2.doc_hash=p.doc_hash) AS REAL)
+              FROM pois p WHERE p.id = ?|} in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_int stmt 1 poi_id |> ignore;
+  let result =
+    if Sqlite3.step stmt = Sqlite3.Rc.ROW then
+      match Sqlite3.column stmt 0 with
+      | Sqlite3.Data.FLOAT f -> Some f
+      | _ -> None
+    else None
+  in
+  Sqlite3.finalize stmt |> ignore;
+  result
+
 let insert_dweet store ~poi_id (d : dweet) =
   let sql = {|INSERT OR IGNORE INTO dweets (poi_id, content, tags, source_doc, created_at, diagram)
               VALUES (?,?,?,?,?,?)|} in
@@ -718,7 +734,8 @@ let insert_dweet store ~poi_id (d : dweet) =
   ignore (Sqlite3.step stmt);
   Sqlite3.finalize stmt |> ignore;
   let id = Int64.to_int (Sqlite3.last_insert_rowid store.db) in
-  { d with id }
+  let doc_position = get_poi_doc_position store poi_id in
+  { d with id; doc_position }
 
 let recent_dweets ?(limit = 50) ?(offset = 0) store =
   let sql  = "SELECT id, content, tags, source_doc, created_at, diagram FROM dweets WHERE status='posted' ORDER BY posted_at DESC LIMIT ? OFFSET ?" in
@@ -733,7 +750,7 @@ let recent_dweets ?(limit = 50) ?(offset = 0) store =
     let source_doc = Sqlite3.column_text   stmt 3 in
     let created_at = Sqlite3.column_double stmt 4 in
     let diagram    = col_diagram           stmt 5 in
-    rows := { id; content; tags = tags_of_json tags_json; source_doc; created_at; diagram } :: !rows
+    rows := { id; content; tags = tags_of_json tags_json; source_doc; created_at; diagram; doc_position = None } :: !rows
   done;
   Sqlite3.finalize stmt |> ignore;
   List.rev !rows
@@ -831,7 +848,7 @@ let fetch_one store sql =
       let source_doc = Sqlite3.column_text   stmt 3 in
       let created_at = Sqlite3.column_double stmt 4 in
       let diagram    = col_diagram           stmt 5 in
-      Some { id; content; tags = tags_of_json tags_json; source_doc; created_at; diagram }
+      Some { id; content; tags = tags_of_json tags_json; source_doc; created_at; diagram; doc_position = None }
     else None
   in
   Sqlite3.finalize stmt |> ignore;
@@ -955,14 +972,15 @@ type doc_status_row = {
 }
 
 type feed_item = {
-  fi_type       : string;
-  fi_id         : int;
-  fi_content    : string;
-  fi_tags       : string list;
-  fi_source_doc : string;
-  fi_source_docs: string list;
-  fi_created_at : float;
-  fi_diagram    : string option;
+  fi_type        : string;
+  fi_id          : int;
+  fi_content     : string;
+  fi_tags        : string list;
+  fi_source_doc  : string;
+  fi_source_docs : string list;
+  fi_created_at  : float;
+  fi_diagram     : string option;
+  fi_doc_position: float option;  (* 0.0–1.0 fraction through the doc; None for syntheses *)
 }
 
 let get_feed store ~limit ~offset ~item_type ~tags ~docs =
@@ -986,14 +1004,17 @@ let get_feed store ~limit ~offset ~item_type ~tags ~docs =
   let dweet_q = match item_type with
     | Some "synthesis" -> None
     | _ -> Some (Printf.sprintf
-        {|SELECT 'dweet',id,content,tags,source_doc,'[]',created_at,diagram
-          FROM dweets WHERE status='posted'%s%s|}
+        {|SELECT 'dweet',d.id,d.content,d.tags,d.source_doc,'[]',d.created_at,d.diagram,
+                 p.chunk_idx,
+                 (SELECT MAX(p2.chunk_idx)+1 FROM pois p2 WHERE p2.doc_hash=p.doc_hash)
+          FROM dweets d LEFT JOIN pois p ON p.id=d.poi_id
+          WHERE d.status='posted'%s%s|}
         tag_clause dweet_doc_clause)
   in
   let synth_q = match item_type with
     | Some "dweet" -> None
     | _ -> Some (Printf.sprintf
-        {|SELECT 'synthesis',id,content,tags,'',source_docs,created_at,diagram
+        {|SELECT 'synthesis',id,content,tags,'',source_docs,created_at,diagram,NULL,NULL
           FROM syntheses WHERE 1=1%s%s|}
         tag_clause synth_doc_clause)
   in
@@ -1017,6 +1038,12 @@ let get_feed store ~limit ~offset ~item_type ~tags ~docs =
     Sqlite3.bind_int stmt !pos offset |> ignore;
     let rows = ref [] in
     while Sqlite3.step stmt = Sqlite3.Rc.ROW do
+      let doc_position =
+        match Sqlite3.column stmt 8, Sqlite3.column stmt 9 with
+        | Sqlite3.Data.INT idx, Sqlite3.Data.INT total when total > 0L ->
+          Some (Int64.to_float idx /. Int64.to_float total)
+        | _ -> None
+      in
       rows := {
         fi_type        = Sqlite3.column_text   stmt 0;
         fi_id          = Sqlite3.column_int    stmt 1;
@@ -1026,6 +1053,7 @@ let get_feed store ~limit ~offset ~item_type ~tags ~docs =
         fi_source_docs = tags_of_json  (Sqlite3.column_text stmt 5);
         fi_created_at  = Sqlite3.column_double stmt 6;
         fi_diagram     = col_diagram           stmt 7;
+        fi_doc_position = doc_position;
       } :: !rows
     done;
     Sqlite3.finalize stmt |> ignore;
@@ -1053,6 +1081,7 @@ let random_feed_item store =
         fi_source_docs = tags_of_json  (Sqlite3.column_text stmt 5);
         fi_created_at  = Sqlite3.column_double stmt 6;
         fi_diagram     = col_diagram           stmt 7;
+        fi_doc_position = None;
       }
     else None
   in
@@ -1081,6 +1110,7 @@ let get_item_by_id store id item_type =
         fi_source_docs = tags_of_json  (Sqlite3.column_text stmt 5);
         fi_created_at  = Sqlite3.column_double stmt 6;
         fi_diagram     = col_diagram           stmt 7;
+        fi_doc_position = None;
       }
     else None
   in

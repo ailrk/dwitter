@@ -45,12 +45,13 @@ type synthesis = {
 } [@@deriving show]
 
 type dweet = {
-  id         : int;
-  content    : string;
-  tags       : string list;
-  source_doc : string;
-  created_at : float;
-  diagram    : string option;
+  id           : int;
+  content      : string;
+  tags         : string list;
+  source_doc   : string;
+  created_at   : float;
+  diagram      : string option;
+  doc_position : float option;
 } [@@deriving show]
 
 (* One entry in the LLM pool.  concurrency = number of parallel slots. *)
