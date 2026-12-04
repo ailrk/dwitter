@@ -494,8 +494,7 @@ let generate_synthesis ~env ~sw ~cfg ~lang (sources : (poi * string * string) li
       else if is_repetitive content then
         Error "repetition loop detected"
       else
-        let tags    = (try json |> member "tags" |> to_list |> List.map to_string
-                       with _ -> []) in
+        let tags = (try json |> member "tags" |> to_list |> List.map to_string with _ -> []) in
         let diagram0 = (try match json |> member "diagram" with
           | `String s when String.length (String.trim s) > 0 -> Some s
           | _ -> None
@@ -504,16 +503,14 @@ let generate_synthesis ~env ~sw ~cfg ~lang (sources : (poi * string * string) li
           let (c, d) = extract_mermaid_from_content content in
           (c, match diagram0 with Some _ -> diagram0 | None -> d)
         in
-        Ok { Types.id = 0; content; tags; source_pois = []; source_docs = [];
-             created_at = Unix.gettimeofday (); diagram }
+        Ok { Types.id = 0; content; tags; source_pois = []; source_docs = []; created_at = Unix.gettimeofday (); diagram }
     with _ ->
       let prose = String.trim (strip_code_fence clean) in
       if String.length prose >= 100 && prose.[0] <> '{' then
         if is_repetitive prose then Error "repetition loop detected"
         else
           let (content, diagram) = extract_mermaid_from_content prose in
-          Ok { Types.id = 0; content; tags = []; source_pois = []; source_docs = [];
-               created_at = Unix.gettimeofday (); diagram }
+          Ok { Types.id = 0; content; tags = []; source_pois = []; source_docs = []; created_at = Unix.gettimeofday (); diagram }
       else
         match extract_string_field "content" clean with
         | Some content when String.length (String.trim content) >= 50 ->
@@ -528,10 +525,8 @@ let generate_synthesis ~env ~sw ~cfg ~lang (sources : (poi * string * string) li
               let (c, d) = extract_mermaid_from_content (String.trim content) in
               (c, match diagram0 with Some _ -> diagram0 | None -> d)
             in
-            Ok { Types.id = 0; content; tags = []; source_pois = [];
-                 source_docs = []; created_at = Unix.gettimeofday (); diagram }
+            Ok { Types.id = 0; content; tags = []; source_pois = []; source_docs = []; created_at = Unix.gettimeofday (); diagram }
           end
         | _ ->
           let raw = if String.length clean > 300 then String.sub clean 0 300 else clean in
           Error (Printf.sprintf "parse failed | %s" raw))
-

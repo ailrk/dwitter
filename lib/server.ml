@@ -1,4 +1,5 @@
 open Types
+open Util
 
 (* In-memory cache for the three expensive status queries.
    Refreshed every 2 s by a background fiber so HTTP handlers never wait. *)
@@ -20,16 +21,16 @@ type broker = {
 }
 
 type ctx = {
-  store         : Store.t;
-  broker        : broker;
-  filter_cache  : (float * string list * string list) option ref;
-  status_cache  : status_cache;
-  ctl           : Types.pipeline_control;
-  boosts_state  : (int * string) list ref;
-  get_logs      : unit -> string list;
-  post_now      : unit -> unit;
-  serve_mode    : bool;
-  web_dir       : string;
+  store          : Store.t;
+  broker         : broker;
+  filter_cache   : (float * string list * string list) option ref;
+  status_cache   : status_cache;
+  ctl            : Types.pipeline_control;
+  boosts_state   : (int * string) list ref;
+  get_logs       : unit -> string list;
+  post_now       : unit -> bool;
+  serve_mode     : bool;
+  web_dir        : string;
   admin_password : string;
   session_token  : string;
 }
@@ -37,19 +38,15 @@ type ctx = {
 let make_broker () = { streams = []; mutex = Eio.Mutex.create () }
 
 let subscribe broker stream =
-  Eio.Mutex.lock broker.mutex;
-  broker.streams <- stream :: broker.streams;
-  Eio.Mutex.unlock broker.mutex
+  with_mutex broker.mutex (fun () ->
+    broker.streams <- stream :: broker.streams)
 
 let unsubscribe broker stream =
-  Eio.Mutex.lock broker.mutex;
-  broker.streams <- List.filter (fun s -> s != stream) broker.streams;
-  Eio.Mutex.unlock broker.mutex
+  with_mutex broker.mutex (fun () ->
+    broker.streams <- List.filter (fun s -> s != stream) broker.streams)
 
 let broadcast broker msg =
-  Eio.Mutex.lock broker.mutex;
-  let ss = broker.streams in
-  Eio.Mutex.unlock broker.mutex;
+  let ss = with_mutex broker.mutex (fun () -> broker.streams) in
   List.iter (fun s -> Eio.Stream.add s msg) ss
 
 (* Background loop: runs the heavy queries in a systhread (doesn't block

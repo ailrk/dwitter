@@ -69,7 +69,7 @@ type pipeline_control = {
   drop_queue        : int list ref;
   reset_boost_queue : int list ref;
   strategy          : strategy ref;
-  llm_active_docs   : (int * string) list ref;
+  llm_active_docs   : int list ref;
 }
 
 type config = {
