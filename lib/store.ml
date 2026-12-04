@@ -25,7 +25,7 @@ let schema = {|
     created_at      REAL    NOT NULL
   );
   CREATE TABLE IF NOT EXISTS pois (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
     doc_hash       TEXT    NOT NULL,
     chunk_idx      INTEGER NOT NULL DEFAULT -1,
     fact           TEXT    NOT NULL,
@@ -47,7 +47,6 @@ let schema = {|
     posted_at  REAL,
     diagram    TEXT
   );
-  CREATE UNIQUE INDEX IF NOT EXISTS dweets_poi_id ON dweets(poi_id) WHERE poi_id IS NOT NULL;
   CREATE TABLE IF NOT EXISTS tasks (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     doc_id     INTEGER NOT NULL,
@@ -58,7 +57,6 @@ let schema = {|
     created_at REAL    NOT NULL,
     updated_at REAL    NOT NULL
   );
-  CREATE INDEX IF NOT EXISTS tasks_pending ON tasks(status, id);
   CREATE TABLE IF NOT EXISTS doc_pages (
     doc_id  INTEGER NOT NULL,
     page_n  INTEGER NOT NULL,
@@ -74,6 +72,23 @@ let schema = {|
     created_at  REAL NOT NULL,
     diagram     TEXT
   );
+  CREATE TABLE IF NOT EXISTS feed_tags (
+    item_type TEXT    NOT NULL,
+    item_id   INTEGER NOT NULL,
+    tag       TEXT    NOT NULL
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS dweets_poi_id      ON dweets(poi_id) WHERE poi_id IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS tasks_pending             ON tasks(status, id);
+  CREATE INDEX IF NOT EXISTS pois_chunk                ON pois(doc_hash, chunk_idx);
+  CREATE INDEX IF NOT EXISTS pois_synthesized          ON pois(doc_hash, synthesized_at);
+  CREATE INDEX IF NOT EXISTS tasks_doc                 ON tasks(doc_id, status);
+  CREATE INDEX IF NOT EXISTS tasks_doc_kind            ON tasks(doc_id, status, kind);
+  CREATE INDEX IF NOT EXISTS tasks_kind_status         ON tasks(kind, status);
+  CREATE INDEX IF NOT EXISTS dweets_status_time        ON dweets(status, created_at DESC);
+  CREATE INDEX IF NOT EXISTS dweets_source_doc         ON dweets(source_doc, status);
+  CREATE INDEX IF NOT EXISTS docs_status               ON docs(status);
+  CREATE INDEX IF NOT EXISTS syntheses_created         ON syntheses(created_at DESC);
+  CREATE INDEX IF NOT EXISTS feed_tags_tag             ON feed_tags(tag, item_type, item_id);
 |}
 
 let load_sqlite_vec db =
@@ -96,22 +111,12 @@ let load_sqlite_vec db =
 
 let open_db path =
   let db = Sqlite3.db_open path in
-  if Sqlite3.exec db schema <> Sqlite3.Rc.OK then
-    failwith (Printf.sprintf "Schema init failed: %s" (Sqlite3.errmsg db));
   ignore (Sqlite3.exec db "PRAGMA journal_mode=WAL");
   ignore (Sqlite3.exec db "PRAGMA synchronous=NORMAL");
   ignore (Sqlite3.exec db "PRAGMA busy_timeout=5000");
   ignore (Sqlite3.exec db "PRAGMA cache_size=-8000");
-  ignore (Sqlite3.exec db "CREATE INDEX IF NOT EXISTS pois_chunk         ON pois(doc_hash, chunk_idx)");
-  ignore (Sqlite3.exec db "CREATE INDEX IF NOT EXISTS pois_synthesized   ON pois(doc_hash, synthesized_at)");
-  ignore (Sqlite3.exec db "CREATE INDEX IF NOT EXISTS tasks_doc          ON tasks(doc_id, status)");
-  ignore (Sqlite3.exec db "CREATE INDEX IF NOT EXISTS tasks_doc_kind     ON tasks(doc_id, status, kind)");
-  ignore (Sqlite3.exec db "CREATE INDEX IF NOT EXISTS tasks_kind_status  ON tasks(kind, status)");
-  ignore (Sqlite3.exec db "CREATE INDEX IF NOT EXISTS dweets_status_time ON dweets(status, created_at DESC)");
-  ignore (Sqlite3.exec db "CREATE INDEX IF NOT EXISTS dweets_source_doc  ON dweets(source_doc, status)");
-  ignore (Sqlite3.exec db "CREATE INDEX IF NOT EXISTS docs_status        ON docs(status)");
-  ignore (Sqlite3.exec db "CREATE INDEX IF NOT EXISTS syntheses_created  ON syntheses(created_at DESC)");
-  (* Load sqlite-vec; create vector table if available *)
+  if Sqlite3.exec db schema <> Sqlite3.Rc.OK then
+    failwith (Printf.sprintf "Schema init failed: %s" (Sqlite3.errmsg db));
   let has_vec = load_sqlite_vec db in
   if has_vec then
     ignore (Sqlite3.exec db
@@ -664,6 +669,18 @@ let pois_of_json s =
       |> List.map Yojson.Basic.Util.to_int
   with _ -> []
 
+let insert_item_tags store item_type item_id tags =
+  let sql = "INSERT INTO feed_tags(item_type, item_id, tag) VALUES (?,?,?)" in
+  let stmt = Sqlite3.prepare store.db sql in
+  List.iter (fun tag ->
+    Sqlite3.bind_text stmt 1 item_type            |> ignore;
+    Sqlite3.bind_int  stmt 2 item_id              |> ignore;
+    Sqlite3.bind_text stmt 3 (String.lowercase_ascii tag) |> ignore;
+    ignore (Sqlite3.step stmt);
+    ignore (Sqlite3.reset stmt)
+  ) tags;
+  Sqlite3.finalize stmt |> ignore
+
 let insert_synthesis store ~source_pois ~source_docs (s : synthesis) =
   let sql = {|INSERT INTO syntheses (content, tags, source_pois, source_docs, created_at, diagram)
               VALUES (?,?,?,?,?,?)|} in
@@ -679,6 +696,7 @@ let insert_synthesis store ~source_pois ~source_docs (s : synthesis) =
   ignore (Sqlite3.step stmt);
   Sqlite3.finalize stmt |> ignore;
   let id = Int64.to_int (Sqlite3.last_insert_rowid store.db) in
+  insert_item_tags store "synthesis" id s.tags;
   { s with id; source_pois; source_docs }
 
 let recent_syntheses ?(limit = 20) ?(offset = 0) store =
@@ -734,6 +752,7 @@ let insert_dweet store ~poi_id (d : dweet) =
   ignore (Sqlite3.step stmt);
   Sqlite3.finalize stmt |> ignore;
   let id = Int64.to_int (Sqlite3.last_insert_rowid store.db) in
+  insert_item_tags store "dweet" id d.tags;
   let doc_position = get_poi_doc_position store poi_id in
   { d with id; doc_position }
 
@@ -984,22 +1003,27 @@ type feed_item = {
 }
 
 let get_feed store ~limit ~offset ~item_type ~tags ~docs =
-  let tag_clause =
-    if tags = [] then ""
-    else " AND " ^
-      String.concat " AND "
-        (List.map (fun _ ->
-           "EXISTS (SELECT 1 FROM json_each(tags) WHERE value = ?)") tags)
+  (* Each tag becomes a JOIN against the indexed junction table — O(log n) per tag
+     instead of a full-scan json_each correlated subquery. *)
+  let dweet_tag_joins =
+    List.mapi (fun i _ ->
+      Printf.sprintf "JOIN feed_tags ft%d ON ft%d.item_type='dweet' AND ft%d.item_id=d.id AND ft%d.tag=?" i i i i
+    ) tags |> String.concat " "
+  in
+  let synth_tag_joins =
+    List.mapi (fun i _ ->
+      Printf.sprintf "JOIN feed_tags ft%d ON ft%d.item_type='synthesis' AND ft%d.item_id=s.id AND ft%d.tag=?" i i i i
+    ) tags |> String.concat " "
   in
   let dweet_doc_clause =
     if docs = [] then ""
     else " AND (" ^
-      String.concat " OR " (List.map (fun _ -> "source_doc LIKE ?") docs) ^ ")"
+      String.concat " OR " (List.map (fun _ -> "d.source_doc LIKE ?") docs) ^ ")"
   in
   let synth_doc_clause =
     if docs = [] then ""
     else " AND (" ^
-      String.concat " OR " (List.map (fun _ -> "source_docs LIKE ?") docs) ^ ")"
+      String.concat " OR " (List.map (fun _ -> "s.source_docs LIKE ?") docs) ^ ")"
   in
   let dweet_q = match item_type with
     | Some "synthesis" -> None
@@ -1007,16 +1031,16 @@ let get_feed store ~limit ~offset ~item_type ~tags ~docs =
         {|SELECT 'dweet',d.id,d.content,d.tags,d.source_doc,'[]',d.created_at,d.diagram,
                  p.chunk_idx,
                  (SELECT MAX(p2.chunk_idx)+1 FROM pois p2 WHERE p2.doc_hash=p.doc_hash)
-          FROM dweets d LEFT JOIN pois p ON p.id=d.poi_id
-          WHERE d.status='posted'%s%s|}
-        tag_clause dweet_doc_clause)
+          FROM dweets d LEFT JOIN pois p ON p.id=d.poi_id %s
+          WHERE d.status='posted'%s|}
+        dweet_tag_joins dweet_doc_clause)
   in
   let synth_q = match item_type with
     | Some "dweet" -> None
     | _ -> Some (Printf.sprintf
-        {|SELECT 'synthesis',id,content,tags,'',source_docs,created_at,diagram,NULL,NULL
-          FROM syntheses WHERE 1=1%s%s|}
-        tag_clause synth_doc_clause)
+        {|SELECT 'synthesis',s.id,s.content,s.tags,'',s.source_docs,s.created_at,s.diagram,NULL,NULL
+          FROM syntheses s %s WHERE 1=1%s|}
+        synth_tag_joins synth_doc_clause)
   in
   let parts = List.filter_map Fun.id [dweet_q; synth_q] in
   if parts = [] then []
@@ -1027,7 +1051,7 @@ let get_feed store ~limit ~offset ~item_type ~tags ~docs =
     let pos  = ref 1 in
     let bind_part () =
       List.iter (fun t ->
-        Sqlite3.bind_text stmt !pos t |> ignore; incr pos) tags;
+        Sqlite3.bind_text stmt !pos (String.lowercase_ascii t) |> ignore; incr pos) tags;
       List.iter (fun d ->
         Sqlite3.bind_text stmt !pos ("%" ^ d ^ "%") |> ignore; incr pos) docs
     in
