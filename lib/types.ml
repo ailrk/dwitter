@@ -68,6 +68,7 @@ type pipeline_control = {
   bump_queue        : int list ref;
   drop_queue        : int list ref;
   reset_boost_queue : int list ref;
+  retry_queue       : int option list ref;  (* None = retry all dead-lettered tasks *)
   strategy          : strategy ref;
   llm_active_docs   : int list ref;
 }

@@ -526,7 +526,7 @@ header h1 {
 .strategy-btn { font-weight: 600; flex-shrink: 0; }
 .strategy-btn:hover { background: #ede9e1; color: #333; }
 
-.bump-btn, .drop-btn {
+.bump-btn, .drop-btn, .retry-btn {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-size: 11px;
   font-weight: 600;
@@ -542,6 +542,9 @@ header h1 {
 .bump-btn:hover    { background: #1a1a1a; color: #f7f4ef; border-color: #1a1a1a; }
 .bump-btn:disabled { opacity: 0.5; cursor: default; }
 .bump-btn.bumped   { background: #3a8a3a; color: #fff; border-color: #3a8a3a; }
+.retry-btn         { color: #7a1818; border-color: #d9a5a5; }
+.retry-btn:hover   { background: #7a1818; color: #f7f4ef; border-color: #7a1818; }
+.retry-btn:disabled { opacity: 0.5; cursor: default; }
 .drop-btn:hover    { background: #7a1818; color: #f7f4ef; border-color: #7a1818; }
 .drop-btn:disabled { opacity: 0.5; cursor: default; }
 .drop-btn.dropped  { background: #888; color: #fff; border-color: #888; }
@@ -1323,6 +1326,7 @@ function renderStats(s) {
       ${statRow('running', s.task_running, s.task_running > 0 ? 'active' : 'zero')}
       ${statRow('done',    s.task_done)}
       ${statRow('failed',  s.task_failed,  s.task_failed  > 0 ? 'warn'   : 'zero')}
+      ${s.task_failed > 0 ? `<button class="retry-btn" onclick="retryDoc(this,null)">↻ retry all failed</button>` : ''}
     </div>
   `;
 }
@@ -1512,6 +1516,7 @@ function renderJobCard(j, rank) {
           <button class="bump-btn${j.boost === 'up' ? ' bumped' : ''}" onclick="bumpDoc(this,${j.doc_id})">↑ bump</button>
           <button class="drop-btn${j.boost === 'down' ? ' dropped' : ''}" onclick="dropDoc(this,${j.doc_id})">↓ drop</button>
         ` : ''}
+        ${j.failed > 0 ? `<button class="retry-btn" onclick="retryDoc(this,${j.doc_id})">↻ retry ${j.failed}</button>` : ''}
       </div>
       ${renderBar(j)}
       <div class="job-bottom">
@@ -1570,6 +1575,15 @@ async function bumpDoc(btn, docId) {
     }
   } catch { /* ignore */ }
   btn.disabled = false;
+}
+
+async function retryDoc(btn, docId) {
+  btn.disabled = true;
+  try {
+    const res = await fetch(docId != null ? `/api/retry?id=${docId}` : '/api/retry', { method: 'POST' });
+    if (res.ok) btn.textContent = '↻ queued';
+    else btn.disabled = false;
+  } catch { btn.disabled = false; }
 }
 
 async function dropDoc(btn, docId) {

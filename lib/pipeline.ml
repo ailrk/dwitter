@@ -700,6 +700,22 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : T
         List.iter (fun id -> PQueue.bump_doc       queue id; Store.set_doc_boost store id (-1000)) bumps;
         List.iter (fun id -> PQueue.drop_doc       queue id; Store.set_doc_boost store id   1000 ) drops;
         List.iter (fun id -> PQueue.reset_boost_doc queue id; Store.set_doc_boost store id  0    ) resets;
+        (* Requeue dead-lettered tasks *)
+        let retries = !(ctl.retry_queue) in ctl.retry_queue := [];
+        List.iter (fun doc_id ->
+          let rows = Store.requeue_failed store ~doc_id in
+          List.iter (fun (row : Store.resume_row) ->
+            match Task.kind_of_name_payload row.kind_str row.payload with
+            | None -> Printf.eprintf "  retry: unknown task kind '%s'\n%!" row.kind_str
+            | Some kind ->
+              Store.update_doc_status store row.doc.hash "processing";
+              PQueue.push queue row.doc_id
+                { Task.id = row.task_id; doc = row.doc; doc_id = row.doc_id; kind }
+          ) rows;
+          if rows <> [] then
+            log ~log_fn "(dead-letter)" "retry"
+              (Printf.sprintf "requeued %d failed tasks" (List.length rows))
+        ) retries;
         (* Re-enqueue CompileChunk tasks for docs flagged for correction *)
         let flagged = Store.docs_needing_recompile store in
         List.iter (fun (doc_id, doc) ->

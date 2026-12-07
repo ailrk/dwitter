@@ -344,16 +344,17 @@ type resume_row = {
   pass     : int;
 }
 
-let load_pending_resume_rows store =
-  let sql = {|
+let load_resume_rows store ~where ~bind =
+  let sql = Printf.sprintf {|
     SELECT t.id, t.doc_id, t.kind, t.payload,
            d.file_name, d.file_path, d.hash,
            d.pass_count
     FROM tasks t
     JOIN docs d ON d.id = t.doc_id
-    WHERE t.status = 'pending'
-    ORDER BY t.id|} in
+    WHERE %s
+    ORDER BY t.id|} where in
   let stmt = Sqlite3.prepare store.db sql in
+  bind stmt;
   let rows = ref [] in
   while Sqlite3.step stmt = Sqlite3.Rc.ROW do
     let task_id   = Sqlite3.column_int  stmt 0 in
@@ -369,6 +370,32 @@ let load_pending_resume_rows store =
   done;
   Sqlite3.finalize stmt |> ignore;
   List.rev !rows
+
+let load_pending_resume_rows store =
+  load_resume_rows store ~where:"t.status = 'pending'" ~bind:ignore
+
+(* Move dead-lettered tasks back to 'pending' with a fresh attempt budget.
+   [doc_id = None] requeues every failed task.  Returns the requeued rows so the
+   caller can push them onto the in-memory queue. *)
+let requeue_failed store ~doc_id =
+  let where, bind = match doc_id with
+    | None   -> "t.status = 'failed'", ignore
+    | Some d -> "t.status = 'failed' AND t.doc_id = ?",
+                (fun stmt -> Sqlite3.bind_int stmt 1 d |> ignore)
+  in
+  with_transaction store (fun () ->
+    let rows = load_resume_rows store ~where ~bind in
+    let upd  = Sqlite3.prepare store.db
+      "UPDATE tasks SET status='pending', attempts=0, error='', updated_at=? WHERE id=?" in
+    let now  = Unix.gettimeofday () in
+    List.iter (fun r ->
+      ignore (Sqlite3.reset upd);
+      Sqlite3.bind_double upd 1 now      |> ignore;
+      Sqlite3.bind_int    upd 2 r.task_id |> ignore;
+      ignore (Sqlite3.step upd)
+    ) rows;
+    Sqlite3.finalize upd |> ignore;
+    rows)
 
 (* --- POIs --- *)
 

@@ -405,6 +405,20 @@ let handle_reset_boost ~reset_boost_queue ~boosts_state flow (req : Http_server.
     Http_server.write_json flow 200 {|{"ok":true}|}
   end
 
+(* POST /api/retry?id=<doc_id> requeues that doc's dead-lettered tasks;
+   without id, every failed task is requeued. *)
+let handle_retry ~retry_queue flow (req : Http_server.request) =
+  match List.assoc_opt "id" req.query with
+  | None ->
+    retry_queue := None :: !retry_queue;
+    Http_server.write_json flow 200 {|{"ok":true}|}
+  | Some s ->
+    (match int_of_string_opt s with
+     | Some doc_id when doc_id > 0 ->
+       retry_queue := Some doc_id :: !retry_queue;
+       Http_server.write_json flow 200 {|{"ok":true}|}
+     | _ -> Http_server.write_json flow 400 {|{"error":"bad id"}|})
+
 let handle_filter_search ~store ~filter_cache flow (req : Http_server.request) =
   let q = List.assoc_opt "q" req.query |> Option.value ~default:"" in
   let (docs, tags) = Store.search_filters store ~cache:filter_cache ~query:q in
@@ -552,6 +566,7 @@ let make_handler ~env (c : ctx) flow (req : Http_server.request) =
   | "POST", "/api/bump"         -> guard_api (fun () -> handle_bump         ~bump_queue:c.ctl.bump_queue ~boosts_state:c.boosts_state flow req)
   | "POST", "/api/drop"         -> guard_api (fun () -> handle_drop         ~drop_queue:c.ctl.drop_queue ~boosts_state:c.boosts_state flow req)
   | "POST", "/api/reset-boost"  -> guard_api (fun () -> handle_reset_boost  ~reset_boost_queue:c.ctl.reset_boost_queue ~boosts_state:c.boosts_state flow req)
+  | "POST", "/api/retry"        -> guard_api (fun () -> handle_retry        ~retry_queue:c.ctl.retry_queue flow req)
   | "POST", "/api/flag"         -> guard_api (fun () -> handle_flag         ~store:c.store flow req)
   | "POST", "/api/reset-feed"   -> guard_api (fun () -> handle_reset_feed   ~store:c.store flow)
   | "GET",  "/api/strategy"     -> guard_api (fun () -> handle_get_strategy ~strategy_ref:c.ctl.strategy flow)

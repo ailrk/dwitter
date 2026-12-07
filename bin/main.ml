@@ -257,7 +257,7 @@ let () = Eio_main.run @@ fun env ->
   let on_synthesis s = Server.broadcast broker (Server.synthesis_event_json s) in
 
   let ctl = Types.{
-    paused; bump_queue; drop_queue; reset_boost_queue;
+    paused; bump_queue; drop_queue; reset_boost_queue; retry_queue = ref [];
     strategy = strategy_ref; llm_active_docs;
   } in
 
