@@ -251,12 +251,16 @@ let is_meta_commentary s =
     !found
   ) meta_patterns
 
+(* Ok [] = well-formed response with no usable POIs; Error = unparseable. *)
 let parse_pois text =
   let open Yojson.Basic.Util in
-  try
-    Yojson.Basic.from_string (extract_json text)
-    |> member "pois"
-    |> to_list
+  match Yojson.Basic.from_string (extract_json text) |> member "pois" |> to_list with
+  | exception exn ->
+    let raw = String.trim text in
+    let raw = if String.length raw > 200 then String.sub raw 0 200 ^ "..." else raw in
+    Error (Printf.sprintf "unparseable POI response (%s): %s" (Printexc.to_string exn) raw)
+  | items ->
+    Ok (items
     |> List.filter_map (fun item ->
       try
         let fact = item |> member "fact" |> to_string in
@@ -268,8 +272,7 @@ let parse_pois text =
           hook = item |> member "hook" |> to_string;
           tags = item |> member "tags" |> to_list |> List.map to_string;
         }
-      with _ -> None)
-  with _ -> []
+      with _ -> None))
 
 let norm s =
   String.lowercase_ascii (String.trim s)
@@ -323,8 +326,7 @@ let compile_chunk ~env ~sw ~cfg ~corrections ~lang chunk =
   let messages = [("system", prompt); ("user", user_msg)] in
   match Ollama.chat_json ~env ~sw ~base_url:cfg.ollama_url
           ~model:cfg.llm_model ~temperature:0.0 ~verbose:cfg.verbose ~on_token messages with
-  | Error e ->
-    Printf.eprintf "  compile error: %s\n%!" e; []
+  | Error e -> Error (Printf.sprintf "LLM: %s" e)
   | Ok response ->
     if cfg.verbose then
       Printf.printf "\n\027[2m[compile] raw response:\027[0m\n%s\n%!" response;
@@ -378,8 +380,7 @@ let generate_dweet ~env ~sw ~cfg ~source_doc ~lang (p : poi) =
   let messages = [("system", prompt); ("user", user_msg)] in
   match Ollama.chat_json ~env ~sw ~base_url:cfg.ollama_url
           ~model:cfg.llm_model ~temperature:0.6 ~verbose:cfg.verbose ~on_token messages with
-  | Error e ->
-    Printf.eprintf "  dweet error: %s\n%!" e; None
+  | Error e -> Error (Printf.sprintf "LLM: %s" e)
   | Ok response ->
     if cfg.verbose then
       Printf.printf "\n\027[2m[generate] raw response:\027[0m\n%s\n%!" response;
@@ -387,9 +388,8 @@ let generate_dweet ~env ~sw ~cfg ~source_doc ~lang (p : poi) =
     (try
       let json    = Yojson.Basic.from_string (extract_json response) in
       let content = json |> member "content" |> to_string in
-      if is_repetitive content then begin
-        Printf.eprintf "  dweet discarded: repetition loop detected\n%!"; None
-      end else begin
+      if is_repetitive content then Error "repetition loop detected"
+      else begin
         let tags    = json |> member "tags" |> to_list |> List.map to_string in
         let diagram0 = match json |> member "diagram" with
           | `String s when String.length (String.trim s) > 0 -> Some s
@@ -399,25 +399,25 @@ let generate_dweet ~env ~sw ~cfg ~source_doc ~lang (p : poi) =
           let (c, d) = extract_mermaid_from_content content in
           (c, match diagram0 with Some _ -> diagram0 | None -> d)
         in
-        Some { id = 0; content; tags; source_doc; created_at = Unix.gettimeofday (); diagram; doc_position = None }
+        Ok { id = 0; content; tags; source_doc; created_at = Unix.gettimeofday (); diagram; doc_position = None }
       end
     with _ ->
       let clean = strip_think response in
       match extract_string_field "content" clean with
       | Some content when String.length (String.trim content) >= 20 ->
-        if is_repetitive content then begin
-          Printf.eprintf "  dweet discarded: repetition loop detected\n%!"; None
-        end else begin
+        if is_repetitive content then Error "repetition loop detected"
+        else begin
           let diagram =
             match extract_string_field "diagram" clean with
             | Some d when String.length (String.trim d) > 10 -> Some (String.trim d)
             | _ -> None
           in
-          Some { id = 0; content = String.trim content; tags = []; source_doc;
-                 created_at = Unix.gettimeofday (); diagram; doc_position = None }
+          Ok { id = 0; content = String.trim content; tags = []; source_doc;
+               created_at = Unix.gettimeofday (); diagram; doc_position = None }
         end
       | _ ->
-        Printf.eprintf "  dweet parse error: truncated/unparseable response\n%!"; None)
+        let raw = if String.length clean > 200 then String.sub clean 0 200 ^ "..." else clean in
+        Error (Printf.sprintf "unparseable dweet response: %s" raw))
 
 (* --- Embedding utilities --- *)
 

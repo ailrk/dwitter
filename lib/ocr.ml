@@ -55,8 +55,7 @@ let ocr_page ~env ~sw ~cfg ~page_n path =
   ignore page_n;
   match encode_image ~env path with
   | exception exn ->
-    Printf.eprintf "  encode error page %d: %s\n%!" page_n (Printexc.to_string exn);
-    None
+    Error (Printf.sprintf "encode error page %d: %s" page_n (Printexc.to_string exn))
   | b64 ->
     let opts = Ollama.{
       (default_generate_opts ~model:cfg.ocr_model
@@ -64,10 +63,8 @@ let ocr_page ~env ~sw ~cfg ~page_n path =
       images = [b64];
     } in
     (match Ollama.generate ~env ~sw ~base_url:cfg.ollama_url opts with
-    | Error e ->
-      Printf.eprintf "  OCR error page %d: %s\n%!" page_n e; None
-    | Ok content ->
-      Some { page_n; file_path = path; content })
+    | Error e -> Error (Printf.sprintf "OCR error page %d: %s" page_n e)
+    | Ok content -> Ok { page_n; file_path = path; content })
 
 (* --- Plain text reading --- *)
 

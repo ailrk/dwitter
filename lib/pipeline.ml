@@ -425,10 +425,12 @@ let execute ~env ~sw ~cfg (s : state) (task : Task.t) =
     log doc.file_name "ocr" (Printf.sprintf "page %d/%d" page_n total);
     with_llm_slot ~llm_active_docs llm_pool ~doc_id (fun slot ->
       let cfg = { cfg with ollama_url = slot.slot_url; llm_model = slot.slot_model } in
+      (* A failed page raises (-> retry / dead-letter) instead of being
+         saved as "" forever. *)
       let page_text =
         match Ocr.ocr_page ~env ~sw ~cfg ~page_n page_path with
-        | None   -> ""
-        | Some p -> p.content
+        | Error e -> failwith e
+        | Ok p    -> p.content
       in
       let inserted = Store.save_page_text store doc_id page_n page_text in
       if inserted then begin
@@ -471,7 +473,11 @@ let execute ~env ~sw ~cfg (s : state) (task : Task.t) =
           let lang     = Generate.detect_lang full_text in
           Store.set_doc_lang store doc_id lang;
           let out_lang = resolve_lang cfg lang in
-          let pois = Generate.compile_chunk ~env ~sw ~cfg ~corrections ~lang:out_lang chunk in
+          let pois =
+            match Generate.compile_chunk ~env ~sw ~cfg ~corrections ~lang:out_lang chunk with
+            | Error e -> failwith e
+            | Ok pois -> pois
+          in
           log doc.file_name "compile" (Printf.sprintf "chunk %d/%d → %d POIs"
             (chunk_idx + 1) total (List.length pois));
           List.iter (fun (p : poi) ->
@@ -497,9 +503,8 @@ let execute ~env ~sw ~cfg (s : state) (task : Task.t) =
         let out_lang = resolve_lang cfg (Store.get_doc_lang store task.doc_id) in
         match Generate.generate_dweet ~env ~sw ~cfg
                 ~source_doc:doc.file_name ~lang:out_lang poi with
-        | None ->
-          log doc.file_name "generate" (Printf.sprintf "poi %d FAILED" poi_id)
-        | Some d ->
+        | Error e -> failwith e
+        | Ok d ->
           let d' = Store.insert_dweet store ~poi_id d in
           on_dweet d'))
 
@@ -515,7 +520,7 @@ let execute ~env ~sw ~cfg (s : state) (task : Task.t) =
           let text = poi.fact ^ " " ^ poi.why in
           match Ollama.embed ~env ~sw ~base_url:slot.slot_url
                   ~model:cfg.embed_model text with
-          | Error e -> Printf.eprintf "  embed error: %s\n%!" e
+          | Error e -> failwith (Printf.sprintf "embed: %s" e)
           | Ok vec  -> Store.upsert_poi_vec store poi_id (Generate.floats_to_json vec))
     end
 
@@ -543,9 +548,7 @@ let execute ~env ~sw ~cfg (s : state) (task : Task.t) =
         let cfg = { cfg with ollama_url = slot.slot_url; llm_model = slot.slot_model } in
         let out_lang = resolve_lang cfg (Store.get_doc_lang store doc_id) in
         match Generate.generate_synthesis ~env ~sw ~cfg ~lang:out_lang sources with
-        | Error reason ->
-          log doc.file_name "synthesize"
-            (Printf.sprintf "poi %d FAILED: %s" poi_id reason)
+        | Error reason -> failwith reason
         | Ok s ->
           let s' = Store.insert_synthesis store
             ~source_pois:source_ids ~source_docs:unique_docs s in

@@ -95,6 +95,8 @@ let chat_json ~env ~sw ~base_url ~model ~temperature ~verbose ~on_token messages
   in
   let buf = Buffer.create 4096 in
   let line_count = ref 0 in
+  let saw_done   = ref false in
+  let stream_err = ref None in
   let on_line line =
     incr line_count;
     if verbose then
@@ -103,8 +105,12 @@ let chat_json ~env ~sw ~base_url ~model ~temperature ~verbose ~on_token messages
     (try
       let open Yojson.Basic.Util in
       let json  = Yojson.Basic.from_string line in
+      match json |> member "error" with
+      | `String e -> stream_err := Some e
+      | _ ->
       let done_ = json |> member "done" |> to_bool in
-      if not done_ then begin
+      if done_ then saw_done := true
+      else begin
         let tok = json |> member "message" |> member "content" |> to_string in
         Buffer.add_string buf tok;
         on_token tok
@@ -125,4 +131,9 @@ let chat_json ~env ~sw ~base_url ~model ~temperature ~verbose ~on_token messages
     if verbose then
       Printf.eprintf "[ollama] stream done: %d lines, buf=%d chars\n%!"
         !line_count (Buffer.length buf);
-    Ok (Buffer.contents buf))
+    match !stream_err with
+    | Some e -> Error (Printf.sprintf "ollama: %s" e)
+    | None when not !saw_done ->
+      Error (Printf.sprintf "stream ended without done (%d lines, %d chars) — truncated"
+               !line_count (Buffer.length buf))
+    | None -> Ok (Buffer.contents buf))
