@@ -19,15 +19,18 @@ module PQueue = struct
     let b = try List.assoc d q.boosts with Not_found -> 0 in
     if b < 0 then 0 else if b = 0 then 1 else 2
 
-  let push q doc_id item =
+  let push_many q doc_id items =
+    if items <> [] then
     with_mutex q.mutex (fun () ->
       match List.assoc_opt doc_id q.by_doc with
       | Some tasks ->
-        q.by_doc <- List.map (fun (d, ts) -> if d = doc_id then (d, tasks @ [item]) else (d, ts)) q.by_doc
+        q.by_doc <- List.map (fun (d, ts) -> if d = doc_id then (d, tasks @ items) else (d, ts)) q.by_doc
       | None ->
-        let entry = (doc_id, [item]) in
+        let entry = (doc_id, items) in
         if tier q doc_id = 0 then q.by_doc <- entry :: q.by_doc
         else                       q.by_doc <- q.by_doc @ [entry])
+
+  let push q doc_id item = push_many q doc_id [item]
 
   (* Within a doc's task list, pick the highest-stage task first:
      generate/synthesize before compile, compile before extract. *)
@@ -290,6 +293,17 @@ let enqueue store queue (doc : doc) doc_id kind =
   let id = Store.insert_task store ~doc_id ~kind in
   PQueue.push queue doc_id { Task.id; doc; doc_id; kind }
 
+(* Persist all tasks in one transaction, then make them visible to workers.
+   Pushing only after COMMIT means the queue never holds rolled-back ids. *)
+let enqueue_many store queue (doc : doc) doc_id kinds =
+  let ids = Store.insert_tasks store ~doc_id kinds in
+  PQueue.push_many queue doc_id
+    (List.map2 (fun id kind -> { Task.id; doc; doc_id; kind }) ids kinds)
+
+let compile_kinds chunks =
+  let total = List.length chunks in
+  List.mapi (fun i _ -> Task.CompileChunk { chunk_idx = i; total }) chunks
+
 let script_lang = function
   | "ja" -> "Japanese"
   | "zh" -> "Chinese"
@@ -347,11 +361,7 @@ let execute ~env ~sw ~cfg (s : state) (task : Task.t) =
       let total  = List.length chunks in
       log doc.file_name "extract" (Printf.sprintf "cache hit — %s, %d chunks"
         (fmt_size (String.length text)) total);
-      Store.with_transaction store (fun () ->
-        List.iteri (fun i _ ->
-          enqueue store queue doc doc_id (Task.CompileChunk { chunk_idx = i; total });
-          if i mod 10 = 0 then Eio.Fiber.yield ()
-        ) chunks)
+      enqueue_many store queue doc doc_id (compile_kinds chunks)
     | None ->
       let cache_and_enqueue text method_label =
         let chunks = Generate.chunk_text text in
@@ -360,11 +370,7 @@ let execute ~env ~sw ~cfg (s : state) (task : Task.t) =
         Hashtbl.replace s.text_cache h (text, chunks);
         log doc.file_name "extract" (Printf.sprintf "%s — %s, %d chunks"
           method_label (fmt_size (String.length text)) total);
-        Store.with_transaction store (fun () ->
-          List.iteri (fun i _ ->
-            enqueue store queue doc doc_id (Task.CompileChunk { chunk_idx = i; total });
-            if i mod 10 = 0 then Eio.Fiber.yield ()
-          ) chunks)
+        enqueue_many store queue doc doc_id (compile_kinds chunks)
       in
       if Ocr.looks_like_text doc.file_path then begin
         log doc.file_name "extract" "reading text file...";
@@ -411,11 +417,8 @@ let execute ~env ~sw ~cfg (s : state) (task : Task.t) =
           ps
         end
       in
-      Store.with_transaction store (fun () ->
-        List.iteri (fun i page_path ->
-          enqueue store queue doc doc_id (Task.OcrPage { page_n = i + 1; page_path });
-          if i mod 10 = 0 then Eio.Fiber.yield ()
-        ) pages))
+      enqueue_many store queue doc doc_id
+        (List.mapi (fun i page_path -> Task.OcrPage { page_n = i + 1; page_path }) pages))
 
   | Task.OcrPage { page_n; page_path } ->
     let total = Store.count_ocr_tasks store doc_id in
@@ -448,12 +451,7 @@ let execute ~env ~sw ~cfg (s : state) (task : Task.t) =
             let total_c = List.length chunks in
             log doc.file_name "ocr" (Printf.sprintf "complete — %s, %d chunks"
               (fmt_size (String.length full_text)) total_c);
-            Store.with_transaction store (fun () ->
-              List.iteri (fun i _ ->
-                enqueue store queue doc doc_id
-                  (Task.CompileChunk { chunk_idx = i; total = total_c });
-                if i mod 10 = 0 then Eio.Fiber.yield ()
-              ) chunks)
+            enqueue_many store queue doc doc_id (compile_kinds chunks)
           end)
       end)
 
@@ -571,11 +569,7 @@ let enqueue_repass (s : state) doc doc_id =
     Store.increment_pass_count s.store doc.Types.hash;
     log ~log_fn:s.log_fn doc.Types.file_name "re-pass"
       (Printf.sprintf "pass %d — %d chunks" (pass + 1) total);
-    Store.with_transaction s.store (fun () ->
-      List.iteri (fun i _ ->
-        enqueue s.store s.queue doc doc_id (Task.CompileChunk { chunk_idx = i; total });
-        if i mod 10 = 0 then Eio.Fiber.yield ()
-      ) chunks)
+    enqueue_many s.store s.queue doc doc_id (compile_kinds chunks)
 
 let worker ~env ~sw ~cfg (s : state) =
   let clock = Eio.Stdenv.clock env in

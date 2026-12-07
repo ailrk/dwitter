@@ -1,8 +1,9 @@
 open Types
 
 type t = {
-  db      : Sqlite3.db;
-  has_vec : bool;
+  db             : Sqlite3.db;
+  has_vec        : bool;
+  mutable in_txn : bool;
 }
 
 let schema = {|
@@ -128,7 +129,7 @@ let open_db path =
   if has_vec then
     ignore (Sqlite3.exec db
       "CREATE VIRTUAL TABLE IF NOT EXISTS poi_vecs USING vec0(embedding float[768])");
-  { db; has_vec }
+  { db; has_vec; in_txn = false }
 
 let exec_exn db sql =
   match Sqlite3.exec db sql with
@@ -136,11 +137,26 @@ let exec_exn db sql =
   | rc -> failwith (Printf.sprintf "SQLite %s failed: %s (%s)" sql
                       (Sqlite3.Rc.to_string rc) (Sqlite3.errmsg db))
 
+(* A store connection is shared by several Eio fibers.  SQLite transactions are
+   per-connection, so the body [f] MUST NOT yield (no Eio.Fiber.yield, no I/O,
+   no mutex/stream waits): if it did, another fiber's statements would run
+   inside this transaction and a ROLLBACK would silently discard them.
+   Keep bodies to plain Sqlite3 calls; prefer the batch helpers below. *)
 let with_transaction store f =
+  if store.in_txn then
+    failwith "Store.with_transaction: nested transaction on shared connection";
   exec_exn store.db "BEGIN";
+  store.in_txn <- true;
+  let rollback () =
+    (try exec_exn store.db "ROLLBACK" with _ -> ());
+    store.in_txn <- false
+  in
   match f () with
-  | v    -> exec_exn store.db "COMMIT"; v
-  | exception e -> (try exec_exn store.db "ROLLBACK" with _ -> ()); raise e
+  | exception e -> rollback (); raise e
+  | v ->
+    (match exec_exn store.db "COMMIT" with
+     | () -> store.in_txn <- false; v
+     | exception e -> rollback (); raise e)
 
 let tags_to_json tags =
   `List (List.map (fun s -> `String s) tags) |> Yojson.Basic.to_string
@@ -234,6 +250,13 @@ let insert_task store ~doc_id ~(kind : Task.kind) =
   ignore (Sqlite3.step stmt);
   Sqlite3.finalize stmt |> ignore;
   Int64.to_int (Sqlite3.last_insert_rowid store.db)
+
+(* Insert many tasks for one doc atomically.  Returns ids in input order.
+   The transaction body is pure SQLite — it cannot yield to other fibers. *)
+let insert_tasks store ~doc_id (kinds : Task.kind list) =
+  if kinds = [] then []
+  else with_transaction store (fun () ->
+    List.map (fun kind -> insert_task store ~doc_id ~kind) kinds)
 
 let mark_task_running store id =
   let sql  = "UPDATE tasks SET status='running', updated_at=? WHERE id=?" in
