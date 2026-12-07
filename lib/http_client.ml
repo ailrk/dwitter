@@ -112,8 +112,12 @@ let resolve_and_connect ~sw net host port =
     Eio_unix.run_in_systhread (fun () ->
       Unix.getaddrinfo host "" [Unix.AI_SOCKTYPE Unix.SOCK_STREAM;
                                 Unix.AI_FAMILY   Unix.PF_INET]) in
+  let last_err = ref None in
   let rec try_next = function
-    | [] -> failwith ("Cannot resolve host: " ^ host)
+    | [] ->
+      (match !last_err with
+       | Some e -> raise e
+       | None   -> failwith ("Cannot resolve host: " ^ host))
     | {Unix.ai_addr = Unix.ADDR_INET (addr, _); _} :: rest ->
       let s = Unix.string_of_inet_addr addr in
       (match String.split_on_char '.' s with
@@ -123,7 +127,9 @@ let resolve_and_connect ~sw net host port =
           [a; b; c; d];
         (try Eio.Net.connect ~sw net
                (`Tcp (Eio.Net.Ipaddr.of_raw (Bytes.to_string raw), port))
-         with _ -> try_next rest)
+         with
+         | Eio.Cancel.Cancelled _ as e -> raise e
+         | e -> last_err := Some e; try_next rest)
       | _ -> try_next rest)
     | _ :: rest -> try_next rest
   in
