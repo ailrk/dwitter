@@ -560,27 +560,46 @@ let execute ~env ~sw ~cfg (s : state) (task : Task.t) =
 
 (* --- Worker fiber: pop -> execute -> mark done -> check completion --- *)
 
+(* Returns false when there is no text to re-pass over. *)
 let enqueue_repass (s : state) doc doc_id =
   (* Clear the text cache for this doc so the next pass re-fetches fresh text. *)
   let (DocHash h) = doc.Types.hash in
   Hashtbl.remove s.text_cache h;
   match doc_text_cached s doc.Types.hash with
-  | None -> ()
+  | None -> false
   | Some (_, chunks) ->
     let total = List.length chunks in
     let pass  = Store.get_pass_count s.store doc.Types.hash in
     Store.increment_pass_count s.store doc.Types.hash;
     log ~log_fn:s.log_fn doc.Types.file_name "re-pass"
       (Printf.sprintf "pass %d — %d chunks" (pass + 1) total);
-    enqueue_many s.store s.queue doc doc_id (compile_kinds chunks)
+    Store.start_pass s.store doc.Types.hash;
+    enqueue_many s.store s.queue doc doc_id (compile_kinds chunks);
+    true
 
-(* When a doc has no pending/running tasks left, start the next pass. *)
+(* When a doc has no pending/running tasks left, decide what happens next:
+   - dead-lettered tasks  -> 'failed'; wait for a manual retry
+   - pass found no new POIs -> 'done'; the doc has converged
+   - otherwise             -> start another pass *)
 let check_doc_complete (s : state) (task : Task.t) =
+  let doc = task.doc and doc_id = task.doc_id in
+  let finish status msg =
+    Store.update_doc_status s.store doc.hash status;
+    log ~log_fn:s.log_fn doc.file_name status msg
+  in
   with_mutex s.fan_in_mutex (fun () ->
-    if Store.pending_task_count s.store task.doc_id = 0 then begin
-      PQueue.reset_boost_doc s.queue task.doc_id;
-      Store.set_doc_boost s.store task.doc_id 0;
-      enqueue_repass s task.doc task.doc_id
+    if Store.pending_task_count s.store doc_id = 0 then begin
+      PQueue.reset_boost_doc s.queue doc_id;
+      Store.set_doc_boost s.store doc_id 0;
+      let failed = Store.failed_task_count s.store doc_id in
+      if failed > 0 then
+        finish "failed" (Printf.sprintf "%d dead-lettered tasks; retry to resume" failed)
+      else
+        let fresh = Store.new_pois_this_pass s.store doc.hash in
+        if fresh = 0 then
+          finish "done" "pass produced no new POIs — converged"
+        else if not (enqueue_repass s doc doc_id) then
+          finish "done" "no text to re-pass"
     end)
 
 (* Backoff before retry attempt n (1-based): 5s, 10s, 20s, ... *)
@@ -690,6 +709,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : T
           | Some doc_id ->
             if not (Store.any_task_exists store doc_id) then begin
               let size = (try (Unix.stat path).st_size with _ -> 0) in
+              Store.start_pass store doc.hash;
               enqueue store queue doc doc_id Task.Extract;
               Store.update_doc_status store doc.hash "processing";
               log ~log_fn doc.file_name "queued" (fmt_size size)
@@ -724,7 +744,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : T
         List.iter (fun (doc_id, doc) ->
           Store.set_needs_recompile store doc.hash false;
           Store.update_doc_status store doc.hash "processing";
-          enqueue_repass s doc doc_id
+          ignore (enqueue_repass s doc doc_id)
         ) flagged
       end;
       Eio.Time.sleep clock 5.0;

@@ -24,6 +24,7 @@ let schema = {|
     hash            TEXT    NOT NULL UNIQUE,
     status          TEXT    NOT NULL DEFAULT 'pending',
     pass_count      INTEGER NOT NULL DEFAULT 0,
+    pass_started_at REAL    NOT NULL DEFAULT 0,
     needs_recompile INTEGER NOT NULL DEFAULT 0,
     lang            TEXT    NOT NULL DEFAULT 'en',
     boost           INTEGER NOT NULL DEFAULT 0,
@@ -240,6 +241,24 @@ let increment_pass_count store (DocHash h) =
   ignore (Sqlite3.step stmt);
   Sqlite3.finalize stmt |> ignore
 
+(* Mark the start of a compile pass; POIs created after this count as "new". *)
+let start_pass store (DocHash h) =
+  let stmt = Sqlite3.prepare store.db "UPDATE docs SET pass_started_at = ? WHERE hash = ?" in
+  Sqlite3.bind_double stmt 1 (Unix.gettimeofday ()) |> ignore;
+  Sqlite3.bind_text   stmt 2 h                      |> ignore;
+  ignore (Sqlite3.step stmt);
+  Sqlite3.finalize stmt |> ignore
+
+(* POIs inserted (not merged) since the current pass started. *)
+let new_pois_this_pass store (DocHash h) =
+  let sql = {|SELECT COUNT(*) FROM pois p JOIN docs d ON d.hash = p.doc_hash
+              WHERE d.hash = ? AND p.created_at >= d.pass_started_at|} in
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_text stmt 1 h |> ignore;
+  let n = if Sqlite3.step stmt = Sqlite3.Rc.ROW then Sqlite3.column_int stmt 0 else 0 in
+  Sqlite3.finalize stmt |> ignore;
+  n
+
 (* --- Tasks --- *)
 
 let insert_task store ~doc_id ~(kind : Task.kind) =
@@ -326,6 +345,14 @@ let any_task_exists store doc_id =
   let found = Sqlite3.step stmt = Sqlite3.Rc.ROW in
   Sqlite3.finalize stmt |> ignore;
   found
+
+let failed_task_count store doc_id =
+  let stmt = Sqlite3.prepare store.db
+    "SELECT COUNT(*) FROM tasks WHERE doc_id = ? AND status = 'failed'" in
+  Sqlite3.bind_int stmt 1 doc_id |> ignore;
+  let n = if Sqlite3.step stmt = Sqlite3.Rc.ROW then Sqlite3.column_int stmt 0 else 0 in
+  Sqlite3.finalize stmt |> ignore;
+  n
 
 let pending_task_count store doc_id =
   let sql  = "SELECT COUNT(*) FROM tasks WHERE doc_id = ? AND status IN ('pending','running')" in
