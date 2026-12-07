@@ -219,8 +219,8 @@ let () = Eio_main.run @@ fun env ->
   } in
 
   let cwd = Eio.Stdenv.cwd env in
-  try Eio.Path.mkdir ~perm:0o755 Eio.Path.(cwd / "_cache")     with _ -> ();
-  try Eio.Path.mkdir ~perm:0o755 Eio.Path.(cwd / "_cache/tmp") with _ -> ();
+  (try Eio.Path.mkdir ~perm:0o755 Eio.Path.(cwd / "_cache")     with _ -> ());
+  (try Eio.Path.mkdir ~perm:0o755 Eio.Path.(cwd / "_cache/tmp") with _ -> ());
 
   if is_debug then begin
     run_debug ~env ~sw ~cfg !debug_path_ref;
