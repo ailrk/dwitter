@@ -11,8 +11,16 @@ let parse_base_url url =
     else false, url
   in
   let default_port = if https then 443 else 80 in
-  match String.split_on_char ':' without_scheme with
-  | [host; port_s] -> host, (try int_of_string port_s with _ -> default_port)
+  (* ignore any path component, e.g. "host:11434/" *)
+  let authority = match String.index_opt without_scheme '/' with
+    | Some i -> String.sub without_scheme 0 i
+    | None   -> without_scheme
+  in
+  match String.split_on_char ':' authority with
+  | [host; port_s] ->
+    (match int_of_string_opt port_s with
+     | Some p -> host, p
+     | None   -> failwith ("Malformed port in URL: " ^ url))
   | [host]         -> host, default_port
   | _              -> failwith ("Malformed URL: " ^ url)
 
