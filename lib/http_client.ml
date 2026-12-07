@@ -19,9 +19,29 @@ let parse_base_url url =
 let is_https url =
   String.length url >= 8 && String.sub url 0 8 = "https://"
 
-(* Read headers, return true if Transfer-Encoding: chunked *)
+exception Http_error of int * string
+
+let () = Printexc.register_printer (function
+  | Http_error (code, body) -> Some (Printf.sprintf "HTTP %d: %s" code body)
+  | _ -> None)
+
+(* Read the status line, return the status code (0 if unparseable). *)
+let read_status reader =
+  match String.split_on_char ' ' (Eio.Buf_read.line reader) with
+  | _ :: code :: _ -> (try int_of_string (String.trim code) with _ -> 0)
+  | _ -> 0
+
+(* On a non-2xx status, drain (a bounded prefix of) the body and raise. *)
+let check_status reader status =
+  if status < 200 || status >= 300 then begin
+    let body = try Eio.Buf_read.take_all reader with _ -> "" in
+    let body = String.trim body in
+    let body = if String.length body > 300 then String.sub body 0 300 else body in
+    raise (Http_error (status, body))
+  end
+
+(* Read headers (after the status line), return true if Transfer-Encoding: chunked *)
 let parse_headers reader =
-  ignore (Eio.Buf_read.line reader);  (* status line *)
   let chunked = ref false in
   let rec loop () =
     let line = String.trim (Eio.Buf_read.line reader) in
@@ -110,11 +130,7 @@ let http_get_flow flow path host headers =
     path host hdr_str in
   Eio.Buf_write.with_flow flow (fun bw -> Eio.Buf_write.string bw req);
   let reader = Eio.Buf_read.of_flow flow ~max_size:(128 * 1024 * 1024) in
-  let status_line = Eio.Buf_read.line reader in
-  let status = match String.split_on_char ' ' status_line with
-    | _ :: code :: _ -> (try int_of_string (String.trim code) with _ -> 0)
-    | _ -> 0
-  in
+  let status  = read_status reader in
   let chunked = parse_headers reader in
   let body =
     if chunked then begin
@@ -214,7 +230,10 @@ let post ~env ~sw ~base_url ~path ~body =
   let reader = Eio.Buf_read.of_flow flow ~max_size:(16 * 1024 * 1024) in
   match Eio.Fiber.first
     (fun () ->
-      try ignore (parse_headers reader); Some (Eio.Buf_read.take_all reader)
+      let status = read_status reader in
+      ignore (parse_headers reader);
+      check_status reader status;
+      try Some (Eio.Buf_read.take_all reader)
       with End_of_file -> Some "")
     (fun () -> Eio.Time.sleep clock timeout_s; None)
   with
@@ -237,8 +256,18 @@ let post_stream ~env ~sw ~base_url ~path ~body ~on_line =
   Eio.Buf_write.with_flow flow (fun bw -> Eio.Buf_write.string bw request);
   let reader = Eio.Buf_read.of_flow flow ~max_size:(16 * 1024 * 1024) in
   let read () =
+    let status  = read_status reader in
+    let chunked = parse_headers reader in
+    if status < 200 || status >= 300 then begin
+      (* error bodies may be chunked too; collect them before raising *)
+      let buf = Buffer.create 256 in
+      if chunked then read_chunked_lines reader ~on_line:(Buffer.add_string buf)
+      else (try Buffer.add_string buf (Eio.Buf_read.take_all reader) with _ -> ());
+      let body = Buffer.contents buf in
+      raise (Http_error (status,
+        if String.length body > 300 then String.sub body 0 300 else body))
+    end;
     try
-      let chunked = parse_headers reader in
       if chunked
       then read_chunked_lines reader ~on_line
       else
