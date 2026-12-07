@@ -571,27 +571,59 @@ let enqueue_repass (s : state) doc doc_id =
       (Printf.sprintf "pass %d — %d chunks" (pass + 1) total);
     enqueue_many s.store s.queue doc doc_id (compile_kinds chunks)
 
+(* When a doc has no pending/running tasks left, start the next pass. *)
+let check_doc_complete (s : state) (task : Task.t) =
+  with_mutex s.fan_in_mutex (fun () ->
+    if Store.pending_task_count s.store task.doc_id = 0 then begin
+      PQueue.reset_boost_doc s.queue task.doc_id;
+      Store.set_doc_boost s.store task.doc_id 0;
+      enqueue_repass s task.doc task.doc_id
+    end)
+
+(* Backoff before retry attempt n (1-based): 5s, 10s, 20s, ... *)
+let retry_delay attempts = 5.0 *. (2.0 ** float (attempts - 1))
+
+let handle_task_failure ~sw ~clock (s : state) (task : Task.t) msg =
+  let tag = Task.kind_name task.kind in
+  match Store.record_task_failure s.store task.id msg with
+  | `Retry attempts ->
+    let delay = retry_delay attempts in
+    log ~log_fn:s.log_fn task.doc.file_name tag
+      (Printf.sprintf "ERROR (attempt %d/%d, retry in %.0fs): %s"
+         attempts Store.max_task_attempts delay msg);
+    (* Task is already 'pending' in the DB, so a restart during the backoff
+       still resumes it; the fiber just delays re-queuing in memory. *)
+    Eio.Fiber.fork ~sw (fun () ->
+      Eio.Time.sleep clock delay;
+      PQueue.push s.queue task.doc_id task)
+  | `Dead ->
+    log ~log_fn:s.log_fn task.doc.file_name tag
+      (Printf.sprintf "DEAD after %d attempts: %s" Store.max_task_attempts msg);
+    (* A dead task must not block the rest of the doc *)
+    check_doc_complete s task
+
 let worker ~env ~sw ~cfg (s : state) =
   let clock = Eio.Stdenv.clock env in
   let rec loop () =
     if !(s.paused) then (Eio.Time.sleep clock 0.5; loop ())
     else
     let (task : Task.t) = PQueue.pop s.queue clock in
-    (try
+    (match
       Store.mark_task_running s.store task.id;
-      execute ~env ~sw ~cfg s task;
+      execute ~env ~sw ~cfg s task
+    with
+    | () ->
       Store.mark_task_done s.store task.id;
-      with_mutex s.fan_in_mutex (fun () ->
-        if Store.pending_task_count s.store task.doc_id = 0 then begin
-          PQueue.reset_boost_doc s.queue task.doc_id;
-          Store.set_doc_boost s.store task.doc_id 0;
-          enqueue_repass s task.doc task.doc_id
-        end)
-    with exn ->
-      let msg = Printexc.to_string exn in
-      log ~log_fn:s.log_fn task.doc.file_name (Task.kind_name task.kind)
-        (Printf.sprintf "ERROR: %s" msg);
-      Store.mark_task_failed s.store task.id msg);
+      (try check_doc_complete s task
+       with exn ->
+         log ~log_fn:s.log_fn task.doc.file_name "re-pass"
+           (Printf.sprintf "ERROR: %s" (Printexc.to_string exn)))
+    | exception (Eio.Cancel.Cancelled _ as e) -> raise e
+    | exception exn ->
+      (try handle_task_failure ~sw ~clock s task (Printexc.to_string exn)
+       with exn2 ->
+         Printf.eprintf "  failure handling error for task %d: %s\n%!"
+           task.id (Printexc.to_string exn2)));
     Eio.Fiber.yield ();
     loop ()
   in

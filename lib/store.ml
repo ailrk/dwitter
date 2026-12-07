@@ -6,6 +6,10 @@ type t = {
   mutable in_txn : bool;
 }
 
+(* Failed tasks are retried this many times (with backoff) before being moved
+   to the dead-letter queue (status = 'failed'). *)
+let max_task_attempts = 3
+
 let schema = {|
   CREATE TABLE IF NOT EXISTS doc_texts (
     doc_hash  TEXT PRIMARY KEY,
@@ -55,6 +59,7 @@ let schema = {|
     payload    TEXT    NOT NULL DEFAULT '{}',
     status     TEXT    NOT NULL DEFAULT 'pending',
     error      TEXT    NOT NULL DEFAULT '',
+    attempts   INTEGER NOT NULL DEFAULT 0,
     created_at REAL    NOT NULL,
     updated_at REAL    NOT NULL
   );
@@ -274,14 +279,32 @@ let mark_task_done store id =
   ignore (Sqlite3.step stmt);
   Sqlite3.finalize stmt |> ignore
 
-let mark_task_failed store id msg =
-  let sql  = "UPDATE tasks SET status='failed', error=?, updated_at=? WHERE id=?" in
+(* Record a task failure.  Bumps the attempt counter; while attempts remain the
+   task goes back to 'pending' (caller re-queues it after a backoff), otherwise
+   it is parked in the dead-letter queue as 'failed'.
+   Returns [`Retry attempts] or [`Dead]. *)
+let record_task_failure store id msg =
+  let sql = {|UPDATE tasks
+              SET attempts   = attempts + 1,
+                  status     = CASE WHEN attempts + 1 < ? THEN 'pending' ELSE 'failed' END,
+                  error      = ?,
+                  updated_at = ?
+              WHERE id = ?
+              RETURNING attempts, status|} in
   let stmt = Sqlite3.prepare store.db sql in
-  Sqlite3.bind_text   stmt 1 msg                    |> ignore;
-  Sqlite3.bind_double stmt 2 (Unix.gettimeofday ()) |> ignore;
-  Sqlite3.bind_int    stmt 3 id                     |> ignore;
-  ignore (Sqlite3.step stmt);
-  Sqlite3.finalize stmt |> ignore
+  Sqlite3.bind_int    stmt 1 max_task_attempts       |> ignore;
+  Sqlite3.bind_text   stmt 2 msg                     |> ignore;
+  Sqlite3.bind_double stmt 3 (Unix.gettimeofday ())  |> ignore;
+  Sqlite3.bind_int    stmt 4 id                      |> ignore;
+  let result =
+    if Sqlite3.step stmt = Sqlite3.Rc.ROW then
+      let attempts = Sqlite3.column_int  stmt 0 in
+      let status   = Sqlite3.column_text stmt 1 in
+      if status = "pending" then `Retry attempts else `Dead
+    else `Dead
+  in
+  Sqlite3.finalize stmt |> ignore;
+  result
 
 let reset_running_tasks store =
   ignore (Sqlite3.exec store.db
