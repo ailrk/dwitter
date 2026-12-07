@@ -306,7 +306,7 @@ let preview s max =
        ^ Printf.sprintf "\n  ...[%d chars]...\n  " (n - max)
        ^ String.sub s (n - 27) 27
 
-let compile_chunk ~env ~sw ~cfg ~corrections ~lang chunk =
+let compile_chunk ~env ~cfg ~corrections ~lang chunk =
   let prompt  = with_lang cfg.compile_prompt lang in
   let corr_section =
     if corrections = [] then ""
@@ -324,7 +324,7 @@ let compile_chunk ~env ~sw ~cfg ~corrections ~lang chunk =
     else (fun _ -> ())
   in
   let messages = [("system", prompt); ("user", user_msg)] in
-  match Ollama.chat_json ~env ~sw ~base_url:cfg.ollama_url
+  match Ollama.chat_json ~env ~base_url:cfg.ollama_url
           ~model:cfg.llm_model ~temperature:0.0 ~verbose:cfg.verbose ~on_token messages with
   | Error e -> Error (Printf.sprintf "LLM: %s" e)
   | Ok response ->
@@ -363,7 +363,7 @@ Output ONLY a JSON object in this exact format (with diagram):
 or without diagram:
 {"content":"...","tags":["..."]}|}
 
-let generate_dweet ~env ~sw ~cfg ~source_doc ~lang (p : poi) =
+let generate_dweet ~env ~cfg ~source_doc ~lang (p : poi) =
   let prompt  = with_lang cfg.dweet_prompt lang in
   let user_msg = Printf.sprintf
     "Fact: %s\nWhy it matters: %s\nAngle: %s\nTags: %s"
@@ -378,7 +378,7 @@ let generate_dweet ~env ~sw ~cfg ~source_doc ~lang (p : poi) =
     else (fun _ -> ())
   in
   let messages = [("system", prompt); ("user", user_msg)] in
-  match Ollama.chat_json ~env ~sw ~base_url:cfg.ollama_url
+  match Ollama.chat_json ~env ~base_url:cfg.ollama_url
           ~model:cfg.llm_model ~temperature:0.6 ~verbose:cfg.verbose ~on_token messages with
   | Error e -> Error (Printf.sprintf "LLM: %s" e)
   | Ok response ->
@@ -458,7 +458,7 @@ Output ONLY a JSON object:
 or with diagram:
 {"content":"...","tags":["..."],"diagram":"flowchart LR\n    A --> B"}|}
 
-let generate_synthesis ~env ~sw ~cfg ~lang (sources : (poi * string * string) list) =
+let generate_synthesis ~env ~cfg ~lang (sources : (poi * string * string) list) =
   let prompt = with_lang cfg.synthesize_prompt lang in
   let user_msg = sources |> List.mapi (fun i (p, chunk, doc_name) ->
     let name   = Filename.remove_extension doc_name in
@@ -478,7 +478,7 @@ let generate_synthesis ~env ~sw ~cfg ~lang (sources : (poi * string * string) li
     else (fun _ -> ())
   in
   let messages = [("system", prompt); ("user", user_msg)] in
-  match Ollama.chat_json ~env ~sw ~base_url:cfg.ollama_url
+  match Ollama.chat_json ~env ~base_url:cfg.ollama_url
           ~model:cfg.llm_model ~temperature:0.3 ~verbose:cfg.verbose ~on_token messages with
   | Error e -> Error (Printf.sprintf "LLM: %s" e)
   | Ok response ->

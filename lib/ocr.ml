@@ -51,7 +51,7 @@ let encode_image ~env path =
   let cwd = Eio.Stdenv.cwd env in
   Base64.encode_exn (Eio.Path.load Eio.Path.(cwd / path))
 
-let ocr_page ~env ~sw ~cfg ~page_n path =
+let ocr_page ~env ~cfg ~page_n path =
   ignore page_n;
   match encode_image ~env path with
   | exception exn ->
@@ -62,7 +62,7 @@ let ocr_page ~env ~sw ~cfg ~page_n path =
          ~prompt:"Extract all text from this page. Output only the text, no commentary.") with
       images = [b64];
     } in
-    (match Ollama.generate ~env ~sw ~base_url:cfg.ollama_url opts with
+    (match Ollama.generate ~env ~base_url:cfg.ollama_url opts with
     | Error e -> Error (Printf.sprintf "OCR error page %d: %s" page_n e)
     | Ok content -> Ok { page_n; file_path = path; content })
 

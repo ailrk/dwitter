@@ -1,10 +1,10 @@
-let embed ~env ~sw ~base_url ~model text =
+let embed ~env ~base_url ~model text =
   let payload = `Assoc [
     ("model",  `String model);
     ("prompt", `String text);
   ] |> Yojson.Basic.to_string
   in
-  match Http_client.post ~env ~sw ~base_url ~path:"/api/embeddings" ~body:payload with
+  match Http_client.post ~env ~base_url ~path:"/api/embeddings" ~body:payload with
   | exception exn -> Error (Printexc.to_string exn)
   | response ->
     (try
@@ -33,7 +33,7 @@ let default_generate_opts ~model ~prompt = {
   stream = false;
 }
 
-let generate ~env ~sw ~base_url opts =
+let generate ~env ~base_url opts =
   let payload = `Assoc [
     ("model",  `String opts.model);
     ("prompt", `String opts.prompt);
@@ -41,7 +41,7 @@ let generate ~env ~sw ~base_url opts =
     ("stream", `Bool opts.stream);
   ] |> Yojson.Basic.to_string
   in
-  match Http_client.post ~env ~sw ~base_url ~path:"/api/generate" ~body:payload with
+  match Http_client.post ~env ~base_url ~path:"/api/generate" ~body:payload with
   | exception exn -> Error (Printexc.to_string exn)
   | text ->
     try
@@ -50,7 +50,7 @@ let generate ~env ~sw ~base_url opts =
     with exn -> Error (Printf.sprintf "%s\nraw: %s" (Printexc.to_string exn) text)
 
 (* chat without schema enforcement — for free-form text responses *)
-let chat ~env ~sw ~base_url ~model messages =
+let chat ~env ~base_url ~model messages =
   let make_msg role content =
     `Assoc [("role", `String role); ("content", `String content)]
   in
@@ -60,7 +60,7 @@ let chat ~env ~sw ~base_url ~model messages =
     ("stream",   `Bool false);
   ] |> Yojson.Basic.to_string
   in
-  match Http_client.post ~env ~sw ~base_url ~path:"/api/chat" ~body:payload with
+  match Http_client.post ~env ~base_url ~path:"/api/chat" ~body:payload with
   | exception exn -> Error (Printexc.to_string exn)
   | text ->
     try
@@ -74,7 +74,7 @@ let chat ~env ~sw ~base_url ~model messages =
    format:"json" tells Ollama to constrain output to valid JSON; the actual
    structure is enforced by the prompt text rather than a GBNF schema.
    think:false disables Qwen3 reasoning mode; other models ignore it. *)
-let chat_json ~env ~sw ~base_url ~model ~temperature ~verbose ~on_token messages =
+let chat_json ~env ~base_url ~model ~temperature ~verbose ~on_token messages =
   let make_msg role content =
     `Assoc [("role", `String role); ("content", `String content)]
   in
@@ -124,7 +124,7 @@ let chat_json ~env ~sw ~base_url ~model ~temperature ~verbose ~on_token messages
         (Printexc.to_string exn)
         (if String.length line > 120 then String.sub line 0 120 ^ "..." else line))
   in
-  (match Http_client.post_stream ~env ~sw ~base_url ~path:"/api/chat"
+  (match Http_client.post_stream ~env ~base_url ~path:"/api/chat"
            ~body:payload ~on_line with
   | exception exn -> Error (Printexc.to_string exn)
   | () ->

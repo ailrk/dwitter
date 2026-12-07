@@ -228,14 +228,20 @@ let get ~env ~base_url ~path ~headers =
       http_get_flow flow path host headers)
   end
 
-(* Non-streaming: HTTP/1.0 request, read full body, 600s timeout *)
-let post ~env ~sw ~base_url ~path ~body =
-  let timeout_s = 600.0 in
+(* Resolve [base_url]'s host and connect.  POSTs are plain HTTP only. *)
+let connect_base ~sw ~env base_url =
+  if is_https base_url then
+    failwith ("https is not supported for LLM backends: " ^ base_url);
   let host, port = parse_base_url base_url in
-  let net   = Eio.Stdenv.net env in
+  host, port, resolve_and_connect ~sw (Eio.Stdenv.net env) host port
+
+(* Non-streaming: HTTP/1.0 request, read full body, 600s timeout.
+   The connection lives in its own switch so the socket is closed on return. *)
+let post ~env ~base_url ~path ~body =
+  Eio.Switch.run @@ fun sw ->
+  let timeout_s = 600.0 in
   let clock = Eio.Stdenv.clock env in
-  let addr  = `Tcp (Eio.Net.Ipaddr.V4.loopback, port) in
-  let flow  = Eio.Net.connect ~sw net addr in
+  let host, port, flow = connect_base ~sw ~env base_url in
   let request = Printf.sprintf
     "POST %s HTTP/1.0\r\nHost: %s:%d\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s"
     path host port (String.length body) body
@@ -256,13 +262,11 @@ let post ~env ~sw ~base_url ~path ~body =
 
 (* Streaming: HTTP/1.1 request with chunked TE decoding, 600s timeout.
    Calls on_line for each complete NDJSON line as it arrives. *)
-let post_stream ~env ~sw ~base_url ~path ~body ~on_line =
+let post_stream ~env ~base_url ~path ~body ~on_line =
+  Eio.Switch.run @@ fun sw ->
   let timeout_s = 600.0 in
-  let host, port = parse_base_url base_url in
-  let net   = Eio.Stdenv.net env in
   let clock = Eio.Stdenv.clock env in
-  let addr  = `Tcp (Eio.Net.Ipaddr.V4.loopback, port) in
-  let flow  = Eio.Net.connect ~sw net addr in
+  let host, port, flow = connect_base ~sw ~env base_url in
   let request = Printf.sprintf
     "POST %s HTTP/1.1\r\nHost: %s:%d\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s"
     path host port (String.length body) body

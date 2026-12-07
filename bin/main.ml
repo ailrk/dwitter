@@ -148,7 +148,7 @@ let run_debug ~env ~sw ~cfg path =
   | chunk :: _ ->
     Printf.printf "sending to %s  (temperature=0.0)…\n%!" cfg.Types.llm_model;
     let t1 = Unix.gettimeofday () in
-    let pois = match Generate.compile_chunk ~env ~sw ~cfg ~corrections:[] ~lang:"English" chunk with
+    let pois = match Generate.compile_chunk ~env ~cfg ~corrections:[] ~lang:"English" chunk with
       | Ok pois -> pois
       | Error e -> Printf.printf "\nCOMPILE FAILED — %s\n" e; []
     in
@@ -169,7 +169,7 @@ let run_debug ~env ~sw ~cfg path =
         poi.Types.fact cfg.Types.llm_model;
       let t2    = Unix.gettimeofday () in
       let name  = Filename.basename path in
-      (match Generate.generate_dweet ~env ~sw ~cfg ~source_doc:name ~lang:"English" poi with
+      (match Generate.generate_dweet ~env ~cfg ~source_doc:name ~lang:"English" poi with
       | Error e -> Printf.printf "\nFAILED — %s\n" e
       | Ok d ->
         Printf.printf "\ndone in %.2fs\n\n\027[1m--- dweet ---\027[0m\n%s\n\027[1m--- end ---\027[0m\n\ntags  [%s]\n"
