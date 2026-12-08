@@ -1,6 +1,6 @@
 (library
  (name dwitter)
- (modules backend generate http_client http_server s3 task ocr ollama pipeline poster server store types util)
+ (modules backend generate http_client http_server s3 task ocr llm pipeline poster server store types util)
  (flags (:standard -w -32))
  (libraries
   eio

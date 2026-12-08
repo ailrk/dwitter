@@ -449,7 +449,7 @@ let execute ~env ~cfg (s : state) (task : Task.t) =
     let total = Store.count_ocr_tasks store doc_id in
     log doc.file_name "ocr" (Printf.sprintf "page %d/%d" page_n total);
     with_llm_slot ~llm_active_docs llm_pool ~doc_id (fun slot ->
-      let cfg = { cfg with ollama_url = slot.slot_url; llm_model = slot.slot_model } in
+      let cfg = { cfg with llm_url = slot.slot_url; llm_model = slot.slot_model } in
       (* A failed page raises (-> retry / dead-letter) instead of being
          saved as "" forever. *)
       let page_text =
@@ -493,7 +493,7 @@ let execute ~env ~cfg (s : state) (task : Task.t) =
         failwith (Printf.sprintf "chunk %d out of range (have %d)" chunk_idx (List.length chunks))
       | Some chunk ->
         with_llm_slot ~llm_active_docs llm_pool ~doc_id (fun slot ->
-          let cfg = { cfg with ollama_url = slot.slot_url; llm_model = slot.slot_model } in
+          let cfg = { cfg with llm_url = slot.slot_url; llm_model = slot.slot_model } in
           let corrections = Store.get_chunk_corrections store doc.hash chunk_idx in
           let lang     = Generate.detect_lang full_text in
           Store.set_doc_lang store doc_id lang;
@@ -524,7 +524,7 @@ let execute ~env ~cfg (s : state) (task : Task.t) =
                     else poi.fact in
       log doc.file_name "generate" (Printf.sprintf "poi %d  \"%s\"" poi_id preview);
       with_llm_slot ~llm_active_docs llm_pool ~doc_id (fun slot ->
-        let cfg = { cfg with ollama_url = slot.slot_url; llm_model = slot.slot_model } in
+        let cfg = { cfg with llm_url = slot.slot_url; llm_model = slot.slot_model } in
         let out_lang = resolve_lang cfg (Store.get_doc_lang store task.doc_id) in
         match Generate.generate_dweet ~env ~cfg
                 ~source_doc:doc.file_name ~lang:out_lang poi with
@@ -543,7 +543,7 @@ let execute ~env ~cfg (s : state) (task : Task.t) =
         log doc.file_name "embed" (Printf.sprintf "poi %d" poi_id);
         with_llm_slot ~llm_active_docs llm_pool ~doc_id (fun slot ->
           let text = poi.fact ^ " " ^ poi.why in
-          match Ollama.embed ~env ~base_url:slot.slot_url
+          match Llm.embed ~env { Llm.base_url = slot.slot_url; api_key = cfg.llm_api_key }
                   ~model:cfg.embed_model text with
           | Error e -> failwith (Printf.sprintf "embed: %s" e)
           | Ok vec  -> Store.upsert_poi_vec store poi_id (Generate.floats_to_json vec))
@@ -570,7 +570,7 @@ let execute ~env ~cfg (s : state) (task : Task.t) =
         (Printf.sprintf "poi %d × %d sources / %d docs"
            poi_id (List.length sources) (List.length unique_docs));
       with_llm_slot ~llm_active_docs llm_pool ~doc_id (fun slot ->
-        let cfg = { cfg with ollama_url = slot.slot_url; llm_model = slot.slot_model } in
+        let cfg = { cfg with llm_url = slot.slot_url; llm_model = slot.slot_model } in
         let out_lang = resolve_lang cfg (Store.get_doc_lang store doc_id) in
         match Generate.generate_synthesis ~env ~cfg ~lang:out_lang sources with
         | Error reason -> failwith reason

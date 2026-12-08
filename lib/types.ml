@@ -74,7 +74,8 @@ type pipeline_control = {
 }
 
 type config = {
-  ollama_url        : string;  (* derived from first backend *)
+  llm_url           : string;  (* OpenAI-compatible base URL; derived from first backend *)
+  llm_api_key       : string [@opaque];  (* "" = none; from DWITTER_LLM_API_KEY *)
   ocr_model         : string;
   llm_model         : string;  (* derived from first backend *)
   embed_model       : string;

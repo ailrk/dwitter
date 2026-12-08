@@ -206,7 +206,8 @@ let () = Eio_main.run @@ fun env ->
   in
   let first = List.hd llm_backends in
   let cfg = Types.{
-    ollama_url        = first.url;
+    llm_url           = first.url;
+    llm_api_key       = getenv "DWITTER_LLM_API_KEY" "";
     ocr_model         = "glm-ocr:latest";
     llm_model         = first.model;
     embed_model       = !embed_model_ref;

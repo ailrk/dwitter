@@ -62,12 +62,9 @@ let ocr_page ~env ~cfg ~page_n path =
   | exception exn ->
     Error (Printf.sprintf "encode error page %d: %s" page_n (Printexc.to_string exn))
   | b64 ->
-    let opts = Ollama.{
-      (default_generate_opts ~model:cfg.ocr_model
-         ~prompt:"Extract all text from this page. Output only the text, no commentary.") with
-      images = [b64];
-    } in
-    (match Ollama.generate ~env ~base_url:cfg.ollama_url opts with
+    (match Llm.vision ~env (Llm.of_config cfg) ~model:cfg.ocr_model
+             ~prompt:"Extract all text from this page. Output only the text, no commentary."
+             ~image_b64:b64 with
     | Error e -> Error (Printf.sprintf "OCR error page %d: %s" page_n e)
     | Ok content -> Ok { page_n; file_path = path; content })
 
