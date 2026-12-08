@@ -128,6 +128,9 @@ let extract_string_field field s =
     scan start
 
 (* Strip qwen3 <think>...</think> blocks in case they leak through /no_think *)
+(* Reasoning models may prefix replies with <think>…</think> (braces in the
+   reasoning would otherwise confuse [extract_json]); drop everything up to the
+   last closing tag. *)
 let strip_think s =
   let close = "</think>" in
   let clen  = String.length close in
@@ -374,7 +377,7 @@ let compile_chunk ~env ~cfg ~corrections ~lang chunk =
   | Ok response ->
     if cfg.verbose then
       Printf.printf "\n\027[2m[compile] raw response:\027[0m\n%s\n%!" response;
-    parse_pois response
+    parse_pois (strip_think response)
 
 (* --- Stage 2: generate dweet from a single POI --- *)
 
@@ -430,7 +433,7 @@ let generate_dweet ~env ~cfg ~source_doc ~lang (p : poi) =
       Printf.printf "\n\027[2m[generate] raw response:\027[0m\n%s\n%!" response;
     let open Yojson.Basic.Util in
     (try
-      let json    = Yojson.Basic.from_string (extract_json response) in
+      let json    = Yojson.Basic.from_string (extract_json (strip_think response)) in
       let content = json |> member "content" |> to_string in
       if is_repetitive content then Error "repetition loop detected"
       else begin
