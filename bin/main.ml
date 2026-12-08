@@ -240,9 +240,6 @@ let () = Eio_main.run @@ fun env ->
   let server_store      = Store.open_db cfg.db_path in
   let broker            = Server.make_broker () in
   let paused            = ref !paused_ref in
-  let bump_queue        = ref [] in
-  let drop_queue        = ref [] in
-  let reset_boost_queue = ref [] in
 
   let log_mutex   = Eio.Mutex.create () in
   let log_entries = ref ([] : string list) in
@@ -266,7 +263,7 @@ let () = Eio_main.run @@ fun env ->
   let on_synthesis s = Server.broadcast broker (Server.synthesis_event_json s) in
 
   let ctl = Types.{
-    paused; bump_queue; drop_queue; reset_boost_queue; retry_queue = ref [];
+    paused; commands = Eio.Stream.create 1024;
     strategy = strategy_ref; llm_active_docs; llm_status = ref [];
   } in
 

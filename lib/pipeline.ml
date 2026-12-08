@@ -1053,40 +1053,52 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : T
 
   let watcher () =
     let rec loop () =
-      if not !(ctl.paused) then begin
-        scan ();
-        (* Drain bump/drop/reset requests *)
-        let bumps  = !(ctl.bump_queue)        in ctl.bump_queue        := [];
-        let drops  = !(ctl.drop_queue)        in ctl.drop_queue        := [];
-        let resets = !(ctl.reset_boost_queue) in ctl.reset_boost_queue := [];
-        List.iter (fun id -> PQueue.bump_doc       queue id; Store.set_doc_boost store id (-1000)) bumps;
-        List.iter (fun id -> PQueue.drop_doc       queue id; Store.set_doc_boost store id   1000 ) drops;
-        List.iter (fun id -> PQueue.reset_boost_doc queue id; Store.set_doc_boost store id  0    ) resets;
-        (* Requeue dead-lettered tasks *)
-        let retries = !(ctl.retry_queue) in ctl.retry_queue := [];
-        List.iter (fun doc_id ->
-          let rows = Store.requeue_failed store ~doc_id in
-          List.iter (fun (row : Store.resume_row) ->
-            match Task.kind_of_name_payload row.kind_str row.payload with
-            | None -> Printf.eprintf "  retry: unknown task kind '%s'\n%!" row.kind_str
-            | Some kind ->
-              Store.update_doc_status store row.doc.hash Doc_status.Processing;
-              PQueue.push queue row.doc_id
-                { Task.id = row.task_id; doc = row.doc; doc_id = row.doc_id; kind }
-          ) rows;
-          if rows <> [] then
-            log ~log_fn "(dead-letter)" "retry"
-              (Printf.sprintf "requeued %d failed tasks" (List.length rows))
-        ) retries;
-        (* Re-enqueue CompileChunk tasks for docs flagged for correction *)
-        let flagged = Store.docs_needing_recompile store in
-        List.iter (fun (doc_id, doc) ->
-          Store.set_needs_recompile store doc.hash false;
-          Store.update_doc_status store doc.hash Doc_status.Processing;
-          ignore (enqueue_repass s doc doc_id)
-        ) flagged
-      end;
+      if not !(ctl.paused) then scan ();
       Eio.Time.sleep clock 5.0;
+      loop ()
+    in
+    loop ()
+  in
+
+  (* Admin actions, handled as they arrive — independent of the scan tick and
+     of pause (pausing stops the runners, not bookkeeping). *)
+  let handle_command (cmd : Types.command) =
+    match cmd with
+    | Types.Bump id        -> PQueue.bump_doc queue id;        Store.set_doc_boost store id (-1000)
+    | Types.Drop id        -> PQueue.drop_doc queue id;        Store.set_doc_boost store id 1000
+    | Types.Reset_boost id -> PQueue.reset_boost_doc queue id; Store.set_doc_boost store id 0
+    | Types.Retry_failed doc_id ->
+      let rows = Store.requeue_failed store ~doc_id in
+      List.iter (fun (row : Store.resume_row) ->
+        match Task.kind_of_name_payload row.kind_str row.payload with
+        | None -> Printf.eprintf "  retry: unknown task kind '%s'\n%!" row.kind_str
+        | Some kind ->
+          Store.update_doc_status store row.doc.hash Doc_status.Processing;
+          PQueue.push queue row.doc_id
+            { Task.id = row.task_id; doc = row.doc; doc_id = row.doc_id; kind }
+      ) rows;
+      if rows <> [] then
+        log ~log_fn "(dead-letter)" "retry"
+          (Printf.sprintf "requeued %d failed tasks" (List.length rows))
+    | Types.Recompile_flagged ->
+      List.iter (fun (doc_id, (doc : doc)) ->
+        Store.set_needs_recompile store doc.hash false;
+        Store.update_doc_status store doc.hash Doc_status.Processing;
+        log ~log_fn doc.file_name "flagged" "re-pass with corrections";
+        ignore (enqueue_repass s doc doc_id)
+      ) (Store.docs_needing_recompile store)
+  in
+
+  let commander () =
+    (* flags set while we were down *)
+    Eio.Stream.add ctl.commands Types.Recompile_flagged;
+    let rec loop () =
+      let cmd = Eio.Stream.take ctl.commands in
+      (match handle_command cmd with
+       | () -> ()
+       | exception (Eio.Cancel.Cancelled _ as e) -> raise e
+       | exception exn ->
+         log ~log_fn "(admin)" "command" (Printf.sprintf "ERROR: %s" (Printexc.to_string exn)));
       loop ()
     in
     loop ()
@@ -1117,4 +1129,4 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : T
   let llm_runners = List.mapi (fun runner slot () -> llm_runner ~env ~sw ~cfg s ~runner slot)
                       (llm_slots cfg) in
   let local = List.init cfg.local_concurrency (fun _ () -> local_runner ~env ~sw ~cfg s) in
-  Eio.Fiber.all ([watcher; synth_loop] @ llm_runners @ local)
+  Eio.Fiber.all ([watcher; commander; synth_loop] @ llm_runners @ local)

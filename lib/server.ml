@@ -433,58 +433,38 @@ let handle_feed ~store flow (req : Http_server.request) =
   in
   Http_server.write_json flow 200 json
 
-let handle_bump ~bump_queue ~boosts_state flow (req : Http_server.request) =
-  let doc_id = match List.assoc_opt "id" req.query with
-    | Some s -> (try int_of_string s with _ -> 0)
-    | None   -> 0
-  in
-  if doc_id <= 0 then
-    Http_server.write_json flow 400 {|{"error":"missing id"}|}
+(* Hand an admin action to the pipeline.  In serve mode there is no
+   pipeline to act on it, so say so instead of queueing it forever. *)
+let send_command (c : ctx) flow cmd =
+  if c.serve_mode then
+    Http_server.write_json flow 409 {|{"error":"pipeline not running (serve mode)"}|}
   else begin
-    bump_queue   := doc_id :: !bump_queue;
-    boosts_state := (doc_id, "up") :: List.remove_assoc doc_id !boosts_state;
+    Eio.Stream.add c.ctl.commands cmd;
     Http_server.write_json flow 200 {|{"ok":true}|}
   end
 
-let handle_drop ~drop_queue ~boosts_state flow (req : Http_server.request) =
-  let doc_id = match List.assoc_opt "id" req.query with
-    | Some s -> (try int_of_string s with _ -> 0)
-    | None   -> 0
-  in
-  if doc_id <= 0 then
-    Http_server.write_json flow 400 {|{"error":"missing id"}|}
-  else begin
-    drop_queue   := doc_id :: !drop_queue;
-    boosts_state := (doc_id, "down") :: List.remove_assoc doc_id !boosts_state;
-    Http_server.write_json flow 200 {|{"ok":true}|}
-  end
+let doc_id_param (req : Http_server.request) =
+  match List.assoc_opt "id" req.query with
+  | Some s -> (match int_of_string_opt s with Some n when n > 0 -> Some n | _ -> None)
+  | None   -> None
 
-let handle_reset_boost ~reset_boost_queue ~boosts_state flow (req : Http_server.request) =
-  let doc_id = match List.assoc_opt "id" req.query with
-    | Some s -> (try int_of_string s with _ -> 0)
-    | None   -> 0
-  in
-  if doc_id <= 0 then
-    Http_server.write_json flow 400 {|{"error":"missing id"}|}
-  else begin
-    reset_boost_queue := doc_id :: !reset_boost_queue;
-    boosts_state := List.remove_assoc doc_id !boosts_state;
-    Http_server.write_json flow 200 {|{"ok":true}|}
-  end
+(* bump / drop / reset-boost: [boosts_state] is what the admin UI shows *)
+let handle_boost (c : ctx) flow req ~mk ~badge =
+  match doc_id_param req with
+  | None -> Http_server.write_json flow 400 {|{"error":"missing id"}|}
+  | Some doc_id ->
+    c.boosts_state := (match badge with
+      | Some b -> (doc_id, b) :: List.remove_assoc doc_id !(c.boosts_state)
+      | None   -> List.remove_assoc doc_id !(c.boosts_state));
+    send_command c flow (mk doc_id)
 
 (* POST /api/retry?id=<doc_id> requeues that doc's dead-lettered tasks;
    without id, every failed task is requeued. *)
-let handle_retry ~retry_queue flow (req : Http_server.request) =
-  match List.assoc_opt "id" req.query with
-  | None ->
-    retry_queue := None :: !retry_queue;
-    Http_server.write_json flow 200 {|{"ok":true}|}
-  | Some s ->
-    (match int_of_string_opt s with
-     | Some doc_id when doc_id > 0 ->
-       retry_queue := Some doc_id :: !retry_queue;
-       Http_server.write_json flow 200 {|{"ok":true}|}
-     | _ -> Http_server.write_json flow 400 {|{"error":"bad id"}|})
+let handle_retry (c : ctx) flow (req : Http_server.request) =
+  match List.assoc_opt "id" req.query, doc_id_param req with
+  | None, _           -> send_command c flow (Types.Retry_failed None)
+  | Some _, Some id   -> send_command c flow (Types.Retry_failed (Some id))
+  | Some _, None      -> Http_server.write_json flow 400 {|{"error":"bad id"}|}
 
 let handle_filter_search ~store ~filter_cache flow (req : Http_server.request) =
   let q = List.assoc_opt "q" req.query |> Option.value ~default:"" in
@@ -527,7 +507,7 @@ let handle_leaderboard ~status_cache flow =
   let json = `List (List.map row_to_json rows) |> Yojson.Basic.to_string in
   Http_server.write_json flow 200 json
 
-let handle_flag ~store flow (req : Http_server.request) =
+let handle_flag (c : ctx) ~store flow (req : Http_server.request) =
   let id = match List.assoc_opt "id" req.query with
     | Some s -> (try int_of_string s with _ -> 0)
     | None   -> 0
@@ -537,7 +517,10 @@ let handle_flag ~store flow (req : Http_server.request) =
   else begin
     let comment = String.trim req.body in
     Store.flag_dweet store id comment;
-    Http_server.write_json flow 200 {|{"ok":true}|}
+    (* The flag is stored; outside serve mode, have the pipeline act on it
+       now (otherwise it is picked up at the next pipeline start). *)
+    if c.serve_mode then Http_server.write_json flow 200 {|{"ok":true}|}
+    else send_command c flow Types.Recompile_flagged
   end
 
 let handle_post_now ~post_now flow =
@@ -654,11 +637,11 @@ let make_handler ~env (c : ctx) flow (req : Http_server.request) =
   | "POST", "/api/post"         -> guard_api (fun () -> handle_post_now     ~post_now:c.post_now flow)
   | "POST", "/api/pause"        -> guard_api (fun () -> handle_pause        ~paused:c.ctl.paused flow)
   | "POST", "/api/resume"       -> guard_api (fun () -> handle_resume       ~paused:c.ctl.paused flow)
-  | "POST", "/api/bump"         -> guard_api (fun () -> handle_bump         ~bump_queue:c.ctl.bump_queue ~boosts_state:c.boosts_state flow req)
-  | "POST", "/api/drop"         -> guard_api (fun () -> handle_drop         ~drop_queue:c.ctl.drop_queue ~boosts_state:c.boosts_state flow req)
-  | "POST", "/api/reset-boost"  -> guard_api (fun () -> handle_reset_boost  ~reset_boost_queue:c.ctl.reset_boost_queue ~boosts_state:c.boosts_state flow req)
-  | "POST", "/api/retry"        -> guard_api (fun () -> handle_retry        ~retry_queue:c.ctl.retry_queue flow req)
-  | "POST", "/api/flag"         -> guard_api (fun () -> handle_flag         ~store:c.store flow req)
+  | "POST", "/api/bump"         -> guard_api (fun () -> handle_boost c flow req ~mk:(fun id -> Types.Bump id)        ~badge:(Some "up"))
+  | "POST", "/api/drop"         -> guard_api (fun () -> handle_boost c flow req ~mk:(fun id -> Types.Drop id)        ~badge:(Some "down"))
+  | "POST", "/api/reset-boost"  -> guard_api (fun () -> handle_boost c flow req ~mk:(fun id -> Types.Reset_boost id) ~badge:None)
+  | "POST", "/api/retry"        -> guard_api (fun () -> handle_retry c flow req)
+  | "POST", "/api/flag"         -> guard_api (fun () -> handle_flag c       ~store:c.store flow req)
   | "POST", "/api/reset-feed"   -> guard_api (fun () -> handle_reset_feed   ~store:c.store flow)
   | "GET",  "/api/strategy"     -> guard_api (fun () -> handle_get_strategy ~strategy_ref:c.ctl.strategy flow)
   | "POST", "/api/strategy"     -> guard_api (fun () -> handle_set_strategy ~strategy_ref:c.ctl.strategy flow req)

@@ -82,14 +82,20 @@ type llm_backend = {
   concurrency : int;
 } [@@deriving show]
 
+(* Admin actions, sent by the server and handled by the pipeline as soon as
+   they arrive (also while paused). *)
+type command =
+  | Bump        of int          (* doc id: serve first *)
+  | Drop        of int          (* doc id: serve last *)
+  | Reset_boost of int
+  | Retry_failed of int option  (* doc id; None = every dead-lettered task *)
+  | Recompile_flagged           (* a dweet was flagged: re-pass docs marked needs_recompile *)
+
 (* Shared mutable state between the pipeline and server.
    Created once in main and passed to both. *)
 type pipeline_control = {
   paused            : bool ref;
-  bump_queue        : int list ref;
-  drop_queue        : int list ref;
-  reset_boost_queue : int list ref;
-  retry_queue       : int option list ref;  (* None = retry all dead-lettered tasks *)
+  commands          : command Eio.Stream.t;
   strategy          : strategy ref;
   llm_active_docs   : int list ref;
   llm_status        : (string * string) list ref;  (* backend url -> breaker state, for the admin UI *)
