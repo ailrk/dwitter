@@ -108,28 +108,29 @@ let parse_request reader =
   in
   { meth; path; query; headers; body }
 
-let handle_connection ~sw handler flow _addr =
-  Eio.Fiber.fork ~sw (fun () ->
-    match
-      let reader = Eio.Buf_read.of_flow flow ~max_size:(8 * 1024 * 1024) in
-      parse_request reader
-    with
-    | exception (Eio.Cancel.Cancelled _ as e) -> raise e
-    | exception _  -> ()   (* bad request — just close *)
-    | req ->
-      (try handler flow req
-       with
-       | Eio.Cancel.Cancelled _ as e -> raise e
-       | _ -> ()))         (* connection drop (SSE disconnect, etc.) — just close *)
+let handle_connection handler flow =
+  match
+    let reader = Eio.Buf_read.of_flow flow ~max_size:(8 * 1024 * 1024) in
+    parse_request reader
+  with
+  | exception (Eio.Cancel.Cancelled _ as e) -> raise e
+  | exception _  -> ()   (* bad request — just close *)
+  | req ->
+    (try handler flow req
+     with
+     | Eio.Cancel.Cancelled _ as e -> raise e
+     | _ -> ())          (* connection drop (SSE disconnect, etc.) — just close *)
 
+(* Each connection runs in its own fiber and switch (accept_fork), so its
+   socket is closed as soon as the handler returns. *)
 let run ~env ~sw ~port handler =
   let net    = Eio.Stdenv.net env in
   let socket = Eio.Net.listen net ~sw ~reuse_addr:true ~backlog:128
     (`Tcp (Eio.Net.Ipaddr.V4.any, port))
   in
   let rec accept_loop () =
-    let flow, addr = Eio.Net.accept socket ~sw in
-    handle_connection ~sw handler flow addr;
+    Eio.Net.accept_fork ~sw socket ~on_error:ignore
+      (fun flow _addr -> handle_connection handler flow);
     accept_loop ()
   in
   accept_loop ()
