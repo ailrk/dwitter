@@ -17,5 +17,8 @@
   (ppx_deriving_yojson (>= 3.7))
   (base64         (>= 3.5))
   (sqlite3        (>= 5.1))
+  (ssl            (>= 0.7))
+  (digestif       (>= 1.0))
+  (cstruct        (>= 6.0))
   (ppx_deriving   (>= 5.2))
   (alcotest       (and :with-test (>= 1.7)))))

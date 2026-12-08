@@ -33,12 +33,14 @@
             ssl
             ocaml_sqlite3
             ppx_deriving
+            cstruct
             alcotest
           ] ++ [
             pkgs.pkg-config
             pkgs.openssl
             pkgs.sqlite
             pkgs.mupdf
+            pkgs.poppler-utils
             pkgs.just
           ];
         };
@@ -50,7 +52,7 @@
           buildInputs = with ocamlPkgs; [
             eio eio_main
             yojson ppx_deriving_yojson base64 digestif ssl
-            ocaml_sqlite3 ppx_deriving
+            ocaml_sqlite3 ppx_deriving cstruct
           ];
           postInstall = ''
             mkdir -p $out/share/dwitter/js

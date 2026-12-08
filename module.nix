@@ -87,7 +87,7 @@ in {
       wantedBy    = [ "multi-user.target" ];
       after       = [ "network.target" ];
 
-      path = [ pkgs.mupdf ];
+      path = [ pkgs.mupdf pkgs.poppler-utils ];  # mutool (render), pdftotext (text PDFs)
 
       preStart = lib.optionalString (cfg.initialDatabase != null) ''
         if [ ! -f "${cfg.dataDir}/dwitter.db" ]; then
