@@ -21,8 +21,8 @@ Posts accumulate in a SQLite database and are served through a small web UI.
 
 - [Nix](https://nixos.org) (flake) **or** OCaml 5+ with opam
 - An OpenAI-compatible LLM server (e.g. [Ollama](https://ollama.com)) with a chat
-  model, an embedding model and, for scanned PDFs, a vision model served under
-  the name `glm-ocr:latest` (the name is currently fixed)
+  model, an embedding model and, for scanned PDFs, a vision model
+  (`glm-ocr:latest` by default, see `--ocr-model`)
 - `pdftotext` (poppler) for text-based PDFs, `mutool` (mupdf) for scanned PDFs — both included via Nix
 
 ## Quick start
@@ -69,6 +69,7 @@ checked first, the flag overrides it.
 | `--llm-backend` | `DWITTER_LLM_BACKENDS` | **required** | `base_url,model[,concurrency]` — repeatable, see below |
 | — | `DWITTER_LLM_API_KEY` | — | Sent as `Authorization: Bearer …` to every backend (env only, so it stays out of `ps`) |
 | `--embed-model` | `DWITTER_EMBED_MODEL` | `nomic-embed-text` | |
+| `--ocr-model` | `DWITTER_OCR_MODEL` | `glm-ocr:latest` | Vision model for scanned PDFs |
 | `--watch-dir` | `DWITTER_WATCH_DIR` | `_cache/docs` | Local PDF directory |
 | `--s3-bucket` | `DWITTER_S3_BUCKET` | — | Setting this enables S3 mode |
 | `--s3-prefix` | `DWITTER_S3_PREFIX` | — | Key prefix within the bucket |

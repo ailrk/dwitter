@@ -9,6 +9,7 @@ let getenv key default =
 let port_ref               = ref (int_of_string (getenv "DWITTER_PORT" "8080"))
 let db_ref                 = ref (getenv "DWITTER_DB" "dwitter.db")
 let embed_model_ref        = ref (getenv "DWITTER_EMBED_MODEL" "nomic-embed-text")
+let ocr_model_ref          = ref (getenv "DWITTER_OCR_MODEL" "glm-ocr:latest")
 let watch_dir_ref          = ref (getenv "DWITTER_WATCH_DIR" "_cache/docs")
 let s3_bucket_ref          = ref (getenv "DWITTER_S3_BUCKET" "")
 let s3_prefix_ref          = ref (getenv "DWITTER_S3_PREFIX" "")
@@ -70,6 +71,7 @@ let () = Arg.parse [
   flag "--web-dir"          (Arg.String (fun v -> web_dir_ref         := v)) " Static files directory [DWITTER_WEB_DIR, default js/dist]";
   flag "--admin-password"   (Arg.String (fun v -> admin_password_ref  := v)) " Admin password [DWITTER_ADMIN_PASSWORD]";
   flag "--embed-model"      (Arg.String (fun v -> embed_model_ref     := v)) " Embed model [DWITTER_EMBED_MODEL, default nomic-embed-text]";
+  flag "--ocr-model"        (Arg.String (fun v -> ocr_model_ref       := v)) " Vision model for scanned PDFs [DWITTER_OCR_MODEL, default glm-ocr:latest]";
   flag "--llm-backend"      (Arg.String (fun v ->
     match parse_llm_backend v with
     | Some b -> llm_backends_ref := !llm_backends_ref @ [b]
@@ -208,7 +210,7 @@ let () = Eio_main.run @@ fun env ->
   let cfg = Types.{
     llm_url           = first.url;
     llm_api_key       = getenv "DWITTER_LLM_API_KEY" "";
-    ocr_model         = "glm-ocr:latest";
+    ocr_model         = !ocr_model_ref;
     llm_model         = first.model;
     embed_model       = !embed_model_ref;
     llm_backends;

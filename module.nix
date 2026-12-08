@@ -50,6 +50,12 @@ in {
       default = "nomic-embed-text";
     };
 
+    ocrModel = lib.mkOption {
+      type        = lib.types.str;
+      default     = "glm-ocr:latest";
+      description = "Vision model used to OCR scanned PDFs.";
+    };
+
     adminPasswordFile = lib.mkOption {
       type        = lib.types.nullOr lib.types.path;
       default     = null;
@@ -111,6 +117,7 @@ in {
               "--db ${cfg.dataDir}/dwitter.db"
               "--web-dir ${cfg.package}/share/dwitter/js/dist"
               "--embed-model ${lib.escapeShellArg cfg.embedModel}"
+              "--ocr-model ${lib.escapeShellArg cfg.ocrModel}"
               "--watch-dir ${cfg.dataDir}/_cache/docs"
             ]
             ++ map (b: "--llm-backend ${lib.escapeShellArg b}") cfg.llmBackends
