@@ -165,9 +165,10 @@ let read_status reader =
   | _ :: code :: _ -> (try int_of_string (String.trim code) with _ -> 0)
   | _ -> 0
 
-(* Read headers, return true if Transfer-Encoding: chunked *)
+(* Read headers: whether the body is chunked, and its Content-Length. *)
 let parse_headers reader =
   let chunked = ref false in
+  let length  = ref None in
   let rec loop () =
     let line = String.trim (Eio.Buf_read.line reader) in
     if line <> "" then begin
@@ -177,12 +178,13 @@ let parse_headers reader =
          let v = String.lowercase_ascii
              (String.trim (String.sub line (i + 1) (String.length line - i - 1))) in
          if k = "transfer-encoding" && v = "chunked" then chunked := true
+         else if k = "content-length" then length := int_of_string_opt v
        | None -> ());
       loop ()
     end
   in
   loop ();
-  !chunked
+  (!chunked, !length)
 
 (* Decode one chunk.  Returns None on the terminal zero-size chunk. *)
 let read_one_chunk reader =
@@ -196,8 +198,10 @@ let read_one_chunk reader =
     ignore (Eio.Buf_read.line reader);  (* trailing CRLF *)
     Some data
 
-(* Feed the body to [on_data] piece by piece until it ends. *)
-let iter_body reader ~chunked ~on_data =
+(* Feed the body to [on_data] piece by piece until it ends.  A body that
+   ends before its Content-Length (connection dropped) raises, so a
+   truncated response is never taken for a complete one. *)
+let iter_body reader ~chunked ~length ~on_data =
   if chunked then begin
     let rec go () = match read_one_chunk reader with
       | Some d -> on_data d; go ()
@@ -205,13 +209,21 @@ let iter_body reader ~chunked ~on_data =
     in
     (try go () with End_of_file -> ())
   end else begin
+    let remaining = ref (Option.value length ~default:max_int) in
     let rec go () =
-      match Eio.Buf_read.ensure reader 1 with
-      | () ->
-        let d = Eio.Buf_read.peek reader |> Cstruct.to_string in
-        Eio.Buf_read.consume reader (String.length d);
-        on_data d; go ()
-      | exception End_of_file -> ()
+      if !remaining > 0 then
+        match Eio.Buf_read.ensure reader 1 with
+        | () ->
+          let d = Eio.Buf_read.peek reader |> Cstruct.to_string in
+          let d = if String.length d > !remaining then String.sub d 0 !remaining else d in
+          Eio.Buf_read.consume reader (String.length d);
+          remaining := !remaining - String.length d;
+          on_data d; go ()
+        | exception End_of_file ->
+          (match length with
+           | Some n -> failwith (Printf.sprintf "response truncated: got %d of %d bytes"
+                                   (n - !remaining) n)
+           | None -> ())
     in
     go ()
   end
@@ -255,8 +267,8 @@ let request ~env ?timeout ~meth (u : url) ~path ~headers ~body k =
     Eio.Flow.copy_string req flow;
     let reader = Eio.Buf_read.of_flow flow ~max_size:(256 * 1024 * 1024) in
     let status  = read_status reader in
-    let chunked = parse_headers reader in
-    k status (iter_body reader ~chunked)
+    let chunked, length = parse_headers reader in
+    k status (iter_body reader ~chunked ~length)
   in
   match timeout with
   | None -> run ()
@@ -276,6 +288,20 @@ let collect iter =
 let get ~env ~base_url ~path ~headers =
   request ~env ~meth:"GET" (parse_url base_url) ~path ~headers ~body:""
     (fun status iter -> (status, collect iter))
+
+(* GET [path] on [base_url]'s host, streaming a 2xx body into the local
+   file [dest] without holding it in memory.  On another status
+   nothing is written; returns the status and (the start of) the error body. *)
+let get_to_file ~env ~base_url ~path ~headers ~dest =
+  request ~env ~meth:"GET" (parse_url base_url) ~path ~headers ~body:""
+    (fun status iter ->
+      if status < 200 || status >= 300 then (status, truncate 300 (collect iter))
+      else begin
+        Eio.Path.with_open_out ~create:(`Or_truncate 0o644)
+          Eio.Path.(Eio.Stdenv.fs env / dest)
+          (fun out -> iter ~on_data:(fun d -> Eio.Flow.copy_string d out));
+        (status, "")
+      end)
 
 let llm_timeout = 600.0
 

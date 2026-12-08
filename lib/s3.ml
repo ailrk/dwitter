@@ -206,13 +206,11 @@ let get_object ~env ~base_url ~bucket ~key ~region ~access_key ~secret_key ~dest
   let path = "/" ^ bucket ^ "/" ^ encode_key key in
   let hdrs = auth_headers ~access_key ~secret_key ~region ~host ~datetime ~path
                ~query_params:[] in
-  match Http_client.get ~env ~base_url:url ~path ~headers:hdrs with
-  | (status, _) when status <> 200 ->
-    failwith (Printf.sprintf "S3 get %s: HTTP %d" key status)
-  | (_, body) ->
-    (* write-then-rename: a failed download never leaves a partial file
-       that would later be mistaken for the object *)
-    let tmp = dest_path ^ ".part" in
-    let oc = open_out_bin tmp in
-    Fun.protect ~finally:(fun () -> close_out_noerr oc) (fun () -> output_string oc body);
-    Sys.rename tmp dest_path
+  (* Stream into a .part file, then rename: a failed or truncated download
+     never leaves a file that would later be mistaken for the object. *)
+  let tmp = dest_path ^ ".part" in
+  match Http_client.get_to_file ~env ~base_url:url ~path ~headers:hdrs ~dest:tmp with
+  | exception e -> (try Sys.remove tmp with Sys_error _ -> ()); raise e
+  | (200, _) -> Sys.rename tmp dest_path
+  | (status, err) ->
+    failwith (Printf.sprintf "S3 get %s: HTTP %d %s" key status err)
