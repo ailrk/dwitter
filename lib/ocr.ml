@@ -21,10 +21,10 @@ let extract_text ~env ~sw ~pdf_path ~out_dir =
   let out_file = Filename.concat out_dir "extracted.txt" in
   (* pdftotext produces properly reflowed text; mutool draw -F text outputs
      in visual/draw order which breaks hyphenated academic PDFs character-by-character *)
-  (try Eio.Process.run mgr ~stdout:null ~stderr:null
-         ["pdftotext"; "-nopgbrk"; "-enc"; "UTF-8"; pdf_path; out_file]
-   with _ -> ());
-  (try Eio.Path.load Eio.Path.(cwd / out_file) with _ -> "")
+  Util.ignore_errors ~default:() (fun () ->
+    Eio.Process.run mgr ~stdout:null ~stderr:null
+      ["pdftotext"; "-nopgbrk"; "-enc"; "UTF-8"; pdf_path; out_file]);
+  Util.ignore_errors ~default:"" (fun () -> Eio.Path.load Eio.Path.(cwd / out_file))
 
 let nonws s =
   String.fold_left (fun n c ->
@@ -54,6 +54,7 @@ let encode_image ~env path =
 let ocr_page ~env ~cfg ~page_n path =
   ignore page_n;
   match encode_image ~env path with
+  | exception (Eio.Cancel.Cancelled _ as e) -> raise e
   | exception exn ->
     Error (Printf.sprintf "encode error page %d: %s" page_n (Printexc.to_string exn))
   | b64 ->
@@ -85,12 +86,11 @@ let looks_like_text path =
   with _ -> false
 
 let read_file_text ~env path =
-  try
+  Util.ignore_errors ~default:"" (fun () ->
     if Filename.is_relative path then
       Eio.Path.load Eio.Path.(Eio.Stdenv.cwd env / path)
     else
-      Eio.Path.load Eio.Path.(Eio.Stdenv.fs env / String.sub path 1 (String.length path - 1))
-  with _ -> ""
+      Eio.Path.load Eio.Path.(Eio.Stdenv.fs env / String.sub path 1 (String.length path - 1)))
 
 (* --- Cleanup --- *)
 
@@ -99,7 +99,7 @@ let rm_rf ~env ~sw dir =
   let fs  = Eio.Stdenv.fs env in
   let null = Eio.Path.open_out ~sw ~append:false
                ~create:`Never Eio.Path.(fs / "/dev/null") in
-  (try Eio.Process.run mgr ~stdout:null ~stderr:null ["rm"; "-rf"; dir]
-   with _ -> ())
+  Util.ignore_errors ~default:() (fun () ->
+    Eio.Process.run mgr ~stdout:null ~stderr:null ["rm"; "-rf"; dir])
 
 let min_nonws = 300

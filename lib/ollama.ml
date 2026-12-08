@@ -5,6 +5,7 @@ let embed ~env ~base_url ~model text =
   ] |> Yojson.Basic.to_string
   in
   match Http_client.post ~env ~base_url ~path:"/api/embeddings" ~body:payload with
+  | exception (Eio.Cancel.Cancelled _ as e) -> raise e
   | exception exn -> Error (Printexc.to_string exn)
   | response ->
     (try
@@ -42,6 +43,7 @@ let generate ~env ~base_url opts =
   ] |> Yojson.Basic.to_string
   in
   match Http_client.post ~env ~base_url ~path:"/api/generate" ~body:payload with
+  | exception (Eio.Cancel.Cancelled _ as e) -> raise e
   | exception exn -> Error (Printexc.to_string exn)
   | text ->
     try
@@ -61,6 +63,7 @@ let chat ~env ~base_url ~model messages =
   ] |> Yojson.Basic.to_string
   in
   match Http_client.post ~env ~base_url ~path:"/api/chat" ~body:payload with
+  | exception (Eio.Cancel.Cancelled _ as e) -> raise e
   | exception exn -> Error (Printexc.to_string exn)
   | text ->
     try
@@ -126,6 +129,7 @@ let chat_json ~env ~base_url ~model ~temperature ~verbose ~on_token messages =
   in
   (match Http_client.post_stream ~env ~base_url ~path:"/api/chat"
            ~body:payload ~on_line with
+  | exception (Eio.Cancel.Cancelled _ as e) -> raise e
   | exception exn -> Error (Printexc.to_string exn)
   | () ->
     if verbose then
