@@ -267,13 +267,11 @@ let pad36 s =
 
 type llm_slot = { slot_url : string; slot_model : string }
 
-let make_llm_pool (cfg : Types.config) =
-  let slots = List.concat_map (fun (b : Types.llm_backend) ->
+(* One slot per unit of backend concurrency; each slot gets its own runner. *)
+let llm_slots (cfg : Types.config) =
+  List.concat_map (fun (b : Types.llm_backend) ->
     List.init b.concurrency (Fun.const { slot_url = b.url; slot_model = b.model })
-  ) cfg.llm_backends in
-  let pool = Eio.Stream.create (List.length slots) in
-  List.iter (Eio.Stream.add pool) slots;
-  pool
+  ) cfg.llm_backends
 
 let list_remove_one x lst =
   let rec go acc = function
@@ -286,7 +284,7 @@ let list_remove_one x lst =
 (* --- Circuit breaker, one per backend URL ---
    Closed: requests flow.  After [threshold] consecutive [Llm.Unavailable]
    errors it opens: the backend's slots are withheld for [cooldown] seconds.
-   Then one request goes through as a probe — success closes the breaker,
+   Then one runner gets to send a probe — success closes the breaker,
    failure reopens it with the cooldown doubled (up to [max_cooldown]).
    Any reply at all (even an unparseable one) counts as the server being up. *)
 module Breaker = struct
@@ -294,7 +292,7 @@ module Breaker = struct
     mutable fails      : int;
     mutable open_until : float option;
     mutable cooldown   : float;
-    mutable probing    : bool;
+    mutable prober     : int option;   (* runner holding the half-open probe *)
     mutable reason     : string;
   }
 
@@ -313,7 +311,7 @@ module Breaker = struct
     List.iter (fun u ->
       if not (Hashtbl.mem backends u) then
         Hashtbl.replace backends u
-          { fails = 0; open_until = None; cooldown = base_cooldown; probing = false; reason = "" })
+          { fails = 0; open_until = None; cooldown = base_cooldown; prober = None; reason = "" })
       urls;
     let t = { backends; log; publish } in
     t
@@ -324,7 +322,7 @@ module Breaker = struct
         | None -> "up"
         | Some u ->
           let left = u -. Unix.gettimeofday () in
-          if b.probing then "probing"
+          if b.prober <> None then "probing"
           else if left > 0. then Printf.sprintf "down, retry in %.0fs: %s" left b.reason
           else "down, probe pending: " ^ b.reason
       in
@@ -333,8 +331,10 @@ module Breaker = struct
 
   let publish t = t.publish (snapshot t)
 
-  (* May a request go to [url] now?  [`Wait d]: try again in [d] seconds. *)
-  let admit t url =
+  (* May [runner] send a request to [url] now?  [`Wait d]: ask again in [d]
+     seconds.  Once the cooldown is over, the first runner to ask becomes the
+     prober; the rest wait for its result. *)
+  let admit t url ~runner =
     match Hashtbl.find_opt t.backends url with
     | None -> `Go
     | Some b ->
@@ -343,15 +343,17 @@ module Breaker = struct
       | Some u ->
         let now = Unix.gettimeofday () in
         if now < u then `Wait (u -. now)
-        else if b.probing then `Wait 1.0
-        else (b.probing <- true; publish t; `Go)
+        else match b.prober with
+          | Some r when r = runner -> `Go
+          | Some _ -> `Wait 1.0
+          | None -> b.prober <- Some runner; publish t; `Go
 
   let success t url =
     match Hashtbl.find_opt t.backends url with
     | None -> ()
     | Some b ->
       let was_open = b.open_until <> None in
-      b.fails <- 0; b.open_until <- None; b.probing <- false; b.cooldown <- base_cooldown;
+      b.fails <- 0; b.open_until <- None; b.prober <- None; b.cooldown <- base_cooldown;
       if was_open then (t.log url "back up, resuming"; publish t)
 
   let failure t url reason =
@@ -361,8 +363,8 @@ module Breaker = struct
       b.fails <- b.fails + 1;
       b.reason <- reason;
       let now = Unix.gettimeofday () in
-      if b.probing then begin
-        b.probing <- false;
+      if b.prober <> None then begin
+        b.prober <- None;
         b.cooldown <- Float.min max_cooldown (b.cooldown *. 2.);
         b.open_until <- Some (now +. b.cooldown);
         t.log url (Printf.sprintf "still down, next probe in %.0fs: %s" b.cooldown reason);
@@ -374,11 +376,17 @@ module Breaker = struct
         publish t
       end
 
-  (* The request was abandoned (cancelled): let someone else probe. *)
-  let abort t url =
+  (* [runner] gives up its probe without sending it: let someone else probe. *)
+  let abort t url ~runner =
     match Hashtbl.find_opt t.backends url with
-    | Some b when b.probing -> b.probing <- false
+    | Some b when b.prober = Some runner -> b.prober <- None
     | _ -> ()
+
+  (* Should [runner] hold off sending to [url]?  (open, and not its probe) *)
+  let blocked t url ~runner =
+    match Hashtbl.find_opt t.backends url with
+    | Some { open_until = Some _; prober; _ } -> prober <> Some runner
+    | _ -> false
 end
 
 let log ~log_fn doc_name kind_tag msg =
@@ -434,9 +442,6 @@ let resolve_lang cfg detected =
 (* Internal worker state; created by watch, passed down to execute/worker. *)
 type state = {
   store           : Store.t;
-  render_sem      : Eio.Semaphore.t;
-  llm_pool        : llm_slot Eio.Stream.t;
-  llm_slots       : int;   (* total slots in [llm_pool] *)
   fan_in_mutex    : Eio.Mutex.t;
   queue           : PQueue.t;
   on_dweet        : Types.dweet -> unit;
@@ -450,36 +455,18 @@ type state = {
   text_cache      : (string, string * string list) Hashtbl.t;
 }
 
-(* Take an LLM slot whose backend's breaker admits a request, run [f] on it
-   and report the outcome to the breaker.  Slots of a backend that is down
-   go straight back to the pool; workers wait instead of hammering it. *)
-let with_llm_slot (s : state) ~doc_id f =
-  (* Cycle through free slots; only sleep once every slot has been turned
-     away (all backends down), so a down backend never delays a healthy one. *)
-  let rec acquire rejected =
-    let slot = Eio.Stream.take s.llm_pool in
-    match Breaker.admit s.breaker slot.slot_url with
-    | `Go -> slot
-    | `Wait d ->
-      Eio.Stream.add s.llm_pool slot;
-      if rejected + 1 >= s.llm_slots then begin
-        Eio.Time.sleep s.clock (Float.min d 1.0);
-        acquire 0
-      end else acquire (rejected + 1)
-  in
-  let slot = acquire 0 in
+(* Run [f] on runner [runner]'s slot and report the outcome to the breaker. *)
+let use_slot (s : state) ~runner (slot : llm_slot) ~doc_id f =
   s.llm_active_docs := doc_id :: !(s.llm_active_docs);
   Fun.protect
-    ~finally:(fun () ->
-      s.llm_active_docs := list_remove_one doc_id !(s.llm_active_docs);
-      Eio.Stream.add s.llm_pool slot)
+    ~finally:(fun () -> s.llm_active_docs := list_remove_one doc_id !(s.llm_active_docs))
     (fun () ->
       match f slot with
       | v -> Breaker.success s.breaker slot.slot_url; v
       | exception (Llm.Unavailable reason as e) ->
         Breaker.failure s.breaker slot.slot_url reason; raise e
       | exception (Eio.Cancel.Cancelled _ as e) ->
-        Breaker.abort s.breaker slot.slot_url; raise e
+        Breaker.abort s.breaker slot.slot_url ~runner; raise e
       | exception e ->
         (* the server answered; the problem is this request *)
         Breaker.success s.breaker slot.slot_url; raise e)
@@ -509,11 +496,14 @@ let verify_source (doc : doc) =
   | _ -> failwith (Printf.sprintf "%s no longer holds this doc's content" doc.file_path)
   | exception Sys_error e -> failwith ("source unavailable: " ^ e)
 
-let execute ~env ~cfg (s : state) (task : Task.t) =
-  let { store; render_sem; fan_in_mutex; queue;
+let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
+  let { store; fan_in_mutex; queue;
         on_dweet; on_synthesis; log_fn; _ } = s in
   let doc    = task.doc in
   let doc_id = task.doc_id in
+  let with_llm_slot f = match slot with
+    | Some (runner, sl) -> use_slot s ~runner sl ~doc_id f
+    | None -> failwith "LLM task dispatched to a local runner" in
   let log    = log ~log_fn in
   match task.kind with
 
@@ -559,8 +549,7 @@ let execute ~env ~cfg (s : state) (task : Task.t) =
 
   | Task.Render ->
     verify_source doc;
-    with_semaphore render_sem (fun () ->
-      let cwd      = Eio.Stdenv.cwd env in
+    (let cwd      = Eio.Stdenv.cwd env in
       let work_dir = Ocr.make_work_dir ~env doc.file_path in
       let existing =
         (try Eio.Path.read_dir Eio.Path.(cwd / work_dir)
@@ -587,7 +576,7 @@ let execute ~env ~cfg (s : state) (task : Task.t) =
   | Task.OcrPage { page_n; page_path } ->
     let total = Store.count_ocr_tasks store doc_id in
     log doc.file_name "ocr" (Printf.sprintf "page %d/%d" page_n total);
-    with_llm_slot s ~doc_id (fun slot ->
+    with_llm_slot (fun slot ->
       let cfg = { cfg with llm_url = slot.slot_url; llm_model = slot.slot_model } in
       (* A failed page raises (-> retry / dead-letter) instead of being
          saved as "" forever. *)
@@ -631,7 +620,7 @@ let execute ~env ~cfg (s : state) (task : Task.t) =
       | None ->
         failwith (Printf.sprintf "chunk %d out of range (have %d)" chunk_idx (List.length chunks))
       | Some chunk ->
-        with_llm_slot s ~doc_id (fun slot ->
+        with_llm_slot (fun slot ->
           let cfg = { cfg with llm_url = slot.slot_url; llm_model = slot.slot_model } in
           let corrections = Store.get_chunk_corrections store doc.hash chunk_idx in
           let lang     = Generate.detect_lang full_text in
@@ -662,7 +651,7 @@ let execute ~env ~cfg (s : state) (task : Task.t) =
                     then String.sub poi.fact 0 47 ^ "..."
                     else poi.fact in
       log doc.file_name "generate" (Printf.sprintf "poi %d  \"%s\"" poi_id preview);
-      with_llm_slot s ~doc_id (fun slot ->
+      with_llm_slot (fun slot ->
         let cfg = { cfg with llm_url = slot.slot_url; llm_model = slot.slot_model } in
         let out_lang = resolve_lang cfg (Store.get_doc_lang store task.doc_id) in
         match Generate.generate_dweet ~env ~cfg
@@ -680,7 +669,7 @@ let execute ~env ~cfg (s : state) (task : Task.t) =
       | None -> failwith (Printf.sprintf "poi %d not found" poi_id)
       | Some poi ->
         log doc.file_name "embed" (Printf.sprintf "poi %d" poi_id);
-        with_llm_slot s ~doc_id (fun slot ->
+        with_llm_slot (fun slot ->
           let text = poi.fact ^ " " ^ poi.why in
           match Llm.embed ~env { Llm.base_url = slot.slot_url; api_key = cfg.llm_api_key }
                   ~model:cfg.embed_model text with
@@ -708,7 +697,7 @@ let execute ~env ~cfg (s : state) (task : Task.t) =
       log doc.file_name "synthesize"
         (Printf.sprintf "poi %d × %d sources / %d docs"
            poi_id (List.length sources) (List.length unique_docs));
-      with_llm_slot s ~doc_id (fun slot ->
+      with_llm_slot (fun slot ->
         let cfg = { cfg with llm_url = slot.slot_url; llm_model = slot.slot_model } in
         let out_lang = resolve_lang cfg (Store.get_doc_lang store doc_id) in
         match Generate.generate_synthesis ~env ~cfg ~lang:out_lang sources with
@@ -791,44 +780,82 @@ let handle_task_failure ~sw ~clock (s : state) (task : Task.t) msg =
     (* A dead task must not block the rest of the doc *)
     check_doc_complete s task
 
-let worker ~env ~sw ~cfg (s : state) =
-  let clock = Eio.Stdenv.clock env in
+(* Run one popped task to completion and record the outcome. *)
+let run_task ~env ~sw ~cfg (s : state) ~slot (task : Task.t) =
+  (* The doc's name/path can change while a task waits (rename in the
+     source); always run against the current row, not the queued copy. *)
+  let task = match Store.get_doc_by_id s.store task.doc_id with
+    | Some doc -> { task with doc }
+    | None     -> task
+  in
+  (* Tasks of a removed doc can still surface: children enqueued by a task
+     that was running at removal, or a retry waiting out its backoff. *)
+  if Store.get_doc_status s.store task.doc_id = Some "removed" then
+    Store.mark_task_cancelled s.store task.id
+  else
+  match
+    Store.mark_task_running s.store task.id;
+    execute ~env ~cfg s ~slot task
+  with
+  | () ->
+    Store.mark_task_done s.store task.id;
+    (try check_doc_complete s task
+     with exn ->
+       log ~log_fn:s.log_fn task.doc.file_name "re-pass"
+         (Printf.sprintf "ERROR: %s" (Printexc.to_string exn)))
+  | exception (Eio.Cancel.Cancelled _ as e) -> raise e
+  | exception Llm.Unavailable _ ->
+    (* The backend is down, not the task: requeue without charging an
+       attempt.  The breaker holds this backend's runners back meanwhile. *)
+    Store.mark_task_pending s.store task.id;
+    PQueue.push s.queue task.doc_id task
+  | exception exn ->
+    (try handle_task_failure ~sw ~clock:s.clock s task (Printexc.to_string exn)
+     with exn2 ->
+       Printf.eprintf "  failure handling error for task %d: %s\n%!"
+         task.id (Printexc.to_string exn2))
+
+(* --- Runners ---
+   Concurrency follows resources, not a worker count: one runner per LLM
+   slot, plus [local_runners] for work that needs no LLM (hashing,
+   pdftotext, mutool).  A runner secures its resource before it takes a
+   task, so a task is 'running' only while it really runs, and during an
+   LLM outage tasks stay queued (bumps/drops still apply to them). *)
+
+let local_runners = 2
+
+(* A popped task can't run after all (paused, or the backend went down while
+   the runner waited for work): give it back. *)
+let give_back (s : state) (task : Task.t) = PQueue.push s.queue task.doc_id task
+
+let llm_runner ~env ~sw ~cfg (s : state) ~runner (slot : llm_slot) =
+  let url = slot.slot_url in
   let rec loop () =
-    if !(s.paused) then (Eio.Time.sleep clock 0.5; loop ())
-    else
-    let (task : Task.t) = PQueue.pop s.queue in
-    (* The doc's name/path can change while a task waits (rename in the
-       source); always run against the current row, not the queued copy. *)
-    let task = match Store.get_doc_by_id s.store task.doc_id with
-      | Some doc -> { task with doc }
-      | None     -> task
-    in
-    (* Tasks of a removed doc can still surface: children enqueued by a task
-       that was running at removal, or a retry waiting out its backoff. *)
-    if Store.get_doc_status s.store task.doc_id = Some "removed" then
-      Store.mark_task_cancelled s.store task.id
-    else
-    (match
-      Store.mark_task_running s.store task.id;
-      execute ~env ~cfg s task
-    with
-    | () ->
-      Store.mark_task_done s.store task.id;
-      (try check_doc_complete s task
-       with exn ->
-         log ~log_fn:s.log_fn task.doc.file_name "re-pass"
-           (Printf.sprintf "ERROR: %s" (Printexc.to_string exn)))
-    | exception (Eio.Cancel.Cancelled _ as e) -> raise e
-    | exception Llm.Unavailable _ ->
-      (* The backend is down, not the task: requeue without charging an
-         attempt.  The breaker keeps workers from retrying it too soon. *)
-      Store.mark_task_pending s.store task.id;
-      PQueue.push s.queue task.doc_id task
-    | exception exn ->
-      (try handle_task_failure ~sw ~clock s task (Printexc.to_string exn)
-       with exn2 ->
-         Printf.eprintf "  failure handling error for task %d: %s\n%!"
-           task.id (Printexc.to_string exn2)));
+    if !(s.paused) then Eio.Time.sleep s.clock 0.5
+    else begin
+      match Breaker.admit s.breaker url ~runner with
+      | `Wait d -> Eio.Time.sleep s.clock (Float.min d 1.0)
+      | `Go ->
+        let task = PQueue.pop s.queue ~accept:(fun t -> Task.needs_llm t.Task.kind) in
+        if !(s.paused) || Breaker.blocked s.breaker url ~runner then begin
+          give_back s task;
+          Breaker.abort s.breaker url ~runner
+        end else
+          run_task ~env ~sw ~cfg s ~slot:(Some (runner, slot)) task
+    end;
+    Eio.Fiber.yield ();
+    loop ()
+  in
+  loop ()
+
+let local_runner ~env ~sw ~cfg (s : state) =
+  let rec loop () =
+    if !(s.paused) then Eio.Time.sleep s.clock 0.5
+    else begin
+      let task = PQueue.pop s.queue ~accept:(fun t -> not (Task.needs_llm t.Task.kind)) in
+      if !(s.paused) then give_back s task
+      else run_task ~env ~sw ~cfg s ~slot:None task
+    end;
     Eio.Fiber.yield ();
     loop ()
   in
@@ -837,8 +864,6 @@ let worker ~env ~sw ~cfg (s : state) =
 (* --- Main entry point --- *)
 
 let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : Types.pipeline_control) =
-  let render_sem   = Eio.Semaphore.make 2 in
-  let llm_pool     = make_llm_pool cfg in
   let fan_in_mutex = Eio.Mutex.create () in
   let breaker =
     Breaker.create
@@ -848,10 +873,9 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : T
   Breaker.publish breaker;
   let queue        = PQueue.create ~strategy:ctl.strategy in
   let clock        = Eio.Stdenv.clock env in
-  let s = { store; render_sem; llm_pool; fan_in_mutex; queue;
+  let s = { store; fan_in_mutex; queue;
             on_dweet; on_synthesis; paused = ctl.paused;
             log_fn; llm_active_docs = ctl.llm_active_docs;
-            llm_slots = List.fold_left (fun n (b : Types.llm_backend) -> n + b.concurrency) 0 cfg.llm_backends;
             breaker; clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t);
             text_cache = Hashtbl.create 16 } in
 
@@ -1100,5 +1124,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : T
     loop ()
   in
 
-  let make_worker () = worker ~env ~sw ~cfg s in
-  Eio.Fiber.all [watcher; synth_loop; make_worker; make_worker; make_worker]
+  let llm_runners = List.mapi (fun runner slot () -> llm_runner ~env ~sw ~cfg s ~runner slot)
+                      (llm_slots cfg) in
+  let local = List.init local_runners (fun _ () -> local_runner ~env ~sw ~cfg s) in
+  Eio.Fiber.all ([watcher; synth_loop] @ llm_runners @ local)
