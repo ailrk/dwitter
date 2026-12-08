@@ -566,11 +566,11 @@ let handle_static ~env ~web_dir flow path =
   match static_path path with
   | None -> Http_server.write_response flow 404 "Not Found"
   | Some safe ->
+  (* An absolute web dir must stay absolute: under [fs] a relative path is
+     resolved against the current directory, not the filesystem root. *)
   let base, dir =
-    if String.length web_dir > 0 && web_dir.[0] = '/' then
-      (Eio.Stdenv.fs env, String.sub web_dir 1 (String.length web_dir - 1))
-    else
-      (Eio.Stdenv.cwd env, web_dir)
+    if String.length web_dir > 0 && web_dir.[0] = '/' then (Eio.Stdenv.fs env, web_dir)
+    else (Eio.Stdenv.cwd env, web_dir)
   in
   let fpath = Filename.concat dir safe in
   match Eio.Path.load Eio.Path.(base / fpath) with
