@@ -89,12 +89,23 @@ let chunk_text s =
     loop 0 []
 
 let extract_string_field field s =
-  let marker = Printf.sprintf {|"%s":"|} field in
+  let marker = Printf.sprintf {|"%s"|} field in
   let mlen   = String.length marker in
   let slen   = String.length s in
+  let rec skip_ws i =
+    if i < slen && (s.[i] = ' ' || s.[i] = '\n' || s.[i] = '\r' || s.[i] = '\t')
+    then skip_ws (i + 1) else i
+  in
+  (* quoted field name, optional whitespace, colon, optional whitespace,
+     opening quote: models often pretty-print with spaces/newlines *)
   let rec find i =
     if i + mlen > slen then None
-    else if String.sub s i mlen = marker then Some (i + mlen)
+    else if String.sub s i mlen = marker then
+      let j = skip_ws (i + mlen) in
+      if j < slen && s.[j] = ':' then
+        let k = skip_ws (j + 1) in
+        if k < slen && s.[k] = '"' then Some (k + 1) else find (i + 1)
+      else find (i + 1)
     else find (i + 1)
   in
   match find 0 with
@@ -222,12 +233,45 @@ let is_repetitive text =
     end
   end
 
+(* Slice the first JSON object out of [text]: from the first '{' to its
+   matching '}', skipping braces inside strings, so trailing junk (a stray
+   '}', commentary) is dropped.  If the text ends before the object closes
+   (truncated output), cut back to the last fully closed nested object/array
+   and append the missing closers — complete elements are salvaged, the
+   partial tail is lost. *)
 let extract_json text =
   let text = strip_code_fence text in
-  match String.index_opt text '{', String.rindex_opt text '}' with
-  | Some first, Some last when last > first ->
-    String.sub text first (last - first + 1)
-  | _ -> text
+  match String.index_opt text '{' with
+  | None -> text
+  | Some start ->
+    let n = String.length text in
+    let closers stack = String.concat "" (List.map (String.make 1) stack) in
+    (* stack: expected closers, innermost first.
+       cut: (end offset, stack) just after the last closed nested container. *)
+    let rec scan i stack in_str esc cut =
+      if i >= n then
+        match cut with
+        | Some (pos, stk) -> String.sub text start (pos - start) ^ closers stk
+        | None            -> String.sub text start (n - start)
+      else
+        let c = text.[i] in
+        if in_str then
+          if esc            then scan (i + 1) stack true false cut
+          else if c = '\\'  then scan (i + 1) stack true true  cut
+          else if c = '"'   then scan (i + 1) stack false false cut
+          else                   scan (i + 1) stack true false cut
+        else
+          match c with
+          | '"' -> scan (i + 1) stack true false cut
+          | '{' -> scan (i + 1) ('}' :: stack) false false cut
+          | '[' -> scan (i + 1) (']' :: stack) false false cut
+          | '}' | ']' ->
+            (match stack with
+             | [] | [_] -> String.sub text start (i - start + 1)
+             | _ :: rest -> scan (i + 1) rest false false (Some (i + 1, rest)))
+          | _ -> scan (i + 1) stack false false cut
+    in
+    scan start [] false false None
 
 (* Detect meta-commentary: POIs that describe the document rather than the world. *)
 let meta_patterns = [
