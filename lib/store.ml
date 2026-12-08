@@ -815,13 +815,14 @@ let find_synthesis_seeds store ~limit =
               AND (SELECT COUNT(*) FROM pois p2 WHERE p2.doc_hash = p.doc_hash) >= 2
               AND NOT EXISTS (
                 SELECT 1 FROM tasks t
-                WHERE t.kind = 'synthesize'
+                WHERE t.kind = ?
                 AND t.status IN ('pending','running')
                 AND CAST(json_extract(t.payload, '$.poi_id') AS INTEGER) = p.id
               )
               ORDER BY RANDOM() LIMIT ?|} in
   let stmt = Sqlite3.prepare store.db sql in
-  Sqlite3.bind_int stmt 1 limit |> ignore;
+  Sqlite3.bind_text stmt 1 Task.Name.synthesize |> ignore;
+  Sqlite3.bind_int  stmt 2 limit |> ignore;
   let rows = ref [] in
   while Sqlite3.step stmt = Sqlite3.Rc.ROW do
     let poi_id = Sqlite3.column_int stmt 0 in
@@ -1159,9 +1160,10 @@ let save_page_text store doc_id page_n text =
   Sqlite3.changes store.db = 1
 
 let count_ocr_tasks store doc_id =
-  let sql  = "SELECT COUNT(*) FROM tasks WHERE doc_id = ? AND kind = 'ocr_page'" in
+  let sql  = "SELECT COUNT(*) FROM tasks WHERE doc_id = ? AND kind = ?" in
   let stmt = Sqlite3.prepare store.db sql in
-  Sqlite3.bind_int stmt 1 doc_id |> ignore;
+  Sqlite3.bind_int  stmt 1 doc_id |> ignore;
+  Sqlite3.bind_text stmt 2 Task.Name.ocr_page |> ignore;
   let n = if Sqlite3.step stmt = Sqlite3.Rc.ROW then Sqlite3.column_int stmt 0 else 0 in
   Sqlite3.finalize stmt |> ignore;
   n
@@ -1520,22 +1522,14 @@ let get_pipeline_status store =
             ROW_NUMBER() OVER (
               PARTITION BY doc_id ORDER BY
                 CASE status WHEN 'running' THEN 0 ELSE 1 END,
-                CASE kind
-                  WHEN 'generate_dweet' THEN 1 WHEN 'synthesize' THEN 1 WHEN 'embed_poi' THEN 2
-                  WHEN 'compile_chunk'  THEN 3 WHEN 'ocr_page'   THEN 4 WHEN 'render'    THEN 5
-                  WHEN 'extract'        THEN 6 ELSE 7
-                END, id
+                @STAGE_CASE@, id
             ) AS rn
           FROM tasks WHERE status IN ('pending','running')
         ) WHERE rn = 1
       ),
       priority_agg AS (
         SELECT doc_id,
-          MIN(CASE kind
-            WHEN 'generate_dweet' THEN 1 WHEN 'synthesize' THEN 1 WHEN 'embed_poi' THEN 1
-            WHEN 'compile_chunk'  THEN 2 WHEN 'ocr_page'   THEN 3 WHEN 'render'    THEN 3
-            WHEN 'extract'        THEN 4 ELSE 2
-          END) AS queue_priority
+          MIN(@DISPLAY_CASE@) AS queue_priority
         FROM tasks WHERE status IN ('pending','running') GROUP BY doc_id
       ),
       pending_kinds AS (
@@ -1576,6 +1570,12 @@ let get_pipeline_status store =
       CASE d.status WHEN 'processing' THEN 0 WHEN 'pending' THEN 1 WHEN 'done' THEN 2 ELSE 3 END,
       d.created_at DESC
   |} in
+  (* priorities come from Task, the same ones the scheduler uses *)
+  let sql = sql
+    |> Str.global_replace (Str.regexp_string "@STAGE_CASE@")
+         (Task.sql_case ~column:"kind" ~default:7 Task.stage_priority)
+    |> Str.global_replace (Str.regexp_string "@DISPLAY_CASE@")
+         (Task.sql_case ~column:"kind" ~default:2 Task.display_priority) in
   let stmt = Sqlite3.prepare store.db sql in
   let rows = ref [] in
   while Sqlite3.step stmt = Sqlite3.Rc.ROW do

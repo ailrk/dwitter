@@ -40,17 +40,9 @@ module PQueue = struct
      strategy below only considers docs that have an accepted task, and
      within a doc only accepted tasks. *)
 
-  (* Within a doc, the highest-stage accepted task first:
-     generate/synthesize before compile, compile before extract. *)
+  (* Within a doc, the accepted task with the best [Task.stage_priority]. *)
   let best_first ~accept tasks =
-    let prio t = match t.Task.kind with
-      | Task.GenerateDweet _ | Task.Synthesize _ -> 1
-      | Task.EmbedPoi _                          -> 2
-      | Task.CompileChunk _                      -> 3
-      | Task.OcrPage _                           -> 4
-      | Task.Render                              -> 5
-      | Task.Extract                             -> 6
-    in
+    let prio t = Task.stage_priority t.Task.kind in
     let bp = List.fold_left (fun m t -> if accept t then min m (prio t) else m) max_int tasks in
     if bp = max_int then None
     else
@@ -591,7 +583,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
           let saved     = Store.count_saved_pages store doc_id in
           let ocr_total = Store.count_ocr_tasks  store doc_id in
           if saved = ocr_total
-          && not (Store.task_kind_exists store doc_id "compile_chunk") then begin
+          && not (Store.task_kind_exists store doc_id Task.Name.compile_chunk) then begin
             let page_texts = Store.get_page_texts store doc_id in
             let full_text =
               page_texts
