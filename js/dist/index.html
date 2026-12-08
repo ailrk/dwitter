@@ -550,11 +550,32 @@ function buildContentHtml(content) {
   return result;
 }
 
+// Diagrams are rendered with mermaid.render and ids from this counter, never
+// mermaid.run: run() names diagrams "mermaid-<Date.now()>", so two rendered
+// in the same millisecond (feed pages, stream items and the spotlight all
+// render concurrently) share an id and one comes out as an empty <svg><g/>.
+// render() calls are queued by mermaid, so concurrent callers are safe.
+let diagramSeq = 0;
+
+async function renderDiagrams(root) {
+  for (const node of root.querySelectorAll('.mermaid:not([data-processed])')) {
+    node.setAttribute('data-processed', 'true');
+    try {
+      const { svg, bindFunctions } =
+        await mermaid.render('dwitter-diagram-' + (++diagramSeq), node.textContent);
+      node.innerHTML = svg;
+      if (bindFunctions) bindFunctions(node);
+    } catch (e) {
+      // unrenderable: drop the box rather than show an empty or error diagram
+      (node.closest('.dweet-diagram') || node).remove();
+    }
+  }
+}
+
 function applyRendering(el) {
   const contentEl = el.querySelector('.dweet-content');
   if (contentEl) renderMathInElement(contentEl, katexOpts);
-  const nodes = Array.from(el.querySelectorAll('.mermaid'));
-  if (nodes.length) mermaid.run({ nodes });
+  renderDiagrams(el);
 }
 
 function shareUrl(type, id) {
