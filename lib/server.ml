@@ -258,6 +258,7 @@ let handle_stats ~status_cache flow =
     ("doc_processing", `Int s.doc_processing);
     ("doc_done",       `Int s.doc_done);
     ("doc_failed",     `Int s.doc_failed);
+    ("doc_removed",    `Int s.doc_removed);
     ("task_pending",   `Int s.task_pending);
     ("task_running",   `Int s.task_running);
     ("task_done",      `Int s.task_done);
@@ -273,7 +274,7 @@ let handle_stats ~status_cache flow =
 let handle_jobs ~status_cache ~boosts_state ~llm_active_docs ~serve_mode flow =
   let rows = status_cache.jobs in
   let done_ids = List.filter_map (fun (r : Store.doc_status_row) ->
-    if r.doc_status = "done" || r.doc_status = "failed" then Some r.doc_id else None) rows in
+    if List.mem r.doc_status ["done"; "failed"; "removed"] then Some r.doc_id else None) rows in
   boosts_state := List.filter (fun (id, _) -> not (List.mem id done_ids)) !boosts_state;
   let active = !llm_active_docs in
   let jobs =

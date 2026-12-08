@@ -151,6 +151,11 @@ module PQueue = struct
       | Some tasks -> q.by_doc <- List.remove_assoc doc_id q.by_doc @ [(doc_id, tasks)]
       | None -> ())
 
+  (* Drop every queued task of a doc (it was removed). *)
+  let remove_doc q doc_id =
+    with_mutex q.mutex (fun () ->
+      q.by_doc <- List.remove_assoc doc_id q.by_doc)
+
   let reset_boost_doc q doc_id =
     with_mutex q.mutex (fun () ->
       q.boosts <- List.remove_assoc doc_id q.boosts)
@@ -354,6 +359,17 @@ let doc_text_cached (s : state) hash =
       Hashtbl.replace s.text_cache h (text, chunks);
       Some (text, chunks)
 
+(* Before reading a doc's source, make sure it still holds the doc's content:
+   otherwise another version's text would be stored under this hash.  A
+   mismatch is a normal (retried) failure — a rename resolves on retry (the
+   worker re-reads the doc's location); a real change gets the doc marked
+   removed by the watcher, and its tasks cancelled. *)
+let verify_source (doc : doc) =
+  match hash_file doc.file_path with
+  | h when h = doc.hash -> ()
+  | _ -> failwith (Printf.sprintf "%s no longer holds this doc's content" doc.file_path)
+  | exception Sys_error e -> failwith ("source unavailable: " ^ e)
+
 let execute ~env ~cfg (s : state) (task : Task.t) =
   let { store; render_sem; llm_pool; fan_in_mutex; queue;
         on_dweet; on_synthesis; log_fn; llm_active_docs; _ } = s in
@@ -379,6 +395,7 @@ let execute ~env ~cfg (s : state) (task : Task.t) =
           method_label (fmt_size (String.length text)) total);
         enqueue_many store queue doc doc_id (compile_kinds chunks)
       in
+      verify_source doc;
       if Ocr.looks_like_text doc.file_path then begin
         log doc.file_name "extract" "reading text file...";
         let text = Ocr.read_file_text ~env doc.file_path in
@@ -402,6 +419,7 @@ let execute ~env ~cfg (s : state) (task : Task.t) =
       end)
 
   | Task.Render ->
+    verify_source doc;
     with_semaphore render_sem (fun () ->
       let cwd      = Eio.Stdenv.cwd env in
       let work_dir = Ocr.make_work_dir ~env doc.file_path in
@@ -597,7 +615,8 @@ let check_doc_complete (s : state) (task : Task.t) =
     log ~log_fn:s.log_fn doc.file_name status msg
   in
   with_mutex s.fan_in_mutex (fun () ->
-    if Store.pending_task_count s.store doc_id = 0 then begin
+    if Store.get_doc_status s.store doc_id <> Some "removed"
+    && Store.pending_task_count s.store doc_id = 0 then begin
       PQueue.reset_boost_doc s.queue doc_id;
       Store.set_doc_boost s.store doc_id 0;
       let failed = Store.failed_task_count s.store doc_id in
@@ -645,6 +664,11 @@ let worker ~env ~sw ~cfg (s : state) =
       | Some doc -> { task with doc }
       | None     -> task
     in
+    (* Tasks of a removed doc can still surface: children enqueued by a task
+       that was running at removal, or a retry waiting out its backoff. *)
+    if Store.get_doc_status s.store task.doc_id = Some "removed" then
+      Store.mark_task_cancelled s.store task.id
+    else
     (match
       Store.mark_task_running s.store task.id;
       execute ~env ~cfg s task
@@ -725,6 +749,17 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : T
   let holders hash =
     Hashtbl.fold (fun _ (h : W.held) acc -> if h.hash = hash then h :: acc else acc) tracked [] in
 
+  let revive doc_id name =
+    let rows = Store.revive_doc store doc_id in
+    List.iter (fun (row : Store.resume_row) ->
+      match Task.kind_of_name_payload row.kind_str row.payload with
+      | None -> ()
+      | Some kind ->
+        PQueue.push queue row.doc_id
+          { Task.id = row.task_id; doc = row.doc; doc_id = row.doc_id; kind }) rows;
+    log ~log_fn name "restored" (Printf.sprintf "source is back, %d tasks requeued" (List.length rows))
+  in
+
   (* [held] now holds its hash: register the doc, follow a rename, queue work. *)
   let gained (held : W.held) =
     let name = Filename.basename held.id in
@@ -744,6 +779,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : T
            (if cur.file_name <> name then "from " ^ cur.file_name
             else "path was " ^ cur.file_path)
        | _ -> ());
+      if Store.get_doc_status store doc_id = Some "removed" then revive doc_id name;
       if not (Store.any_task_exists store doc_id) then begin
         let size = (try (Unix.stat held.path).st_size with _ -> 0) in
         Store.start_pass store held.hash;
@@ -753,6 +789,16 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : T
       end
   in
 
+  (* No source holds this content any more: stop working on it.  Posts, POIs
+     and syntheses stay; [revive] undoes this if the content comes back. *)
+  let remove_doc doc_id name =
+    if Store.get_doc_status store doc_id <> Some "removed" then begin
+      let n = Store.mark_doc_removed store doc_id in
+      PQueue.remove_doc queue doc_id;
+      log ~log_fn name "removed" (Printf.sprintf "source gone, %d tasks cancelled" n)
+    end
+  in
+
   (* [held] no longer holds its hash (removed, or its content changed). *)
   let lost (held : W.held) =
     match Store.get_doc_id store held.hash with
@@ -760,8 +806,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : T
     | Some doc_id ->
       match Store.get_doc_by_id store doc_id, holders held.hash with
       | None, _ -> ()
-      | Some cur, [] ->
-        log ~log_fn cur.file_name "gone" "no source holds this content any more"
+      | Some cur, [] -> remove_doc doc_id cur.file_name
       | Some cur, other :: _ when cur.file_path = held.path ->
         let name = Filename.basename other.id in
         Store.set_doc_location store held.hash ~file_name:name ~file_path:other.path;
@@ -778,6 +823,21 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : T
     | exception exn ->
       log ~log_fn label "watcher"
         (Printf.sprintf "skipped, will retry: %s" (Printexc.to_string exn))
+  in
+
+  (* Once the first full scan has settled, any doc whose content no source
+     holds was removed while we were down. *)
+  let reconciled = ref false in
+  let scans      = ref 0 in
+  let reconcile () =
+    let held = Hashtbl.fold (fun _ (h : W.held) acc -> h.hash :: acc) tracked [] in
+    List.iter (fun (doc_id, hash) ->
+      if not (List.mem hash held) then
+        guarded "(startup)" (fun () ->
+          match Store.get_doc_by_id store doc_id with
+          | Some d -> remove_doc doc_id d.file_name
+          | None -> ())) (Store.live_docs store);
+    reconciled := true
   in
 
   let scan () =
@@ -820,7 +880,9 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : T
       Hashtbl.filter_map_inplace (fun _ (h, age) -> Some (h, age + 1)) orphans;
       List.iter (fun (k, (h : W.held)) ->
         Hashtbl.remove orphans k;
-        guarded (Filename.basename h.id) (fun () -> lost h)) due
+        guarded (Filename.basename h.id) (fun () -> lost h)) due;
+      incr scans;
+      if not !reconciled && (settled || !scans >= orphan_max_age) then reconcile ()
   in
 
   let watcher () =

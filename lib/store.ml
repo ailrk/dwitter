@@ -422,8 +422,8 @@ let load_pending_resume_rows store =
    caller can push them onto the in-memory queue. *)
 let requeue_failed store ~doc_id =
   let where, bind = match doc_id with
-    | None   -> "t.status = 'failed'", ignore
-    | Some d -> "t.status = 'failed' AND t.doc_id = ?",
+    | None   -> "t.status = 'failed' AND d.status <> 'removed'", ignore
+    | Some d -> "t.status = 'failed' AND d.status <> 'removed' AND t.doc_id = ?",
                 (fun stmt -> Sqlite3.bind_int stmt 1 d |> ignore)
   in
   with_transaction store (fun () ->
@@ -439,6 +439,70 @@ let requeue_failed store ~doc_id =
     ) rows;
     Sqlite3.finalize upd |> ignore;
     rows)
+
+(* --- Doc lifecycle ---
+   A doc is 'removed' when no source holds its content any more.  Its pending
+   tasks become 'cancelled' (posts/POIs/syntheses stay); if the content comes
+   back, [revive_doc] puts them back to 'pending'. *)
+
+let get_doc_status store doc_id =
+  let stmt = Sqlite3.prepare store.db "SELECT status FROM docs WHERE id = ?" in
+  Sqlite3.bind_int stmt 1 doc_id |> ignore;
+  let st = if Sqlite3.step stmt = Sqlite3.Rc.ROW
+           then Some (Sqlite3.column_text stmt 0) else None in
+  Sqlite3.finalize stmt |> ignore;
+  st
+
+let exec_int store sql n =
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_int stmt 1 n |> ignore;
+  let rc = Sqlite3.step stmt in
+  Sqlite3.finalize stmt |> ignore;
+  if rc <> Sqlite3.Rc.DONE then
+    failwith (Printf.sprintf "SQLite %s failed: %s" sql (Sqlite3.errmsg store.db))
+
+(* Returns the number of tasks cancelled. *)
+let mark_doc_removed store doc_id =
+  with_transaction store (fun () ->
+    exec_int store "UPDATE docs SET status = 'removed' WHERE id = ?" doc_id;
+    exec_int store
+      "UPDATE tasks SET status = 'cancelled', updated_at = unixepoch() \
+       WHERE doc_id = ? AND status = 'pending'" doc_id;
+    Sqlite3.changes store.db)
+
+let mark_task_cancelled store id =
+  exec_int store
+    "UPDATE tasks SET status = 'cancelled', updated_at = unixepoch() WHERE id = ?" id
+
+(* Undo [mark_doc_removed].  Returns the requeued task rows (push them onto the
+   in-memory queue); the doc's status reflects what is left to do. *)
+let revive_doc store doc_id =
+  with_transaction store (fun () ->
+    let rows = load_resume_rows store
+      ~where:"t.status = 'cancelled' AND t.doc_id = ?"
+      ~bind:(fun stmt -> Sqlite3.bind_int stmt 1 doc_id |> ignore) in
+    exec_int store
+      "UPDATE tasks SET status = 'pending', updated_at = unixepoch() \
+       WHERE doc_id = ? AND status = 'cancelled'" doc_id;
+    exec_int store
+      {|UPDATE docs SET status = CASE
+          WHEN EXISTS (SELECT 1 FROM tasks WHERE doc_id = ?1 AND status IN ('pending','running'))
+            THEN 'processing'
+          WHEN EXISTS (SELECT 1 FROM tasks WHERE doc_id = ?1 AND status = 'failed')
+            THEN 'failed'
+          ELSE 'done' END
+        WHERE id = ?1|} doc_id;
+    rows)
+
+(* (id, hash) of every doc not yet marked removed. *)
+let live_docs store =
+  let stmt = Sqlite3.prepare store.db "SELECT id, hash FROM docs WHERE status <> 'removed'" in
+  let rows = ref [] in
+  while Sqlite3.step stmt = Sqlite3.Rc.ROW do
+    rows := (Sqlite3.column_int stmt 0, DocHash (Sqlite3.column_text stmt 1)) :: !rows
+  done;
+  Sqlite3.finalize stmt |> ignore;
+  !rows
 
 (* --- POIs --- *)
 
@@ -731,6 +795,7 @@ let find_synthesis_seeds store ~limit =
   let sql = {|SELECT p.id, d.id
               FROM pois p JOIN docs d ON d.hash = p.doc_hash
               WHERE p.synthesized_at IS NULL
+              AND d.status <> 'removed'
               AND (SELECT COUNT(*) FROM pois p2 WHERE p2.doc_hash = p.doc_hash) >= 2
               AND NOT EXISTS (
                 SELECT 1 FROM tasks t
@@ -1287,6 +1352,7 @@ type stats = {
   doc_processing : int;
   doc_done       : int;
   doc_failed     : int;
+  doc_removed    : int;
   task_pending   : int;
   task_running   : int;
   task_done      : int;
@@ -1299,7 +1365,7 @@ type stats = {
 }
 
 let empty_stats = {
-  doc_total = 0; doc_processing = 0; doc_done = 0; doc_failed = 0;
+  doc_total = 0; doc_processing = 0; doc_done = 0; doc_failed = 0; doc_removed = 0;
   task_pending = 0; task_running = 0; task_done = 0; task_failed = 0;
   poi_count = 0; dweet_queued = 0; dweet_posted = 0; dweet_flagged = 0;
   synth_count = 0;
@@ -1312,7 +1378,8 @@ let get_stats store =
       COUNT(*) AS total,
       SUM(CASE WHEN status='processing' THEN 1 ELSE 0 END) AS processing,
       SUM(CASE WHEN status='done'       THEN 1 ELSE 0 END) AS done_,
-      SUM(CASE WHEN status='failed'     THEN 1 ELSE 0 END) AS failed_
+      SUM(CASE WHEN status='failed'     THEN 1 ELSE 0 END) AS failed_,
+      SUM(CASE WHEN status='removed'    THEN 1 ELSE 0 END) AS removed_
       FROM docs),
     tc AS (SELECT
       SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) AS pending,
@@ -1332,7 +1399,8 @@ let get_stats store =
     tc.pending,  tc.running,    tc.done_,   tc.failed_,
     pc.cnt,
     dw.queued,   dw.posted,     dw.flagged,
-    sc.cnt
+    sc.cnt,
+    dc.removed_
   FROM dc, tc, pc, dw, sc|} in
   let stmt   = Sqlite3.prepare store.db sql in
   let result =
@@ -1350,8 +1418,9 @@ let get_stats store =
       dweet_posted   = Sqlite3.column_int stmt 10;
       dweet_flagged  = Sqlite3.column_int stmt 11;
       synth_count    = Sqlite3.column_int stmt 12;
+      doc_removed    = Sqlite3.column_int stmt 13;
     } else {
-      doc_total = 0; doc_processing = 0; doc_done = 0; doc_failed = 0;
+      doc_total = 0; doc_processing = 0; doc_done = 0; doc_failed = 0; doc_removed = 0;
       task_pending = 0; task_running = 0; task_done = 0; task_failed = 0;
       poi_count = 0; dweet_queued = 0; dweet_posted = 0; dweet_flagged = 0;
       synth_count = 0;

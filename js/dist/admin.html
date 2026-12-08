@@ -400,6 +400,7 @@ header h1 {
 .dot-ready    { background: #c8c0b4; }
 .dot-done     { background: #3a8a3a; }
 .dot-failed   { background: #bf3a3a; }
+.dot-removed  { background: transparent; border: 1px solid #c8c0b4; }
 
 @keyframes blink {
   0%, 100% { opacity: 1; }
@@ -435,6 +436,7 @@ header h1 {
 .s-synthesizing { color: #6a4a9a; background: #ead5f5; }
 .s-done       { color: #1a5a1a; background: #d5f0d5; }
 .s-failed     { color: #7a1818; background: #f5d5d5; }
+.s-removed    { color: #888; background: #ede9e1; text-decoration: line-through; }
 
 .progress-track {
   display: flex;
@@ -1302,7 +1304,7 @@ function statRow(label, value, cls) {
 }
 
 function renderStats(s) {
-  const docPending = s.doc_total - s.doc_processing - s.doc_done - s.doc_failed;
+  const docPending = s.doc_total - s.doc_processing - s.doc_done - s.doc_failed - (s.doc_removed || 0);
   return `
     <div class="stats-section">
       <div class="stats-heading">Documents</div>
@@ -1311,6 +1313,7 @@ function renderStats(s) {
       ${statRow('done',       s.doc_done)}
       ${statRow('pending',    docPending)}
       ${statRow('failed',     s.doc_failed,     s.doc_failed     > 0 ? 'warn'   : 'zero')}
+      ${statRow('removed',    s.doc_removed || 0, (s.doc_removed || 0) > 0 ? '' : 'zero')}
     </div>
     <div class="stats-section">
       <div class="stats-heading">Content</div>
@@ -1433,6 +1436,7 @@ function kindLabel(kind) {
 function cardStyle(j) {
   if (j.doc_status === 'done')        return 'done';
   if (j.doc_status === 'failed')      return 'failed';
+  if (j.doc_status === 'removed')     return 'removed';
   if (j.doc_status === 'processing')  return kindStyle(j.active_kind);
   return 'ready';
 }
@@ -1448,6 +1452,7 @@ function stageProgress(j) {
 function stageDetail(j) {
   if (j.doc_status === 'done')    return 'complete';
   if (j.doc_status === 'failed')  return 'failed';
+  if (j.doc_status === 'removed') return 'source removed — posts kept';
   if (j.doc_status === 'pending') return 'queued';
   const total = j.pending + j.running + j.done;
   const suffix = j.failed > 0 ? ` · ${j.failed} failed` : '';
@@ -1458,6 +1463,7 @@ function stageDetail(j) {
 function dotClass(j) {
   if (j.doc_status === 'done')    return 'dot-done';
   if (j.doc_status === 'failed')  return 'dot-failed';
+  if (j.doc_status === 'removed') return 'dot-removed';
   if (j.doc_status === 'pending') return 'dot-ready';
   return j.running > 0 ? 'dot-active' : 'dot-ready';
 }
@@ -1474,6 +1480,7 @@ const KIND_ORDER = ['extract','render','ocr_page','compile_chunk','generate_dwee
 function renderBar(j) {
   if (j.doc_status === 'done')   return `<div class="progress-track"><div class="progress-seg p-done" style="width:100%"></div></div>`;
   if (j.doc_status === 'failed') return `<div class="progress-track"><div class="progress-seg p-failed" style="width:100%"></div></div>`;
+  if (j.doc_status === 'removed') return `<div class="progress-track"></div>`;
   const total = j.pending + j.running + j.done;
   if (total === 0) return `<div class="progress-track"></div>`;
   const segs = [];
@@ -1516,7 +1523,7 @@ function renderJobCard(j, rank) {
           <button class="bump-btn${j.boost === 'up' ? ' bumped' : ''}" onclick="bumpDoc(this,${j.doc_id})">↑ bump</button>
           <button class="drop-btn${j.boost === 'down' ? ' dropped' : ''}" onclick="dropDoc(this,${j.doc_id})">↓ drop</button>
         ` : ''}
-        ${j.failed > 0 ? `<button class="retry-btn" onclick="retryDoc(this,${j.doc_id})">↻ retry ${j.failed}</button>` : ''}
+        ${j.failed > 0 && j.doc_status !== 'removed' ? `<button class="retry-btn" onclick="retryDoc(this,${j.doc_id})">↻ retry ${j.failed}</button>` : ''}
       </div>
       ${renderBar(j)}
       <div class="job-bottom">
@@ -1529,10 +1536,11 @@ function renderJobCard(j, rank) {
 }
 
 function summarize(jobs) {
-  let active = 0, queued = 0, done = 0, failed = 0;
+  let active = 0, queued = 0, done = 0, failed = 0, removed = 0;
   jobs.forEach(j => {
     if      (j.doc_status === 'done')       done++;
     else if (j.doc_status === 'failed')     failed++;
+    else if (j.doc_status === 'removed')    removed++;
     else if (j.doc_status === 'processing') active++;
     else                                    queued++;
   });
@@ -1541,6 +1549,7 @@ function summarize(jobs) {
   if (queued) parts.push(`${queued} queued`);
   if (done)   parts.push(`${done} done`);
   if (failed) parts.push(`${failed} failed`);
+  if (removed) parts.push(`${removed} removed`);
   return parts.join(' · ') || 'no jobs';
 }
 
