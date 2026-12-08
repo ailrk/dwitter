@@ -28,14 +28,21 @@ in {
       description = "Path to an existing dwitter.db to copy on first start (only if the target file does not yet exist).";
     };
 
-    ollamaUrl = lib.mkOption {
-      type    = lib.types.str;
-      default = "http://localhost:11434";
+    llmBackends = lib.mkOption {
+      type        = lib.types.listOf lib.types.str;
+      default     = [ "http://localhost:11434/v1,qwen3.5:4b-q4_K_M,1" ];
+      example     = [ "http://gpu-a:8000/v1,Qwen/Qwen3-8B,4" "http://localhost:11434/v1,qwen3.5:4b-q4_K_M,1" ];
+      description = ''
+        OpenAI-compatible endpoints as "base_url,model[,concurrency]".
+        Server-side settings (context length, reasoning mode, ...) are
+        configured on the server itself.
+      '';
     };
 
-    llmModel = lib.mkOption {
-      type    = lib.types.str;
-      default = "qwen3.5:4b-q4_K_M";
+    apiKeyFile = lib.mkOption {
+      type        = lib.types.nullOr lib.types.path;
+      default     = null;
+      description = "File containing the API key sent as a Bearer token to every LLM backend.";
     };
 
     embedModel = lib.mkOption {
@@ -103,11 +110,10 @@ in {
               "--port ${toString cfg.port}"
               "--db ${cfg.dataDir}/dwitter.db"
               "--web-dir ${cfg.package}/share/dwitter/js/dist"
-              "--ollama-url ${lib.escapeShellArg cfg.ollamaUrl}"
-              "--llm-model ${lib.escapeShellArg cfg.llmModel}"
               "--embed-model ${lib.escapeShellArg cfg.embedModel}"
               "--watch-dir ${cfg.dataDir}/_cache/docs"
             ]
+            ++ map (b: "--llm-backend ${lib.escapeShellArg b}") cfg.llmBackends
             ++ lib.optional cfg.paused "--paused"
             ++ lib.optionals (cfg.s3.bucket != "") [
                  "--s3-bucket ${lib.escapeShellArg cfg.s3.bucket}"
@@ -127,6 +133,8 @@ in {
         ''
           ${lib.optionalString (cfg.adminPasswordFile != null)
             "export DWITTER_ADMIN_PASSWORD=$(cat ${lib.escapeShellArg (toString cfg.adminPasswordFile)})"}
+          ${lib.optionalString (cfg.apiKeyFile != null)
+            "export DWITTER_LLM_API_KEY=$(cat ${lib.escapeShellArg (toString cfg.apiKeyFile)})"}
           exec ${cfg.package}/bin/dwitter ${args}
         '';
 
