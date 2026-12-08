@@ -912,6 +912,9 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : T
      like a removal. *)
   let orphans : (string, W.held * int) Hashtbl.t = Hashtbl.create 16 in
   let orphan_max_age = 3 in
+  (* Downloads + hashes in flight per scan. *)
+  let fetch_concurrency = 4 in
+  let register_mutex = Eio.Mutex.create () in
   let holders hash =
     Hashtbl.fold (fun _ (h : W.held) acc -> if h.hash = hash then h :: acc else acc) tracked [] in
 
@@ -1022,24 +1025,31 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : T
         Hashtbl.replace orphans h.id (h, 0)) gone;
       Hashtbl.filter_map_inplace (fun id fp ->
         if Hashtbl.mem listed id then Some fp else None) pending;
-      List.iter (fun (e : Backend.entry) ->
+      let ready = List.filter_map (fun (e : Backend.entry) ->
         match Hashtbl.find_opt tracked e.id with
-        | Some h when h.fp = e.fingerprint -> ()
-        | prev when Hashtbl.find_opt pending e.id <> Some e.fingerprint ->
-          ignore prev;
-          Hashtbl.replace pending e.id e.fingerprint   (* new/changed: settle first *)
-        | prev ->
-          guarded (Filename.basename e.id) (fun () ->
-            let path = backend.Backend.fetch_doc e in
-            let held = { W.id = e.id; fp = e.fingerprint; hash = hash_file path; path } in
+        | Some h when h.fp = e.fingerprint -> None
+        | _ when Hashtbl.find_opt pending e.id <> Some e.fingerprint ->
+          Hashtbl.replace pending e.id e.fingerprint;   (* new/changed: settle first *)
+          None
+        | prev -> Some (e, prev)) entries in
+      (* Settled entries are downloaded and hashed [fetch_concurrency] at a
+         time (both run off the event loop).  Each is registered as soon as
+         it is ready, one at a time under [register_mutex], so [gained]'s
+         look at the other holders of a hash never interleaves with another
+         registration. *)
+      Eio.Fiber.List.iter ~max_fibers:fetch_concurrency (fun ((e : Backend.entry), prev) ->
+        guarded (Filename.basename e.id) (fun () ->
+          let path = backend.Backend.fetch_doc e in
+          let held = { W.id = e.id; fp = e.fingerprint; hash = hash_file path; path } in
+          with_mutex register_mutex (fun () ->
             Hashtbl.replace tracked e.id held;
             Hashtbl.remove pending e.id;
             gained held;
             match prev with
-            | Some old when old.hash <> held.hash ->
+            | Some (old : W.held) when old.hash <> held.hash ->
               Hashtbl.replace orphans ("~" ^ old.id) (old, 0)
-            | _ -> ())
-      ) entries;
+            | _ -> ()))
+      ) ready;
       let settled = Hashtbl.length pending = 0 in
       let due = Hashtbl.fold (fun k (h, age) acc ->
         if settled || age + 1 >= orphan_max_age then (k, h) :: acc else acc) orphans [] in
