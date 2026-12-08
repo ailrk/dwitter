@@ -36,29 +36,14 @@ let key_to_filename key =
 let safe_etag e =
   String.map (fun c -> match c with 'a'..'z'|'A'..'Z'|'0'..'9'|'-' -> c | _ -> '_') e
 
-(* Filesystems cap one file name at 255 bytes (NAME_MAX); keep room for the
-   ".part" suffix used while downloading. *)
-let max_name_bytes = 255 - String.length ".part"
-
-(* [s] cut to at most [n] bytes, never inside a UTF-8 sequence. *)
-let utf8_prefix s n =
-  if String.length s <= n then s
-  else
-    let rec back i = if i > 0 && Char.code s.[i] land 0xC0 = 0x80 then back (i - 1) else i in
-    String.sub s 0 (back n)
-
 (* Cache file name for an S3 object: "dir/a.pdf" + etag -> "dir_a.<etag>.pdf"
-   (extension kept last).  Too-long names get their stem shortened plus a
-   hash of the full key, so two long keys with a common prefix stay apart.
-   Only the cache file is renamed; the doc's name comes from the key. *)
+   (extension kept last), shortened if needed to leave room for ".part".
+   Only the cache file is affected; the doc's name comes from the key. *)
 let cache_name ~key ~etag =
   let name = key_to_filename key in
-  let stem = Filename.remove_extension name and ext = Filename.extension name in
-  let tail = "." ^ safe_etag etag ^ ext in
-  if String.length stem + String.length tail <= max_name_bytes then stem ^ tail
-  else
-    let tag = "~" ^ String.sub Digestif.SHA256.(to_hex (digest_string key)) 0 12 in
-    utf8_prefix stem (max_name_bytes - String.length tail - String.length tag) ^ tag ^ tail
+  Util.fit_file_name ~reserve:(String.length ".part") ~uniq:key
+    ~stem:(Filename.remove_extension name)
+    ("." ^ safe_etag etag ^ Filename.extension name)
 
 (* S3 backend over plain HTTP — no aws CLI required.
    Credentials: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_DEFAULT_REGION.

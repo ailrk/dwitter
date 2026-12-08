@@ -16,3 +16,25 @@ let ignore_errors ~default f =
   try f () with
   | Eio.Cancel.Cancelled _ as e -> raise e
   | _ -> default
+
+(* [s] cut to at most [n] bytes, never inside a UTF-8 sequence. *)
+let utf8_prefix s n =
+  if String.length s <= n then s
+  else
+    let rec back i = if i > 0 && Char.code s.[i] land 0xC0 = 0x80 then back (i - 1) else i in
+    String.sub s 0 (back n)
+
+(* Filesystems cap one file name at 255 bytes (NAME_MAX). *)
+let name_max = 255
+
+(* A file name [stem ^ suffix] that fits in NAME_MAX with [reserve] bytes to
+   spare (e.g. for a ".part" suffix added later).  When too long, [stem] is
+   cut at a UTF-8 boundary and "~" plus a hash of [uniq] is appended, so
+   names that only differ past the cut stay distinct.  [suffix] (extension,
+   version tag) is always kept whole. *)
+let fit_file_name ?(reserve = 0) ~uniq ~stem suffix =
+  let budget = name_max - reserve in
+  if String.length stem + String.length suffix <= budget then stem ^ suffix
+  else
+    let tag = "~" ^ String.sub Digestif.SHA256.(to_hex (digest_string uniq)) 0 12 in
+    utf8_prefix stem (budget - String.length suffix - String.length tag) ^ tag ^ suffix
