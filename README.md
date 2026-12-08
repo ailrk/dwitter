@@ -112,6 +112,13 @@ Work is dispatched to whichever slot is free first. Each request sends only
 standard fields — `model`, `messages`, `temperature`, `stream`, and
 `response_format: {"type": "json_object"}` where JSON is expected.
 
+If a backend goes down (connection errors, timeouts, HTTP 5xx/429, or it
+rejects the key or model), a circuit breaker stops sending it work after 3
+consecutive failures, then probes it after 10s, doubling up to 5 minutes until
+it answers. Other backends keep working meanwhile, and the affected tasks
+simply wait — an outage doesn't use up their retries. The admin panel shows
+each backend's state.
+
 ### Server-side settings
 
 Model tuning is the server's job; dwitter sends none of it. In particular:

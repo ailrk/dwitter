@@ -1303,6 +1303,17 @@ function statRow(label, value, cls) {
   </div>`;
 }
 
+// One row per LLM backend: breaker state, full reason on hover.
+function backendRow(b) {
+  const up    = b.state === 'up';
+  const short = up ? 'up' : b.state.split(':')[0];
+  const host  = b.url.replace(/^https?:\/\//, '');
+  return `<div class="stat-row" title="${esc(b.state)}">
+    <span class="stat-label">${esc(host)}</span>
+    <span class="stat-value ${up ? '' : 'warn'}">${esc(short)}</span>
+  </div>`;
+}
+
 function renderStats(s) {
   const docPending = s.doc_total - s.doc_processing - s.doc_done - s.doc_failed - (s.doc_removed || 0);
   return `
@@ -1323,6 +1334,11 @@ function renderStats(s) {
       ${statRow('syntheses',       s.synth_count)}
       ${statRow('flagged',         s.dweet_flagged, s.dweet_flagged > 0 ? 'warn'   : 'zero')}
     </div>
+    ${(s.llm_backends || []).length ? `
+    <div class="stats-section">
+      <div class="stats-heading">LLM backends</div>
+      ${s.llm_backends.map(backendRow).join('')}
+    </div>` : ''}
     <div class="stats-section">
       <div class="stats-heading">Tasks</div>
       ${statRow('pending', s.task_pending, s.task_pending > 0 ? 'active' : 'zero')}

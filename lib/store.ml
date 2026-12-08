@@ -470,6 +470,11 @@ let mark_doc_removed store doc_id =
        WHERE doc_id = ? AND status = 'pending'" doc_id;
     Sqlite3.changes store.db)
 
+(* Put a task back to 'pending' without charging an attempt (the backend was
+   down, not the task's fault). *)
+let mark_task_pending store id =
+  exec_int store "UPDATE tasks SET status = 'pending', updated_at = unixepoch() WHERE id = ?" id
+
 let mark_task_cancelled store id =
   exec_int store
     "UPDATE tasks SET status = 'cancelled', updated_at = unixepoch() WHERE id = ?" id

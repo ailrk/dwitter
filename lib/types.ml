@@ -71,6 +71,7 @@ type pipeline_control = {
   retry_queue       : int option list ref;  (* None = retry all dead-lettered tasks *)
   strategy          : strategy ref;
   llm_active_docs   : int list ref;
+  llm_status        : (string * string) list ref;  (* backend url -> breaker state, for the admin UI *)
 }
 
 type config = {

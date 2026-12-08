@@ -18,12 +18,30 @@ let headers ep =
 
 let preview s = if String.length s > 200 then String.sub s 0 200 ^ "..." else s
 
-(* Run an HTTP call, turning everything but cancellation into Error. *)
+(* The server can't serve any request right now: unreachable, timing out,
+   overloaded, or rejecting us (auth / unknown model).  Raised rather than
+   returned so the pipeline can back off from the whole backend (circuit
+   breaker) instead of failing the task.  Errors specific to one request —
+   a 400, an unparseable or truncated reply — stay [Error]. *)
+exception Unavailable of string
+
+let () = Printexc.register_printer (function
+  | Unavailable m -> Some ("LLM backend unavailable: " ^ m)
+  | _ -> None)
+
+let unavailable_status s =
+  s >= 500 || List.mem s [401; 403; 404; 408; 429]
+
+(* Run an HTTP call: per-request HTTP errors become [Error]; everything that
+   means "the server isn't usable" (connect/DNS/TLS failure, timeout, 5xx,
+   429, auth, unknown model) becomes [Unavailable]. *)
 let guard f =
   match f () with
   | v -> v
   | exception (Eio.Cancel.Cancelled _ as e) -> raise e
-  | exception exn -> Error (Printexc.to_string exn)
+  | exception (Http_client.Http_error (status, _) as e) when not (unavailable_status status) ->
+    Error (Printexc.to_string e)
+  | exception exn -> raise (Unavailable (Printexc.to_string exn))
 
 let text_msg (role, content) =
   `Assoc [("role", `String role); ("content", `String content)]
