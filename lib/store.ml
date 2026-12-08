@@ -22,7 +22,7 @@ let schema = {|
     file_name       TEXT    NOT NULL,
     file_path       TEXT    NOT NULL,
     hash            TEXT    NOT NULL UNIQUE,
-    status          TEXT    NOT NULL DEFAULT 'pending',
+    status          TEXT    NOT NULL DEFAULT 'pending' CHECK (status IN (@DOC_STATUSES@)),
     pass_count      INTEGER NOT NULL DEFAULT 0,
     pass_started_at REAL    NOT NULL DEFAULT 0,
     needs_recompile INTEGER NOT NULL DEFAULT 0,
@@ -49,7 +49,7 @@ let schema = {|
     tags       TEXT    NOT NULL,
     doc_id     INTEGER NOT NULL,
     created_at REAL    NOT NULL,
-    status     TEXT    NOT NULL DEFAULT 'queued',
+    status     TEXT    NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','posted','flagged')),
     posted_at  REAL,
     diagram    TEXT
   );
@@ -58,7 +58,7 @@ let schema = {|
     doc_id     INTEGER NOT NULL,
     kind       TEXT    NOT NULL,
     payload    TEXT    NOT NULL DEFAULT '{}',
-    status     TEXT    NOT NULL DEFAULT 'pending',
+    status     TEXT    NOT NULL DEFAULT 'pending' CHECK (status IN (@TASK_STATUSES@)),
     error      TEXT    NOT NULL DEFAULT '',
     attempts   INTEGER NOT NULL DEFAULT 0,
     created_at REAL    NOT NULL,
@@ -97,6 +97,17 @@ let schema = {|
   CREATE INDEX IF NOT EXISTS syntheses_created    ON syntheses(created_at DESC);
   CREATE INDEX IF NOT EXISTS feed_tags_tag        ON feed_tags(tag, item_type, item_id);
 |}
+
+(* The CHECK constraints come from the OCaml variants, so a misspelled status
+   in any SQL write fails loudly instead of silently creating a new state. *)
+let schema =
+  let sql_list to_string all =
+    String.concat "," (List.map (fun t -> "'" ^ to_string t ^ "'") all) in
+  schema
+  |> Str.global_replace (Str.regexp_string "@DOC_STATUSES@")
+       (sql_list Doc_status.to_string Doc_status.all)
+  |> Str.global_replace (Str.regexp_string "@TASK_STATUSES@")
+       (sql_list Task.Status.to_string Task.Status.all)
 
 let load_sqlite_vec db =
   match Sys.getenv_opt "SQLITE_VEC_PATH" with
@@ -234,10 +245,10 @@ let get_doc_by_id store doc_id =
   Sqlite3.finalize stmt |> ignore;
   result
 
-let update_doc_status store (DocHash h) status =
+let update_doc_status store (DocHash h) (status : Doc_status.t) =
   let sql  = "UPDATE docs SET status = ? WHERE hash = ?" in
   let stmt = Sqlite3.prepare store.db sql in
-  Sqlite3.bind_text stmt 1 status |> ignore;
+  Sqlite3.bind_text stmt 1 (Doc_status.to_string status) |> ignore;
   Sqlite3.bind_text stmt 2 h      |> ignore;
   ignore (Sqlite3.step stmt);
   Sqlite3.finalize stmt |> ignore
@@ -335,7 +346,7 @@ let record_task_failure store id msg =
     if Sqlite3.step stmt = Sqlite3.Rc.ROW then
       let attempts = Sqlite3.column_int  stmt 0 in
       let status   = Sqlite3.column_text stmt 1 in
-      if status = "pending" then `Retry attempts else `Dead
+      if status = Task.Status.(to_string Pending) then `Retry attempts else `Dead
     else `Dead
   in
   Sqlite3.finalize stmt |> ignore;
@@ -449,7 +460,7 @@ let get_doc_status store doc_id =
   let stmt = Sqlite3.prepare store.db "SELECT status FROM docs WHERE id = ?" in
   Sqlite3.bind_int stmt 1 doc_id |> ignore;
   let st = if Sqlite3.step stmt = Sqlite3.Rc.ROW
-           then Some (Sqlite3.column_text stmt 0) else None in
+           then Some (Doc_status.of_string (Sqlite3.column_text stmt 0)) else None in
   Sqlite3.finalize stmt |> ignore;
   st
 
@@ -1181,7 +1192,7 @@ let get_page_texts store doc_id =
 type doc_status_row = {
   doc_id         : int;
   file_name      : string;
-  doc_status     : string;
+  doc_status     : Doc_status.t;
   active_kind    : string;
   pending        : int;
   running        : int;
@@ -1571,7 +1582,7 @@ let get_pipeline_status store =
     rows := {
       doc_id         = Sqlite3.column_int    stmt 0;
       file_name      = Sqlite3.column_text   stmt 1;
-      doc_status     = Sqlite3.column_text   stmt 2;
+      doc_status     = Doc_status.of_string (Sqlite3.column_text stmt 2);
       active_kind    = Sqlite3.column_text   stmt 3;
       pending        = Sqlite3.column_int    stmt 4;
       running        = Sqlite3.column_int    stmt 5;

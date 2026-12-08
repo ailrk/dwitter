@@ -740,22 +740,22 @@ let check_doc_complete (s : state) (task : Task.t) =
   let doc = task.doc and doc_id = task.doc_id in
   let finish status msg =
     Store.update_doc_status s.store doc.hash status;
-    log ~log_fn:s.log_fn doc.file_name status msg
+    log ~log_fn:s.log_fn doc.file_name (Doc_status.to_string status) msg
   in
   with_mutex s.fan_in_mutex (fun () ->
-    if Store.get_doc_status s.store doc_id <> Some "removed"
+    if Store.get_doc_status s.store doc_id <> Some Doc_status.Removed
     && Store.pending_task_count s.store doc_id = 0 then begin
       PQueue.reset_boost_doc s.queue doc_id;
       Store.set_doc_boost s.store doc_id 0;
       let failed = Store.failed_task_count s.store doc_id in
       if failed > 0 then
-        finish "failed" (Printf.sprintf "%d dead-lettered tasks; retry to resume" failed)
+        finish Doc_status.Failed (Printf.sprintf "%d dead-lettered tasks; retry to resume" failed)
       else
         let fresh = Store.new_pois_this_pass s.store doc.hash in
         if fresh = 0 then
-          finish "done" "pass produced no new POIs — converged"
+          finish Doc_status.Done "pass produced no new POIs — converged"
         else if not (enqueue_repass s doc doc_id) then
-          finish "done" "no text to re-pass"
+          finish Doc_status.Done "no text to re-pass"
     end)
 
 (* Backoff before retry attempt n (1-based): 5s, 10s, 20s, ... *)
@@ -790,7 +790,7 @@ let run_task ~env ~sw ~cfg (s : state) ~slot (task : Task.t) =
   in
   (* Tasks of a removed doc can still surface: children enqueued by a task
      that was running at removal, or a retry waiting out its backoff. *)
-  if Store.get_doc_status s.store task.doc_id = Some "removed" then
+  if Store.get_doc_status s.store task.doc_id = Some Doc_status.Removed then
     Store.mark_task_cancelled s.store task.id
   else
   match
@@ -953,12 +953,12 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : T
            (if cur.file_name <> name then "from " ^ cur.file_name
             else "path was " ^ cur.file_path)
        | _ -> ());
-      if Store.get_doc_status store doc_id = Some "removed" then revive doc_id name;
+      if Store.get_doc_status store doc_id = Some Doc_status.Removed then revive doc_id name;
       if not (Store.any_task_exists store doc_id) then begin
         let size = (try (Unix.stat held.path).st_size with _ -> 0) in
         Store.start_pass store held.hash;
         enqueue store queue doc doc_id Task.Extract;
-        Store.update_doc_status store held.hash "processing";
+        Store.update_doc_status store held.hash Doc_status.Processing;
         log ~log_fn name "queued" (fmt_size size)
       end
   in
@@ -966,7 +966,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : T
   (* No source holds this content any more: stop working on it.  Posts, POIs
      and syntheses stay; [revive] undoes this if the content comes back. *)
   let remove_doc doc_id name =
-    if Store.get_doc_status store doc_id <> Some "removed" then begin
+    if Store.get_doc_status store doc_id <> Some Doc_status.Removed then begin
       let n = Store.mark_doc_removed store doc_id in
       PQueue.remove_doc queue doc_id;
       log ~log_fn name "removed" (Printf.sprintf "source gone, %d tasks cancelled" n)
@@ -1078,7 +1078,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : T
             match Task.kind_of_name_payload row.kind_str row.payload with
             | None -> Printf.eprintf "  retry: unknown task kind '%s'\n%!" row.kind_str
             | Some kind ->
-              Store.update_doc_status store row.doc.hash "processing";
+              Store.update_doc_status store row.doc.hash Doc_status.Processing;
               PQueue.push queue row.doc_id
                 { Task.id = row.task_id; doc = row.doc; doc_id = row.doc_id; kind }
           ) rows;
@@ -1090,7 +1090,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : T
         let flagged = Store.docs_needing_recompile store in
         List.iter (fun (doc_id, doc) ->
           Store.set_needs_recompile store doc.hash false;
-          Store.update_doc_status store doc.hash "processing";
+          Store.update_doc_status store doc.hash Doc_status.Processing;
           ignore (enqueue_repass s doc doc_id)
         ) flagged
       end;

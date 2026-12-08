@@ -298,7 +298,7 @@ let doc_status_to_json ~boost ~llm_active (r : Store.doc_status_row) =
   `Assoc [
     ("doc_id",         `Int    r.doc_id);
     ("file_name",      `String r.file_name);
-    ("doc_status",     `String r.doc_status);
+    ("doc_status",     `String (Doc_status.to_string r.doc_status));
     ("active_kind",    `String r.active_kind);
     ("pending",        `Int    r.pending);
     ("running",        `Int    r.running);
@@ -340,7 +340,7 @@ let handle_stats ~status_cache ~llm_status flow =
 let handle_jobs ~status_cache ~boosts_state ~llm_active_docs ~serve_mode flow =
   let rows = status_cache.jobs in
   let done_ids = List.filter_map (fun (r : Store.doc_status_row) ->
-    if List.mem r.doc_status ["done"; "failed"; "removed"] then Some r.doc_id else None) rows in
+    if List.mem r.doc_status Doc_status.[Done; Failed; Removed] then Some r.doc_id else None) rows in
   boosts_state := List.filter (fun (id, _) -> not (List.mem id done_ids)) !boosts_state;
   let active = !llm_active_docs in
   let jobs =

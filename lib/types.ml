@@ -15,6 +15,27 @@ let strategy_of_string = function
 
 type doc_hash = DocHash of string [@@deriving show, eq]
 
+(* Lifecycle of a doc, stored in docs.status. *)
+module Doc_status = struct
+  type t =
+    | Pending      (* registered, nothing queued yet *)
+    | Processing   (* work queued or running *)
+    | Done         (* last pass found no new POIs *)
+    | Failed       (* has dead-lettered tasks; retry to resume *)
+    | Removed      (* no source holds this content any more *)
+
+  let all = [Pending; Processing; Done; Failed; Removed]
+
+  let to_string = function
+    | Pending -> "pending" | Processing -> "processing" | Done -> "done"
+    | Failed -> "failed" | Removed -> "removed"
+
+  let of_string s =
+    match List.find_opt (fun t -> to_string t = s) all with
+    | Some t -> t
+    | None   -> failwith ("unknown doc status: " ^ s)
+end
+
 type doc = {
   file_name : string;
   file_path : string;

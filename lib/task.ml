@@ -16,6 +16,22 @@ type t = {
   kind   : kind;
 }
 
+(* Lifecycle of a task, stored in tasks.status. *)
+module Status = struct
+  type t =
+    | Pending     (* queued *)
+    | Running
+    | Done
+    | Failed      (* dead-lettered after its attempts ran out *)
+    | Cancelled   (* its doc was removed; revived if the content returns *)
+
+  let all = [Pending; Running; Done; Failed; Cancelled]
+
+  let to_string = function
+    | Pending -> "pending" | Running -> "running" | Done -> "done"
+    | Failed -> "failed" | Cancelled -> "cancelled"
+end
+
 (* Which resource a task needs: an LLM slot, or only local CPU / processes
    (hashing, pdftotext, mutool). *)
 let needs_llm = function
