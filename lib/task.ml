@@ -16,6 +16,12 @@ type t = {
   kind   : kind;
 }
 
+(* Which resource a task needs: an LLM slot, or only local CPU / processes
+   (hashing, pdftotext, mutool). *)
+let needs_llm = function
+  | OcrPage _ | CompileChunk _ | GenerateDweet _ | EmbedPoi _ | Synthesize _ -> true
+  | Extract | Render -> false
+
 let kind_name = function
   | Extract         -> "extract"
   | Render          -> "render"

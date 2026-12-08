@@ -10,10 +10,12 @@ module PQueue = struct
     mutable boosts : (int * int) list;
     strategy       : Types.strategy ref;
     mutex          : Eio.Mutex.t;
+    pushed         : Eio.Condition.t;   (* broadcast whenever tasks are added *)
   }
 
   let create ~strategy =
-    { by_doc = []; boosts = []; strategy; mutex = Eio.Mutex.create () }
+    { by_doc = []; boosts = []; strategy; mutex = Eio.Mutex.create ();
+      pushed = Eio.Condition.create () }
 
   let tier q d =
     let b = try List.assoc d q.boosts with Not_found -> 0 in
@@ -28,13 +30,19 @@ module PQueue = struct
       | None ->
         let entry = (doc_id, items) in
         if tier q doc_id = 0 then q.by_doc <- entry :: q.by_doc
-        else                       q.by_doc <- q.by_doc @ [entry])
+        else                       q.by_doc <- q.by_doc @ [entry]);
+    if items <> [] then Eio.Condition.broadcast q.pushed
 
   let push q doc_id item = push_many q doc_id [item]
 
-  (* Within a doc's task list, pick the highest-stage task first:
+  (* Every pop takes an [accept] predicate: runners only take tasks they can
+     run (LLM tasks on an LLM slot, local tasks on a local runner).  Each
+     strategy below only considers docs that have an accepted task, and
+     within a doc only accepted tasks. *)
+
+  (* Within a doc, the highest-stage accepted task first:
      generate/synthesize before compile, compile before extract. *)
-  let best_first tasks =
+  let best_first ~accept tasks =
     let prio t = match t.Task.kind with
       | Task.GenerateDweet _ | Task.Synthesize _ -> 1
       | Task.EmbedPoi _                          -> 2
@@ -43,43 +51,56 @@ module PQueue = struct
       | Task.Render                              -> 5
       | Task.Extract                             -> 6
     in
-    let bp = List.fold_left (fun m t -> min m (prio t)) max_int tasks in
-    match List.partition (fun t -> prio t = bp) tasks with
-    | [],          _    -> assert false
-    | best :: rest_b, rest -> (best, rest_b @ rest)
+    let bp = List.fold_left (fun m t -> if accept t then min m (prio t) else m) max_int tasks in
+    if bp = max_int then None
+    else
+      let rec take acc = function
+        | [] -> None
+        | t :: rest when accept t && prio t = bp -> Some (t, List.rev_append acc rest)
+        | t :: rest -> take (t :: acc) rest
+      in
+      take [] tasks
 
-  (* For Focused: take from front, keep doc at front while it still has tasks *)
-  let rec take_front_locked q =
-    match q.by_doc with
-    | [] -> None
-    | (_, []) :: rest -> q.by_doc <- rest; take_front_locked q
-    | (doc_id, tasks) :: rest ->
-      let (item, remaining) = best_first tasks in
-      q.by_doc <- if remaining = [] then rest else (doc_id, remaining) :: rest;
-      Some item
+  let has ~accept tasks = List.exists accept tasks
 
-  (* For Spread: tier-aware round-robin — cycle within best tier before lower tiers *)
-  let spread_pop_locked q =
+  (* Replace a doc's task list (dropping the doc when it becomes empty),
+     keeping its position. *)
+  let set_tasks_locked q doc_id remaining =
+    q.by_doc <- if remaining = [] then List.remove_assoc doc_id q.by_doc
+                else List.map (fun (d, ts) -> if d = doc_id then (d, remaining) else (d, ts)) q.by_doc
+
+  (* For Focused: first doc in order with an accepted task; it keeps its place *)
+  let take_front_locked ~accept q =
+    match List.find_opt (fun (_, ts) -> has ~accept ts) q.by_doc with
+    | None -> None
+    | Some (doc_id, tasks) ->
+      Option.map (fun (item, remaining) -> set_tasks_locked q doc_id remaining; item)
+        (best_first ~accept tasks)
+
+  (* For Spread: tier-aware round-robin — cycle within the best tier before lower
+     tiers; the served doc moves to the back *)
+  let spread_pop_locked ~accept q =
     let min_t = List.fold_left
-      (fun acc (d, ts) -> if ts = [] then acc else min acc (tier q d)) 3 q.by_doc in
+      (fun acc (d, ts) -> if has ~accept ts then min acc (tier q d) else acc) 3 q.by_doc in
     if min_t = 3 then None
     else
       let rec scan prefix = function
-        | [] -> q.by_doc <- List.rev prefix; None
-        | (_, []) :: rest -> scan prefix rest
-        | (doc_id, tasks) :: rest when tier q doc_id = min_t ->
-          let (item, remaining) = best_first tasks in
-          q.by_doc <- List.rev_append prefix
-            (if remaining = [] then rest else rest @ [(doc_id, remaining)]);
-          Some item
+        | [] -> None
+        | (doc_id, tasks) :: rest when tier q doc_id = min_t && has ~accept tasks ->
+          (match best_first ~accept tasks with
+           | None -> None
+           | Some (item, remaining) ->
+             q.by_doc <- List.rev_append prefix
+               (if remaining = [] then rest else rest @ [(doc_id, remaining)]);
+             Some item)
         | entry :: rest -> scan (entry :: prefix) rest
       in
       scan [] q.by_doc
 
-  let try_pop q =
-    with_mutex q.mutex (fun () -> begin match !(q.strategy) with
+  let try_pop_locked ~accept q =
+    match !(q.strategy) with
 
-    | Types.Spread -> spread_pop_locked q
+    | Types.Spread -> spread_pop_locked ~accept q
 
     | Types.Focused ->
       let boost d = try List.assoc d q.boosts with Not_found -> 0 in
@@ -92,50 +113,41 @@ module PQueue = struct
         else if ba > 0 then compare (List.length ta) (List.length tb)
         else compare (List.length tb) (List.length ta)
       ) q.by_doc;
-      take_front_locked q
+      take_front_locked ~accept q
 
     | Types.Random ->
       let min_t = List.fold_left
-        (fun acc (d, ts) -> if ts = [] then acc else min acc (tier q d)) 3 q.by_doc in
+        (fun acc (d, ts) -> if has ~accept ts then min acc (tier q d) else acc) 3 q.by_doc in
       if min_t = 3 then None
       else
-        let eligible = List.filter (fun (d, ts) -> ts <> [] && tier q d = min_t) q.by_doc in
+        let eligible = List.filter (fun (d, ts) -> has ~accept ts && tier q d = min_t) q.by_doc in
         let (doc_id, tasks) = List.nth eligible (Random.int (List.length eligible)) in
-        if tasks = [] then None
-        else
-          let (item, remaining) = best_first tasks in
-          q.by_doc <- if remaining = [] then List.remove_assoc doc_id q.by_doc
-                      else List.map (fun (d, ts) -> if d = doc_id then (d, remaining) else (d, ts)) q.by_doc;
-          Some item
+        Option.map (fun (item, remaining) -> set_tasks_locked q doc_id remaining; item)
+          (best_first ~accept tasks)
 
     | Types.Synthesis ->
       let boost d = try List.assoc d q.boosts with Not_found -> 0 in
       q.by_doc <- List.stable_sort (fun (da, _) (db, _) ->
         compare (boost da) (boost db)) q.by_doc;
-      let is_synth t = match t.Task.kind with
-        | Task.Synthesize _ | Task.EmbedPoi _ -> true | _ -> false
+      let is_synth t = accept t && (match t.Task.kind with
+        | Task.Synthesize _ | Task.EmbedPoi _ -> true | _ -> false) in
+      (match List.find_map (fun (doc_id, tasks) ->
+         Option.map (fun r -> (doc_id, r)) (best_first ~accept:is_synth tasks)) q.by_doc with
+       | Some (doc_id, (item, remaining)) -> set_tasks_locked q doc_id remaining; Some item
+       | None -> spread_pop_locked ~accept q)
+
+  let try_pop ?(accept = fun _ -> true) q =
+    with_mutex q.mutex (fun () -> try_pop_locked ~accept q)
+
+  (* Block until an accepted task is available (woken by pushes). *)
+  let pop ?(accept = fun _ -> true) q =
+    with_mutex q.mutex (fun () ->
+      let rec loop () =
+        match try_pop_locked ~accept q with
+        | Some x -> x
+        | None   -> Eio.Condition.await q.pushed q.mutex; loop ()
       in
-      (match List.fold_left (fun acc (doc_id, tasks) ->
-        if Option.is_some acc then acc
-        else match List.partition is_synth tasks with
-          | [], _ -> None
-          | item :: synth_rest, non_synth -> Some (doc_id, item, synth_rest @ non_synth)
-      ) None q.by_doc with
-      | Some (doc_id, item, remaining) ->
-        q.by_doc <- if remaining = [] then List.remove_assoc doc_id q.by_doc
-                    else List.map (fun (d, ts) -> if d = doc_id then (d, remaining) else (d, ts)) q.by_doc;
-        Some item
-      | None -> spread_pop_locked q)
-
-    end)
-
-  let pop q clock =
-    let rec loop () =
-      match try_pop q with
-      | Some x -> x
-      | None   -> Eio.Time.sleep clock 0.5; loop ()
-    in
-    loop ()
+      loop ())
 
   let bump_doc q doc_id =
     with_mutex q.mutex (fun () ->
@@ -168,7 +180,8 @@ module PQueue = struct
     ) items;
     with_mutex q.mutex (fun () ->
       q.by_doc <- Hashtbl.fold (fun doc_id tasks acc ->
-        (doc_id, List.rev tasks) :: acc) tbl [])
+        (doc_id, List.rev tasks) :: acc) tbl []);
+    Eio.Condition.broadcast q.pushed
 end
 
 (* --- Logging --- *)
@@ -783,7 +796,7 @@ let worker ~env ~sw ~cfg (s : state) =
   let rec loop () =
     if !(s.paused) then (Eio.Time.sleep clock 0.5; loop ())
     else
-    let (task : Task.t) = PQueue.pop s.queue clock in
+    let (task : Task.t) = PQueue.pop s.queue in
     (* The doc's name/path can change while a task waits (rename in the
        source); always run against the current row, not the queued copy. *)
     let task = match Store.get_doc_by_id s.store task.doc_id with
