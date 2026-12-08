@@ -276,6 +276,32 @@ let extract_json text =
     in
     scan start [] false false None
 
+(* The answer in a reply: the *last* JSON object that parses and has field
+   [key].  This does not depend on how a model marks up its reasoning
+   (<think> tags or nothing at all): the answer comes after the reasoning,
+   and drafts or examples inside the reasoning either lack [key] or come
+   earlier.  Falls back to [extract_json] — first object, with truncation
+   salvage — when no complete candidate qualifies. *)
+let extract_json_for ~key text =
+  let text = strip_code_fence text in
+  let n = String.length text in
+  let has_key s =
+    match Yojson.Basic.from_string s with
+    | `Assoc fields -> List.mem_assoc key fields
+    | _ -> false
+    | exception _ -> false
+  in
+  let rec scan i best =
+    match String.index_from_opt text i '{' with
+    | None -> best
+    | Some j ->
+      let cand = extract_json (String.sub text j (n - j)) in
+      scan (j + 1) (if has_key cand then Some cand else best)
+  in
+  match scan 0 None with
+  | Some s -> s
+  | None   -> extract_json text
+
 (* Detect meta-commentary: POIs that describe the document rather than the world. *)
 let meta_patterns = [
   "this document"; "this book"; "this text"; "this paper"; "this article";
@@ -301,7 +327,7 @@ let is_meta_commentary s =
 (* Ok [] = well-formed response with no usable POIs; Error = unparseable. *)
 let parse_pois text =
   let open Yojson.Basic.Util in
-  match Yojson.Basic.from_string (extract_json text) |> member "pois" |> to_list with
+  match Yojson.Basic.from_string (extract_json_for ~key:"pois" text) |> member "pois" |> to_list with
   | exception exn ->
     let raw = String.trim text in
     let raw = if String.length raw > 200 then String.sub raw 0 200 ^ "..." else raw in
@@ -433,7 +459,7 @@ let generate_dweet ~env ~cfg ~source_doc ~lang (p : poi) =
       Printf.printf "\n\027[2m[generate] raw response:\027[0m\n%s\n%!" response;
     let open Yojson.Basic.Util in
     (try
-      let json    = Yojson.Basic.from_string (extract_json (strip_think response)) in
+      let json    = Yojson.Basic.from_string (extract_json_for ~key:"content" (strip_think response)) in
       let content = json |> member "content" |> to_string in
       if is_repetitive content then Error "repetition loop detected"
       else begin
@@ -534,7 +560,7 @@ let generate_synthesis ~env ~cfg ~lang (sources : (poi * string * string) list) 
     let clean = strip_think response in
     let open Yojson.Basic.Util in
     (try
-      let json    = Yojson.Basic.from_string (extract_json clean) in
+      let json    = Yojson.Basic.from_string (extract_json_for ~key:"content" clean) in
       let content = json |> member "content" |> to_string in
       if String.length (String.trim content) = 0 then
         Error "empty content field"
