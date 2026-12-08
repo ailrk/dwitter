@@ -488,6 +488,18 @@ let mark_doc_removed store doc_id =
 let mark_task_pending store id =
   exec_int store "UPDATE tasks SET status = 'pending', updated_at = unixepoch() WHERE id = ?" id
 
+(* Dead-letter a task at once, without retries: it ran, but its result is
+   unusable and running it again would give the same. *)
+let mark_task_dead store id msg =
+  let stmt = Sqlite3.prepare store.db
+    "UPDATE tasks SET status = 'failed', attempts = ?, error = ?, updated_at = ? WHERE id = ?" in
+  Sqlite3.bind_int    stmt 1 max_task_attempts       |> ignore;
+  Sqlite3.bind_text   stmt 2 msg                     |> ignore;
+  Sqlite3.bind_double stmt 3 (Unix.gettimeofday ())  |> ignore;
+  Sqlite3.bind_int    stmt 4 id                      |> ignore;
+  ignore (Sqlite3.step stmt);
+  Sqlite3.finalize stmt |> ignore
+
 let mark_task_cancelled store id =
   exec_int store
     "UPDATE tasks SET status = 'cancelled', updated_at = unixepoch() WHERE id = ?" id

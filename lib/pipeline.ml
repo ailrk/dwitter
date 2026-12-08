@@ -491,6 +491,21 @@ let () = Printexc.register_printer (function
 
 let source_wait = 30.0
 
+(* The task ran, but what it produced is useless (e.g. OCR that found no
+   text).  Retrying would give the same, so the task is dead-lettered at once
+   and the doc marked failed with this message. *)
+exception Unusable_output of string
+
+let () = Printexc.register_printer (function
+  | Unusable_output m -> Some ("unusable output: " ^ m)
+  | _ -> None)
+
+(* OCR guard: a page "has text" with at least this many non-whitespace
+   characters, and at least this share of a doc's pages must have text.
+   Real blank, title and picture pages stay well under half of a book. *)
+let ocr_min_page_chars = 20
+let ocr_min_text_share = 0.5
+
 (* Before reading a doc's source, make sure it still holds the doc's content:
    otherwise another version's text would be stored under this hash. *)
 let verify_source (doc : doc) =
@@ -588,14 +603,24 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
         | Error e -> failwith e
         | Ok p    -> p.content
       in
-      let inserted = Store.save_page_text store doc_id page_n page_text in
-      if inserted then begin
-        with_mutex fan_in_mutex (fun () ->
+      ignore (Store.save_page_text store doc_id page_n page_text);
+      (* Checked on every run, not only when this page was new: a retried
+         last page must reach the guard below again. *)
+      with_mutex fan_in_mutex (fun () ->
           let saved     = Store.count_saved_pages store doc_id in
           let ocr_total = Store.count_ocr_tasks  store doc_id in
           if saved = ocr_total
           && not (Store.task_kind_exists store doc_id Task.Name.compile_chunk) then begin
             let page_texts = Store.get_page_texts store doc_id in
+            let with_text = List.length (List.filter (fun (_, t) ->
+                Ocr.nonws t >= ocr_min_page_chars) page_texts) in
+            let n = List.length page_texts in
+            if float with_text < ocr_min_text_share *. float n then begin
+              Ocr.rm_rf ~env (Ocr.make_work_dir ~env doc.hash);
+              raise (Unusable_output (Printf.sprintf
+                "OCR found text on only %d of %d pages; the scans are unreadable \
+                 to the OCR model, or the page images were missing" with_text n))
+            end;
             let full_text =
               page_texts
               |> List.sort (fun (a, _) (b, _) -> compare a b)
@@ -610,8 +635,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
             log doc.file_name "ocr" (Printf.sprintf "complete — %s, %d chunks"
               (fmt_size (String.length full_text)) total_c);
             enqueue_many store queue doc doc_id (compile_kinds chunks)
-          end)
-      end)
+          end))
 
   | Task.CompileChunk { chunk_idx; total } ->
     log doc.file_name "compile" (Printf.sprintf "chunk %d/%d" (chunk_idx + 1) total);
@@ -818,6 +842,10 @@ let run_task ~env ~sw ~cfg (s : state) ~slot (task : Task.t) =
        attempt.  The breaker holds this backend's runners back meanwhile. *)
     Store.mark_task_pending s.store task.id;
     PQueue.push s.queue task.doc_id task
+  | exception Unusable_output reason ->
+    Store.mark_task_dead s.store task.id reason;
+    log ~log_fn:s.log_fn task.doc.file_name (Task.kind_name task.kind) ("FAILED: " ^ reason);
+    check_doc_complete s task
   | exception Source_pending reason ->
     (* Not the task's fault either: wait for the watcher, attempt-free.
        The delay keeps a runner from spinning on it. *)
