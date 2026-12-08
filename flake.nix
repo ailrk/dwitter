@@ -53,7 +53,7 @@
             ocaml_sqlite3 ppx_deriving
           ];
           postInstall = ''
-            mkdir -p $out/share/dwitter
+            mkdir -p $out/share/dwitter/js
             cp -r js/dist $out/share/dwitter/js/dist
           '';
         };
