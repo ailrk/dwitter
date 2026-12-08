@@ -3,8 +3,10 @@
 A twitter for docs. Drop PDFs in, get a feed of interesting posts out.
 
 Dwitter watches a directory (or S3 bucket) for PDF files, extracts their text,
-uses a local LLM to distill points of interest, and generates short posts from
-them. Everything runs locally via [Ollama](https://ollama.com).
+uses an LLM to distill points of interest, and generates short posts from
+them. It talks to any OpenAI-compatible API, so it can run fully locally
+([Ollama](https://ollama.com), llama.cpp, vLLM, LM Studio) or against a hosted
+provider.
 
 ## How it works
 
@@ -18,19 +20,23 @@ Posts accumulate in a SQLite database and are served through a small web UI.
 ## Requirements
 
 - [Nix](https://nixos.org) (flake) **or** OCaml 5+ with opam
-- [Ollama](https://ollama.com) running locally
+- An OpenAI-compatible LLM server (e.g. [Ollama](https://ollama.com)) with a chat
+  model, an embedding model and, for scanned PDFs, a vision model served under
+  the name `glm-ocr:latest` (the name is currently fixed)
 - `pdftotext` (poppler) for text-based PDFs, `mutool` (mupdf) for scanned PDFs — both included via Nix
 
 ## Quick start
 
 ```sh
-# pull the models
+# start Ollama with a context window that fits a chunk, and pull the models
+OLLAMA_CONTEXT_LENGTH=8192 ollama serve &
 ollama pull qwen3.5:4b-q4_K_M
 ollama pull nomic-embed-text
+ollama pull glm-ocr        # only needed for scanned PDFs
 
-# enter dev shell and run
+# enter dev shell and run (Ollama serves the OpenAI API under /v1)
 nix develop
-dune exec bin/main.exe -- --llm-backend http://localhost:11434,qwen3.5:4b-q4_K_M
+dune exec bin/main.exe -- --llm-backend http://localhost:11434/v1,qwen3.5:4b-q4_K_M
 ```
 
 Open `http://localhost:8080` for the feed, `http://localhost:8080/admin` for the
@@ -39,8 +45,11 @@ admin panel.
 Drop PDFs into `_cache/docs/` in the same directory and they'll be picked up
 automatically.
 
-To serve an already-processed database without Ollama (e.g. on a lightweight
-server where you can't run a llm):
+Make sure the server's context window fits a chunk — see
+[Server-side settings](#server-side-settings).
+
+To serve an already-processed database without an LLM (e.g. on a lightweight
+server):
 
 ```sh
 dune exec bin/main.exe -- --serve --db /path/to/dwitter.db
@@ -57,7 +66,8 @@ checked first, the flag overrides it.
 |------|---------|---------|-------|
 | `--port` | `DWITTER_PORT` | `8080` | |
 | `--db` | `DWITTER_DB` | `dwitter.db` | SQLite file path |
-| `--llm-backend` | `DWITTER_LLM_BACKENDS` | **required** | `url,model[,concurrency]` — repeatable, see below |
+| `--llm-backend` | `DWITTER_LLM_BACKENDS` | **required** | `base_url,model[,concurrency]` — repeatable, see below |
+| — | `DWITTER_LLM_API_KEY` | — | Sent as `Authorization: Bearer …` to every backend (env only, so it stays out of `ps`) |
 | `--embed-model` | `DWITTER_EMBED_MODEL` | `nomic-embed-text` | |
 | `--watch-dir` | `DWITTER_WATCH_DIR` | `_cache/docs` | Local PDF directory |
 | `--s3-bucket` | `DWITTER_S3_BUCKET` | — | Setting this enables S3 mode |
@@ -67,27 +77,51 @@ checked first, the flag overrides it.
 | `--admin-password` | `DWITTER_ADMIN_PASSWORD` | — | See [Authorization](#authorization) |
 | `--web-dir` | `DWITTER_WEB_DIR` | `js/dist` | Static file directory |
 | `--paused` | — | — | Start with pipeline paused |
-| `--serve` | `DWITTER_SERVE` | — | Serve-only mode: no pipeline, no Ollama required |
+| `--serve` | `DWITTER_SERVE` | — | Serve-only mode: no pipeline, no LLM required |
 | `--debug <pdf>` | — | — | Run end-to-end on one file and exit |
 
 S3 credentials are read from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`.
 
 ### LLM backends
 
-`--llm-backend` takes `url[,model[,concurrency]]` and can be repeated to distribute work across multiple Ollama instances:
+`--llm-backend` takes `base_url,model[,concurrency]`, where `base_url` is the
+root of an OpenAI-compatible API (dwitter appends `/chat/completions` and
+`/embeddings`). `http://` and `https://` both work. Repeat the flag to spread
+work across servers:
 
 ```sh
 dune exec bin/main.exe -- \
-  --llm-backend http://host-a:11434,qwen3.5:4b-q4_K_M,2 \
-  --llm-backend http://host-b:11434,qwen3.5:4b-q4_K_M,2
+  --llm-backend http://host-a:11434/v1,qwen3.5:4b-q4_K_M,2 \
+  --llm-backend http://host-b:8000/v1,Qwen/Qwen3-8B,4
 ```
+
+| Server | `base_url` |
+|--------|------------|
+| Ollama | `http://host:11434/v1` |
+| llama.cpp (`llama-server`) | `http://host:8080/v1` |
+| vLLM | `http://host:8000/v1` |
+| Hosted providers | their documented base URL, e.g. `https://api.openai.com/v1` (set `DWITTER_LLM_API_KEY`) |
 
 The env var `DWITTER_LLM_BACKENDS` accepts the same format with `;` between entries:
 ```
-DWITTER_LLM_BACKENDS="http://host-a:11434,qwen3.5:4b-q4_K_M,2;http://host-b:11434,qwen3.5:4b-q4_K_M,2"
+DWITTER_LLM_BACKENDS="http://host-a:11434/v1,qwen3.5:4b-q4_K_M,2;http://host-b:8000/v1,Qwen/Qwen3-8B,4"
 ```
 
-Work is dispatched to whichever slot is free first.
+Work is dispatched to whichever slot is free first. Each request sends only
+standard fields — `model`, `messages`, `temperature`, `stream`, and
+`response_format: {"type": "json_object"}` where JSON is expected.
+
+### Server-side settings
+
+Model tuning is the server's job; dwitter sends none of it. In particular:
+
+- **Context length.** Documents are split into ~12,000-character chunks, so
+  the model needs a context of at least **8192 tokens**. Servers with a smaller
+  default truncate the input silently. Ollama: set `OLLAMA_CONTEXT_LENGTH=8192`
+  for `ollama serve`, or `PARAMETER num_ctx 8192` in a Modelfile. llama.cpp:
+  `-c 8192`. vLLM: `--max-model-len 8192` or more.
+- **Reasoning ("thinking") mode** can be turned off server-side for speed;
+  dwitter strips `<think>…</think>` blocks either way.
 
 ## Authorization
 
