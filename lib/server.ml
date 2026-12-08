@@ -15,10 +15,22 @@ let make_status_cache () = {
   leaderboard = [];
 }
 
-type broker = {
-  mutable streams : string Eio.Stream.t list;
-  mutex           : Eio.Mutex.t;
+(* SSE fan-out.  Each subscriber has a bounded queue drained by its own
+   connection fiber.  [broadcast] must never block — it runs on pipeline
+   runners, the poster and the status loop — so a subscriber whose queue is
+   full (a client that stopped reading) is dropped and its connection shut
+   down; browsers' EventSource reconnects on its own. *)
+type subscriber = {
+  queue : string Eio.Stream.t;
+  close : unit -> unit;
 }
+
+type broker = {
+  mutable subs : subscriber list;
+  mutex        : Eio.Mutex.t;
+}
+
+let subscriber_capacity = 64
 
 type ctx = {
   store          : Store.t;
@@ -35,19 +47,24 @@ type ctx = {
   session_token  : string;
 }
 
-let make_broker () = { streams = []; mutex = Eio.Mutex.create () }
+let make_broker () = { subs = []; mutex = Eio.Mutex.create () }
 
-let subscribe broker stream =
-  with_mutex broker.mutex (fun () ->
-    broker.streams <- stream :: broker.streams)
+let subscribe broker sub =
+  with_mutex broker.mutex (fun () -> broker.subs <- sub :: broker.subs)
 
-let unsubscribe broker stream =
+let unsubscribe broker sub =
   with_mutex broker.mutex (fun () ->
-    broker.streams <- List.filter (fun s -> s != stream) broker.streams)
+    broker.subs <- List.filter (fun s -> s != sub) broker.subs)
 
 let broadcast broker msg =
-  let ss = with_mutex broker.mutex (fun () -> broker.streams) in
-  List.iter (fun s -> Eio.Stream.add s msg) ss
+  let stalled = with_mutex broker.mutex (fun () ->
+    let ok, stalled = List.partition (fun s ->
+      Eio.Stream.length s.queue < subscriber_capacity) broker.subs in
+    (* below capacity, so [add] returns immediately *)
+    List.iter (fun s -> Eio.Stream.add s.queue msg) ok;
+    broker.subs <- ok;
+    stalled) in
+  List.iter (fun s -> s.close ()) stalled
 
 (* Background loop: runs the heavy queries in a systhread (doesn't block
    the Eio event loop) and updates the cache.  One systhread at a time —
@@ -198,17 +215,21 @@ let handle_sse broker flow =
     "Cache-Control: no-cache\r\n" ^
     "Connection: keep-alive\r\n\r\n"
   in
-  let stream = Eio.Stream.create 64 in
-  subscribe broker stream;
+  let sub = {
+    queue = Eio.Stream.create subscriber_capacity;
+    (* shutting the socket down makes a write stuck on a dead client fail *)
+    close = (fun () -> try Eio.Flow.shutdown flow `All with _ -> ());
+  } in
+  subscribe broker sub;
   Fun.protect
-    ~finally:(fun () -> unsubscribe broker stream)
+    ~finally:(fun () -> unsubscribe broker sub)
     (fun () ->
       Eio.Buf_write.with_flow flow (fun bw ->
         Eio.Buf_write.string bw headers;
         Eio.Buf_write.printf bw "data: %s\n\n" {|{"type":"status"}|};
         Eio.Buf_write.flush bw;
         while true do
-          let msg = Eio.Stream.take stream in
+          let msg = Eio.Stream.take sub.queue in
           Eio.Buf_write.printf bw "data: %s\n\n" msg;
           Eio.Buf_write.flush bw
         done
