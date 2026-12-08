@@ -518,9 +518,33 @@ let handle_reset_feed ~store flow =
   Printf.printf "  *** feed reset ***\n%!";
   Http_server.write_json flow 200 {|{"ok":true}|}
 
+(* Map a request path to a file under the web dir, or None if it could
+   escape it.  Percent-escapes are decoded first (so "%2e%2e" and an encoded
+   "/" are caught); any segment starting with '.' (".", "..", dotfiles) is
+   refused, as are backslashes and NULs.  "/" serves index.html. *)
+let static_path path =
+  let decoded =
+    let n = String.length path and buf = Buffer.create (String.length path) in
+    let rec go i =
+      if i < n then
+        if path.[i] = '%' && i + 2 < n then
+          match int_of_string_opt ("0x" ^ String.sub path (i + 1) 2) with
+          | Some c -> Buffer.add_char buf (Char.chr c); go (i + 3)
+          | None   -> Buffer.add_char buf '%'; go (i + 1)
+        else (Buffer.add_char buf path.[i]; go (i + 1))
+    in
+    go 0; Buffer.contents buf
+  in
+  let segs = String.split_on_char '/' decoded |> List.filter (fun s -> s <> "") in
+  let bad s = s.[0] = '.' || String.contains s '\\' || String.contains s '\000' in
+  if segs = [] then Some "index.html"
+  else if List.exists bad segs then None
+  else Some (String.concat "/" segs)
+
 let handle_static ~env ~web_dir flow path =
-  let safe  = if path = "/" then "index.html"
-              else String.sub path 1 (String.length path - 1) in
+  match static_path path with
+  | None -> Http_server.write_response flow 404 "Not Found"
+  | Some safe ->
   let base, dir =
     if String.length web_dir > 0 && web_dir.[0] = '/' then
       (Eio.Stdenv.fs env, String.sub web_dir 1 (String.length web_dir - 1))
