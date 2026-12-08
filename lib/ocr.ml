@@ -68,14 +68,20 @@ let ocr_page ~env ~cfg ~page_n path =
 
 (* --- Plain text reading --- *)
 
+(* A PDF's header is often pure ASCII ("%PDF-1.4 %...obj <<..."), so the
+   absence of NUL bytes alone does not make a file text.  The spec allows the
+   "%PDF-" marker anywhere in the first 1024 bytes. *)
 let looks_like_text path =
   try
     let ic  = open_in_bin path in
-    let len = min 512 (in_channel_length ic) in
-    let buf = Bytes.create len in
-    really_input ic buf 0 len;
+    let len = min 1024 (in_channel_length ic) in
+    let buf = really_input_string ic len in
     close_in ic;
-    not (Bytes.contains buf '\000')
+    let is_pdf =
+      try ignore (Str.search_forward (Str.regexp_string "%PDF-") buf 0); true
+      with Not_found -> false
+    in
+    not is_pdf && not (String.contains buf '\000')
   with _ -> false
 
 let read_file_text ~env path =
