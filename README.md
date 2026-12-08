@@ -70,6 +70,7 @@ checked first, the flag overrides it.
 | — | `DWITTER_LLM_API_KEY` | — | Sent as `Authorization: Bearer …` to every backend (env only, so it stays out of `ps`) |
 | `--embed-model` | `DWITTER_EMBED_MODEL` | `nomic-embed-text` | |
 | `--ocr-model` | `DWITTER_OCR_MODEL` | `glm-ocr:latest` | Vision model for scanned PDFs |
+| `--local-concurrency` | `DWITTER_LOCAL_CONCURRENCY` | `2` | Parallel non-LLM tasks (text extraction, page rendering) |
 | `--watch-dir` | `DWITTER_WATCH_DIR` | `_cache/docs` | Local PDF directory |
 | `--s3-bucket` | `DWITTER_S3_BUCKET` | — | Setting this enables S3 mode |
 | `--s3-prefix` | `DWITTER_S3_PREFIX` | — | Key prefix within the bucket |
@@ -108,7 +109,11 @@ The env var `DWITTER_LLM_BACKENDS` accepts the same format with `;` between entr
 DWITTER_LLM_BACKENDS="http://host-a:11434/v1,qwen3.5:4b-q4_K_M,2;http://host-b:8000/v1,Qwen/Qwen3-8B,4"
 ```
 
-Work is dispatched to whichever slot is free first. Each request sends only
+Each unit of concurrency is a slot with its own runner, so the number of LLM
+requests in flight is exactly the sum of the backends' concurrency. Work that
+needs no LLM (text extraction, page rendering) runs separately on
+`--local-concurrency` runners and never waits behind LLM work. A task counts
+as running only while it actually runs. Each request sends only
 standard fields — `model`, `messages`, `temperature`, `stream`, and
 `response_format: {"type": "json_object"}` where JSON is expected.
 

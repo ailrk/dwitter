@@ -50,6 +50,12 @@ in {
       default = "nomic-embed-text";
     };
 
+    localConcurrency = lib.mkOption {
+      type        = lib.types.ints.positive;
+      default     = 2;
+      description = "How many non-LLM tasks (text extraction, page rendering) run in parallel.";
+    };
+
     ocrModel = lib.mkOption {
       type        = lib.types.str;
       default     = "glm-ocr:latest";
@@ -118,6 +124,7 @@ in {
               "--web-dir ${cfg.package}/share/dwitter/js/dist"
               "--embed-model ${lib.escapeShellArg cfg.embedModel}"
               "--ocr-model ${lib.escapeShellArg cfg.ocrModel}"
+              "--local-concurrency ${toString cfg.localConcurrency}"
               "--watch-dir ${cfg.dataDir}/_cache/docs"
             ]
             ++ map (b: "--llm-backend ${lib.escapeShellArg b}") cfg.llmBackends

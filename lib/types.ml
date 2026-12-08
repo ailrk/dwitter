@@ -78,6 +78,7 @@ type config = {
   llm_url           : string;  (* OpenAI-compatible base URL; derived from first backend *)
   llm_api_key       : string [@opaque];  (* "" = none; from DWITTER_LLM_API_KEY *)
   ocr_model         : string;
+  local_concurrency : int;     (* runners for non-LLM work: hashing, pdftotext, mutool *)
   llm_model         : string;  (* derived from first backend *)
   embed_model       : string;
   llm_backends      : llm_backend list;

@@ -817,12 +817,10 @@ let run_task ~env ~sw ~cfg (s : state) ~slot (task : Task.t) =
 
 (* --- Runners ---
    Concurrency follows resources, not a worker count: one runner per LLM
-   slot, plus [local_runners] for work that needs no LLM (hashing,
-   pdftotext, mutool).  A runner secures its resource before it takes a
+   slot, plus [cfg.local_concurrency] runners for work that needs no LLM
+   (hashing, pdftotext, mutool).  A runner secures its resource before it takes a
    task, so a task is 'running' only while it really runs, and during an
    LLM outage tasks stay queued (bumps/drops still apply to them). *)
-
-let local_runners = 2
 
 (* A popped task can't run after all (paused, or the backend went down while
    the runner waited for work): give it back. *)
@@ -1126,5 +1124,5 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : T
 
   let llm_runners = List.mapi (fun runner slot () -> llm_runner ~env ~sw ~cfg s ~runner slot)
                       (llm_slots cfg) in
-  let local = List.init local_runners (fun _ () -> local_runner ~env ~sw ~cfg s) in
+  let local = List.init cfg.local_concurrency (fun _ () -> local_runner ~env ~sw ~cfg s) in
   Eio.Fiber.all ([watcher; synth_loop] @ llm_runners @ local)
