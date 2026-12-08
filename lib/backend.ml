@@ -5,15 +5,17 @@ type t = {
 
 let local ~watch_dir = {
   list_docs = (fun () ->
+    (* Every filesystem call can race with the user deleting files. *)
     match Sys.readdir watch_dir with
+    | exception Sys_error _ -> []
     | entries ->
       entries
       |> Array.to_list
       |> List.filter (fun f ->
            f.[0] <> '.' &&
-           not (Sys.is_directory (Filename.concat watch_dir f)))
-      |> List.map (Filename.concat watch_dir)
-    | exception _ -> []);
+           (try not (Sys.is_directory (Filename.concat watch_dir f))
+            with Sys_error _ -> false))
+      |> List.map (Filename.concat watch_dir));
   fetch_doc = (fun path -> path);
 }
 
