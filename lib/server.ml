@@ -20,8 +20,13 @@ let make_status_cache () = {
    runners, the poster and the status loop — so a subscriber whose queue is
    full (a client that stopped reading) is dropped and its connection shut
    down; browsers' EventSource reconnects on its own. *)
+type event = {
+  cursor : Store.Cursor.t option;   (* feed items: the SSE event id *)
+  data   : string;
+}
+
 type subscriber = {
-  queue : string Eio.Stream.t;
+  queue : event Eio.Stream.t;
   close : unit -> unit;
 }
 
@@ -75,6 +80,7 @@ type ctx = {
   serve_mode     : bool;
   web_dir        : string;
   admin_password : string;
+  api_tokens     : string list;   (* bearer tokens for bots; admin rights *)
   sessions       : Sessions.t;
 }
 
@@ -87,7 +93,8 @@ let unsubscribe broker sub =
   with_mutex broker.mutex (fun () ->
     broker.subs <- List.filter (fun s -> s != sub) broker.subs)
 
-let broadcast broker msg =
+let broadcast ?cursor broker data =
+  let msg = { cursor; data } in
   let stalled = with_mutex broker.mutex (fun () ->
     let ok, stalled = List.partition (fun s ->
       Eio.Stream.length s.queue < subscriber_capacity) broker.subs in
@@ -145,10 +152,23 @@ let ct_equal a b =
     String.iteri (fun i c -> r := !r lor (Char.code c lxor Char.code b.[i])) a;
     !r = 0
 
-let is_authed ~admin_password ~sessions (req : Http_server.request) =
-  admin_password = "" ||
+let bearer_token (req : Http_server.request) =
+  match List.assoc_opt "authorization" req.headers with
+  | Some v when String.length v > 7
+             && String.lowercase_ascii (String.sub v 0 7) = "bearer " ->
+    Some (String.trim (String.sub v 7 (String.length v - 7)))
+  | _ -> None
+
+(* Admin access: a login session (cookie, the web UI) or an API token
+   (Authorization: Bearer, for bots).  Open to everyone only when neither a
+   password nor any token is configured. *)
+let is_authed ~admin_password ~api_tokens ~sessions (req : Http_server.request) =
+  (admin_password = "" && api_tokens = []) ||
   (match get_cookie req "authId" with
    | Some token -> Sessions.valid sessions token
+   | None       -> false) ||
+  (match bearer_token req with
+   | Some token -> List.exists (ct_equal token) api_tokens
    | None       -> false)
 
 (* Behind a TLS-terminating proxy the cookie must be Secure. *)
@@ -214,44 +234,56 @@ let dweet_to_json (d : dweet) =
   in
   `Assoc fields |> Yojson.Basic.to_string
 
-let dweet_event_json (d : dweet) =
-  let fields = [
-    ("type",       `String "dweet");
-    ("id",         `Int    d.id);
-    ("content",    `String d.content);
-    ("tags",       `List (List.map (fun s -> `String s) d.tags));
-    ("source_doc", `String d.source_doc);
-    ("created_at", `Float  d.created_at);
+(* --- Feed items: one JSON shape for /api/feed, /api/item, /api/random and
+   the /api/stream events.  [cursor] marks the item's place in publishing
+   order: pass it back as ?before= / ?after= on /api/feed, and it is the SSE
+   event id on /api/stream (so Last-Event-ID resumes there). *)
+let feed_item_to_json (fi : Store.feed_item) =
+  let base = [
+    ("type",       `String fi.fi_type);
+    ("id",         `Int    fi.fi_id);
+    ("cursor",     `String (Store.Cursor.(to_string (of_item fi))));
+    ("content",    `String fi.fi_content);
+    ("tags",       `List (List.map (fun t -> `String t) fi.fi_tags));
+    ("created_at", `Float  fi.fi_created_at);
   ] in
-  let fields = match d.diagram with
-    | None   -> fields
-    | Some s -> fields @ [("diagram", `String s)]
+  let base =
+    if fi.fi_type = "dweet" then
+      base @ [("source_doc", `String fi.fi_source_doc);
+              ("doc_id",     match fi.fi_doc_ids with d :: _ -> `Int d | [] -> `Null)]
+    else
+      base @ [("source_docs", `List (List.map (fun d -> `String d) fi.fi_source_docs));
+              ("doc_ids",     `List (List.map (fun d -> `Int d) fi.fi_doc_ids))]
   in
-  let fields = match d.doc_position with
-    | None   -> fields
-    | Some p -> fields @ [("doc_position", `Float p)]
+  let base = match fi.fi_diagram with
+    | None   -> base
+    | Some d -> base @ [("diagram", `String d)]
   in
-  `Assoc fields |> Yojson.Basic.to_string
+  let base = match fi.fi_doc_position with
+    | None   -> base
+    | Some p -> base @ [("doc_position", `Float p)]
+  in
+  `Assoc base |> Yojson.Basic.to_string
 
-let synthesis_event_json (s : Types.synthesis) =
-  let fields = [
-    ("type",        `String "synthesis");
-    ("id",          `Int    s.id);
-    ("content",     `String s.content);
-    ("tags",        `List (List.map (fun t -> `String t) s.tags));
-    ("source_pois", `List (List.map (fun i -> `Int i) s.source_pois));
-    ("source_docs", `List (List.map (fun d -> `String d) s.source_docs));
-    ("created_at",  `Float  s.created_at);
-  ] in
-  let fields = match s.diagram with
-    | None   -> fields
-    | Some d -> fields @ [("diagram", `String d)]
-  in
-  `Assoc fields |> Yojson.Basic.to_string
+(* Announce a newly published item (a dweet just posted, a synthesis just
+   saved).  Read back from the DB so the event carries the same fields — and
+   the same cursor — as the feed. *)
+let broadcast_item broker store ~item_type id =
+  match Store.get_item_by_id store id item_type with
+  | Some fi -> broadcast ~cursor:(Store.Cursor.of_item fi) broker (feed_item_to_json fi)
+  | None    -> ()
 
 (* SSE: occupies this fiber (already forked by http_server), blocks until
-   the client disconnects. No inner fork needed. *)
-let handle_sse broker flow =
+   the client disconnects.  Feed items are sent with their cursor as the
+   event id.  A client reconnecting with Last-Event-ID first gets everything
+   published after that item (replayed from the DB), then live events; it is
+   subscribed before the replay so nothing published meanwhile is lost, and
+   live events the replay already covered are skipped. *)
+let replay_batch = 100
+
+let handle_sse ~store broker flow (req : Http_server.request) =
+  let resume = Option.bind (List.assoc_opt "last-event-id" req.headers)
+                 (fun s -> Store.Cursor.of_string (String.trim s)) in
   let headers =
     "HTTP/1.1 200 OK\r\n" ^
     "Content-Type: text/event-stream\r\n" ^
@@ -268,13 +300,31 @@ let handle_sse broker flow =
     ~finally:(fun () -> unsubscribe broker sub)
     (fun () ->
       Eio.Buf_write.with_flow flow (fun bw ->
-        Eio.Buf_write.string bw headers;
-        Eio.Buf_write.printf bw "data: %s\n\n" {|{"type":"status"}|};
-        Eio.Buf_write.flush bw;
-        while true do
-          let msg = Eio.Stream.take sub.queue in
-          Eio.Buf_write.printf bw "data: %s\n\n" msg;
+        let send (ev : event) =
+          Option.iter (fun c ->
+            Eio.Buf_write.printf bw "id: %s\n" (Store.Cursor.to_string c)) ev.cursor;
+          Eio.Buf_write.printf bw "data: %s\n\n" ev.data;
           Eio.Buf_write.flush bw
+        in
+        Eio.Buf_write.string bw headers;
+        send { cursor = None; data = {|{"type":"status"}|} };
+        (* replay what was published after the client's last event *)
+        let rec replay after =
+          let items = Store.get_feed store ~cursor:(`After after) ~limit:replay_batch
+                        ~offset:0 ~item_type:None ~tags:[] ~docs:[] () in
+          List.iter (fun fi ->
+            send { cursor = Some (Store.Cursor.of_item fi); data = feed_item_to_json fi }) items;
+          match List.rev items with
+          | last :: _ when List.length items = replay_batch -> replay (Store.Cursor.of_item last)
+          | last :: _ -> Store.Cursor.of_item last
+          | [] -> after
+        in
+        let seen = Option.map replay resume in
+        while true do
+          let ev = Eio.Stream.take sub.queue in
+          match ev.cursor, seen with
+          | Some c, Some last when Store.Cursor.compare c last <= 0 -> ()
+          | _ -> send ev
         done
       )
     )
@@ -384,35 +434,29 @@ let handle_syntheses ~store flow (req : Http_server.request) =
   in
   Http_server.write_json flow 200 json
 
-let feed_item_to_json (fi : Store.feed_item) =
-  let base = [
-    ("type",       `String fi.fi_type);
-    ("id",         `Int    fi.fi_id);
-    ("content",    `String fi.fi_content);
-    ("tags",       `List (List.map (fun t -> `String t) fi.fi_tags));
-    ("created_at", `Float  fi.fi_created_at);
-  ] in
-  let base =
-    if fi.fi_type = "dweet" then
-      base @ [("source_doc",  `String fi.fi_source_doc)]
-    else
-      base @ [("source_docs", `List (List.map (fun d -> `String d) fi.fi_source_docs))]
-  in
-  let base = match fi.fi_diagram with
-    | None   -> base
-    | Some d -> base @ [("diagram", `String d)]
-  in
-  let base = match fi.fi_doc_position with
-    | None   -> base
-    | Some p -> base @ [("doc_position", `Float p)]
-  in
-  `Assoc base |> Yojson.Basic.to_string
+let bad_request flow msg =
+  Http_server.write_json flow 400
+    (`Assoc [("error", `String msg)] |> Yojson.Basic.to_string)
 
+let max_page = 100
+
+(* GET /api/feed — newest first, [limit] (≤ 100) per page.
+   Paging: ?offset=N (web UI), or ?before=<cursor> for older items, or
+   ?after=<cursor> for items published since, oldest first (bots catching
+   up).  Filters: type=dweet|synthesis, tags=a,b, docs=name,... *)
 let handle_feed ~store flow (req : Http_server.request) =
-  let get_int key def =
-    match List.assoc_opt key req.query with
-    | Some s -> (try int_of_string s with _ -> def)
-    | None   -> def
+  let q k = List.assoc_opt k req.query in
+  let int_param k def = match q k with
+    | None   -> Ok def
+    | Some v -> (match int_of_string_opt v with
+        | Some n when n >= 0 -> Ok n
+        | _ -> Error (Printf.sprintf "%s must be a non-negative integer" k))
+  in
+  let cursor_param k = match q k with
+    | None   -> Ok None
+    | Some v -> (match Store.Cursor.of_string v with
+        | Some c -> Ok (Some c)
+        | None   -> Error (Printf.sprintf "%s is not a valid cursor" k))
   in
   let split_csv = function
     | None   -> []
@@ -421,20 +465,24 @@ let handle_feed ~store flow (req : Http_server.request) =
       |> List.map String.trim
       |> List.filter (fun s -> s <> "")
   in
-  let limit     = get_int "limit" 20 in
-  let offset    = get_int "offset" 0 in
-  let item_type = List.assoc_opt "type" req.query in
-  let tags      = split_csv (List.assoc_opt "tags" req.query) in
-  let docs      = split_csv (List.assoc_opt "docs" req.query) in
-  let items     = Store.get_feed store ~limit ~offset ~item_type ~tags ~docs in
-  let json =
-    `List (List.map (fun fi -> Yojson.Basic.from_string (feed_item_to_json fi)) items)
-    |> Yojson.Basic.to_string
-  in
-  Http_server.write_json flow 200 json
+  match int_param "limit" 20, int_param "offset" 0, cursor_param "before", cursor_param "after", q "type" with
+  | Error e, _, _, _, _ | _, Error e, _, _, _ | _, _, Error e, _, _ | _, _, _, Error e, _ ->
+    bad_request flow e
+  | _, _, _, _, Some t when t <> "dweet" && t <> "synthesis" ->
+    bad_request flow "type must be dweet or synthesis"
+  | _, _, Ok (Some _), Ok (Some _), _ -> bad_request flow "use either before or after, not both"
+  | Ok limit, Ok offset, Ok before, Ok after, item_type ->
+    let cursor = match before, after with
+      | Some c, _ -> Some (`Before c)
+      | _, Some c -> Some (`After c)
+      | None, None -> None
+    in
+    let items = Store.get_feed store ?cursor ~limit:(min limit max_page)
+                  ~offset:(if cursor = None then offset else 0)
+                  ~item_type ~tags:(split_csv (q "tags")) ~docs:(split_csv (q "docs")) () in
+    Http_server.write_json flow 200
+      ("[" ^ String.concat "," (List.map feed_item_to_json items) ^ "]")
 
-(* Hand an admin action to the pipeline.  In serve mode there is no
-   pipeline to act on it, so say so instead of queueing it forever. *)
 let send_command (c : ctx) flow cmd =
   if c.serve_mode then
     Http_server.write_json flow 409 {|{"error":"pipeline not running (serve mode)"}|}
@@ -606,8 +654,9 @@ let handle_static ~env ~web_dir flow path =
   | exception _ ->
     Http_server.write_response flow 404 "Not Found"
 
-let make_handler ~env (c : ctx) flow (req : Http_server.request) =
-  let authed      = is_authed ~admin_password:c.admin_password ~sessions:c.sessions req in
+let route ~env (c : ctx) flow (req : Http_server.request) =
+  let authed      = is_authed ~admin_password:c.admin_password ~api_tokens:c.api_tokens
+                      ~sessions:c.sessions req in
   let deny_api  () = Http_server.write_json     flow 401 {|{"error":"unauthorized"}|} in
   let deny_page () = Http_server.write_redirect flow "/login" in
   let guard_api  f = if authed then f () else deny_api  () in
@@ -615,7 +664,7 @@ let make_handler ~env (c : ctx) flow (req : Http_server.request) =
   match req.meth, req.path with
   (* Public *)
   | "GET",  "/api/feed"          -> handle_feed          ~store:c.store flow req
-  | "GET",  "/api/stream"        -> handle_sse           c.broker flow
+  | "GET",  "/api/stream"        -> handle_sse           ~store:c.store c.broker flow req
   | "GET",  "/api/random"        -> handle_random        ~store:c.store flow
   | "GET",  "/api/item"          -> handle_item          ~store:c.store flow req
   | "GET",  "/api/filter-search" -> handle_filter_search ~store:c.store ~filter_cache:c.filter_cache flow req
@@ -645,8 +694,25 @@ let make_handler ~env (c : ctx) flow (req : Http_server.request) =
   | "POST", "/api/reset-feed"   -> guard_api (fun () -> handle_reset_feed   ~store:c.store flow)
   | "GET",  "/api/strategy"     -> guard_api (fun () -> handle_get_strategy ~strategy_ref:c.ctl.strategy flow)
   | "POST", "/api/strategy"     -> guard_api (fun () -> handle_set_strategy ~strategy_ref:c.ctl.strategy flow req)
+  (* Anything else under /api is a JSON error, never a static file *)
+  | ("GET" | "POST"), path when String.starts_with ~prefix:"/api/" path ->
+    Http_server.write_json flow 404 {|{"error":"not found"}|}
+  | _, path when String.starts_with ~prefix:"/api/" path ->
+    Http_server.write_json flow 405 {|{"error":"method not allowed"}|}
   | "GET",  path                -> handle_static       ~env ~web_dir:c.web_dir flow path
   | _,      _                   -> Http_server.write_response flow 405 "Method Not Allowed"
+
+(* A failing handler answers 500 with a JSON error instead of dropping the
+   connection, so API clients can tell a server error from a network one.
+   (If the handler had already started writing, e.g. an SSE stream whose
+   client went away, the extra write just fails and is ignored.) *)
+let make_handler ~env (c : ctx) flow (req : Http_server.request) =
+  try route ~env c flow req with
+  | Eio.Cancel.Cancelled _ as e -> raise e
+  | Eio.Io (Eio.Net.E _, _) -> ()   (* the client went away (e.g. closed a stream) *)
+  | exn ->
+    Printf.eprintf "handler error %s %s: %s\n%!" req.meth req.path (Printexc.to_string exn);
+    (try Http_server.write_json flow 500 {|{"error":"internal error"}|} with _ -> ())
 
 let start ~env ~sw ~cfg (c : ctx) =
   let refresh_store = Store.open_db cfg.Types.db_path in

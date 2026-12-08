@@ -77,6 +77,7 @@ checked first, the flag overrides it.
 | `--s3-url` | `DWITTER_S3_URL` / `AWS_ENDPOINT_URL` | — | Custom S3 endpoint (e.g. Cloudflare R2) |
 | `--s3-region` | `DWITTER_S3_REGION` / `AWS_DEFAULT_REGION` | `us-east-1` | |
 | `--admin-password` | `DWITTER_ADMIN_PASSWORD` | — | See [Authorization](#authorization) |
+| `--api-tokens-file` | `DWITTER_API_TOKENS_FILE` | — | Bearer tokens for bots, see [API tokens](#api-tokens-bots) |
 | `--web-dir` | `DWITTER_WEB_DIR` | `js/dist` | Static file directory |
 | `--paused` | — | — | Start with pipeline paused |
 | `--serve` | `DWITTER_SERVE` | — | Serve-only mode: no pipeline, no LLM required |
@@ -153,6 +154,65 @@ guessed faster than about one per second.
 
 The public feed remains accessible without a password regardless of this
 setting.
+
+### API tokens (bots)
+
+Bots authenticate with `Authorization: Bearer <token>` instead of a login.
+Put tokens in a file, one per line (blank lines and `#` comments are ignored,
+so comment which bot owns which token), and pass it with `--api-tokens-file`
+or `DWITTER_API_TOKENS_FILE`. Tokens shorter than 32 characters are ignored;
+generate one with `openssl rand -hex 32`. A token grants the same rights as an
+admin login. The admin API is open to everyone only when neither a password
+nor any token is configured.
+
+Tokens travel in a header, so expose dwitter to other machines only through a
+TLS-terminating proxy (Caddy, nginx). For the stream, turn the proxy's
+response buffering off (Caddy `flush_interval -1`, nginx `proxy_buffering off`).
+
+## API
+
+The web UI and bots use the same endpoints. Errors are always JSON,
+`{"error": "..."}`, with 400 for bad parameters, 401 without valid
+credentials, 404 for unknown paths, and 500 for server errors.
+
+### Reading (public)
+
+Every item (dweet or synthesis) has the same shape everywhere, including a
+`cursor`: its place in publishing order.
+
+```json
+{"type": "dweet", "id": 2873, "cursor": "1796757698.19188_d2873",
+ "content": "...", "tags": ["..."], "created_at": 1796757698.19,
+ "source_doc": "book.pdf", "doc_id": 329, "diagram": "...", "doc_position": 0.25}
+```
+
+Syntheses have `source_docs` / `doc_ids` (lists) instead of `source_doc` / `doc_id`.
+
+| Endpoint | |
+|---|---|
+| `GET /api/feed` | Newest first, `limit` ≤ 100 (default 20). Page with `before=<cursor>` (older items) or `after=<cursor>` (items published since, **oldest first**). Filters: `type=dweet\|synthesis`, `tags=a,b`, `docs=name,...` |
+| `GET /api/item?type=&id=` | One item |
+| `GET /api/random` | A random item |
+| `GET /api/filter-search?q=` | Doc names and tags matching `q` |
+| `GET /api/stream` | Server-sent events: each newly published item, with its cursor as the event `id`, plus `{"type":"status"}` pings |
+
+**Following the feed without missing anything:** remember the cursor of the
+last item you handled. Reconnect to `/api/stream` with that cursor in the
+`Last-Event-ID` header (browsers' `EventSource` does this automatically):
+everything published since is replayed first, oldest first, then live items
+follow. Polling `GET /api/feed?after=<cursor>` until it returns `[]` works too.
+
+### Admin (session or token)
+
+| Endpoint | |
+|---|---|
+| `GET /api/stats`, `/api/jobs`, `/api/logs`, `/api/leaderboard` | Pipeline status; `/api/jobs` lists docs with their ids |
+| `GET /api/paused`, `POST /api/pause`, `POST /api/resume` | Pause the pipeline |
+| `GET /api/strategy`, `POST /api/strategy?name=` | Scheduling strategy: `spread`, `focused`, `random`, `synthesis` |
+| `POST /api/bump?id=`, `/api/drop?id=`, `/api/reset-boost?id=` | Doc priority (`id` = doc id) |
+| `POST /api/retry[?id=]` | Requeue dead-lettered tasks (of one doc, or all) |
+| `POST /api/flag?id=` | Flag a dweet; the request body is an optional correction |
+| `POST /api/post` | Publish the next queued dweet now |
 
 ## Pipeline strategies
 

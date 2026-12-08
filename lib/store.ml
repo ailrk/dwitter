@@ -1217,12 +1217,80 @@ type feed_item = {
   fi_tags        : string list;
   fi_source_doc  : string;
   fi_source_docs : string list;
-  fi_created_at  : float;
+  fi_doc_ids     : int list;      (* dweet: its doc; synthesis: its source docs *)
+  fi_created_at  : float;         (* for posted dweets: when they were posted *)
   fi_diagram     : string option;
   fi_doc_position: float option;  (* 0.0–1.0 fraction through the doc; None for syntheses *)
 }
 
-let get_feed store ~limit ~offset ~item_type ~tags ~docs =
+(* Position of an item in the feed's publishing order: (created_at, type, id).
+   Posted dweets have created_at = posted_at (see [mark_posted]); type and id
+   break ties, so the order is total and a cursor names exactly one place. *)
+module Cursor = struct
+  type t = float * string * int
+
+  let of_item (fi : feed_item) : t = (fi.fi_created_at, fi.fi_type, fi.fi_id)
+
+  (* "<created_at>_d<id>" / "<created_at>_s<id>"; %.17g round-trips the float *)
+  let to_string ((t, ty, id) : t) =
+    Printf.sprintf "%.17g_%c%d" t (if ty = "synthesis" then 's' else 'd') id
+
+  let of_string s : t option =
+    match String.rindex_opt s '_' with
+    | None -> None
+    | Some i when i + 2 > String.length s - 1 -> None
+    | Some i ->
+      let ty = match s.[i + 1] with 'd' -> Some "dweet" | 's' -> Some "synthesis" | _ -> None in
+      match ty, float_of_string_opt (String.sub s 0 i),
+            int_of_string_opt (String.sub s (i + 2) (String.length s - i - 2)) with
+      | Some ty, Some t, Some id when Float.is_finite t && id > 0 -> Some (t, ty, id)
+      | _ -> None
+
+  let compare = compare
+end
+
+(* One column list for every feed query, decoded by [feed_item_of_row].
+   Tag joins / WHERE clauses are appended after these FROM clauses. *)
+let feed_dweet_select =
+  {|SELECT 'dweet' AS type, d.id AS id, d.content AS content, d.tags AS tags,
+           dc.file_name AS source_doc, '[]' AS source_docs, json_array(d.doc_id) AS doc_ids,
+           d.created_at AS created_at, d.diagram AS diagram, p.chunk_idx AS chunk_idx,
+           (SELECT MAX(p2.chunk_idx)+1 FROM pois p2 WHERE p2.doc_hash=p.doc_hash) AS chunk_total
+    FROM dweets d JOIN docs dc ON dc.id=d.doc_id LEFT JOIN pois p ON p.id=d.poi_id|}
+
+let feed_synth_select () =
+  Printf.sprintf
+    {|SELECT 'synthesis' AS type, s.id AS id, s.content AS content, s.tags AS tags,
+             '' AS source_doc, %s AS source_docs, s.source_doc_ids AS doc_ids,
+             s.created_at AS created_at, s.diagram AS diagram,
+             NULL AS chunk_idx, NULL AS chunk_total
+      FROM syntheses s|} (synth_doc_names "s")
+
+let feed_item_of_row stmt =
+  let doc_position =
+    match Sqlite3.column stmt 9, Sqlite3.column stmt 10 with
+    | Sqlite3.Data.INT idx, Sqlite3.Data.INT total when total > 0L ->
+      Some (Int64.to_float idx /. Int64.to_float total)
+    | _ -> None
+  in
+  {
+    fi_type         = Sqlite3.column_text   stmt 0;
+    fi_id           = Sqlite3.column_int    stmt 1;
+    fi_content      = Sqlite3.column_text   stmt 2;
+    fi_tags         = tags_of_json  (Sqlite3.column_text stmt 3);
+    fi_source_doc   = Sqlite3.column_text   stmt 4;
+    fi_source_docs  = tags_of_json  (Sqlite3.column_text stmt 5);
+    fi_doc_ids      = pois_of_json  (Sqlite3.column_text stmt 6);
+    fi_created_at   = Sqlite3.column_double stmt 7;
+    fi_diagram      = col_diagram           stmt 8;
+    fi_doc_position = doc_position;
+  }
+
+(* Posted items, newest first.  [cursor]:
+   - [`Before c]: items older than c, newest first (paging back);
+   - [`After c]:  items newer than c, OLDEST first (catching up in order);
+   - [None]: from the newest, skipping [offset] (the web UI's paging). *)
+let get_feed store ?cursor ~limit ~offset ~item_type ~tags ~docs () =
   (* Each tag becomes a JOIN against the indexed junction table — O(log n) per tag
      instead of a full-scan json_each correlated subquery. *)
   let dweet_tag_joins =
@@ -1249,26 +1317,25 @@ let get_feed store ~limit ~offset ~item_type ~tags ~docs =
   in
   let dweet_q = match item_type with
     | Some "synthesis" -> None
-    | _ -> Some (Printf.sprintf
-        {|SELECT 'dweet',d.id,d.content,d.tags,dc.file_name,'[]',d.created_at,d.diagram,
-                 p.chunk_idx,
-                 (SELECT MAX(p2.chunk_idx)+1 FROM pois p2 WHERE p2.doc_hash=p.doc_hash)
-          FROM dweets d JOIN docs dc ON dc.id=d.doc_id LEFT JOIN pois p ON p.id=d.poi_id %s
-          WHERE d.status='posted'%s|}
-        dweet_tag_joins dweet_doc_clause)
+    | _ -> Some (Printf.sprintf "%s %s WHERE d.status='posted'%s"
+                   feed_dweet_select dweet_tag_joins dweet_doc_clause)
   in
   let synth_q = match item_type with
     | Some "dweet" -> None
-    | _ -> Some (Printf.sprintf
-        {|SELECT 'synthesis',s.id,s.content,s.tags,'',%s,s.created_at,s.diagram,NULL,NULL
-          FROM syntheses s %s WHERE 1=1%s|}
-        (synth_doc_names "s") synth_tag_joins synth_doc_clause)
+    | _ -> Some (Printf.sprintf "%s %s WHERE 1=1%s"
+                   (feed_synth_select ()) synth_tag_joins synth_doc_clause)
   in
   let parts = List.filter_map Fun.id [dweet_q; synth_q] in
   if parts = [] then []
   else
-    let sql = String.concat " UNION ALL " parts
-              ^ " ORDER BY created_at DESC LIMIT ? OFFSET ?" in
+    let where, order = match cursor with
+      | None            -> "",                                          "DESC"
+      | Some (`Before _) -> " WHERE (created_at, type, id) < (?, ?, ?)", "DESC"
+      | Some (`After _)  -> " WHERE (created_at, type, id) > (?, ?, ?)", "ASC"
+    in
+    let sql = Printf.sprintf
+        "SELECT * FROM (%s)%s ORDER BY created_at %s, type %s, id %s LIMIT ? OFFSET ?"
+        (String.concat " UNION ALL " parts) where order order order in
     let stmt = Sqlite3.prepare store.db sql in
     let pos  = ref 1 in
     let bind_part () =
@@ -1280,92 +1347,41 @@ let get_feed store ~limit ~offset ~item_type ~tags ~docs =
     (match item_type with
     | Some _ -> bind_part ()
     | None   -> bind_part (); bind_part ());
+    (match cursor with
+     | Some (`Before (t, ty, id) | `After (t, ty, id)) ->
+       Sqlite3.bind_double stmt !pos t  |> ignore; incr pos;
+       Sqlite3.bind_text   stmt !pos ty |> ignore; incr pos;
+       Sqlite3.bind_int    stmt !pos id |> ignore; incr pos
+     | None -> ());
     Sqlite3.bind_int stmt !pos limit  |> ignore; incr pos;
     Sqlite3.bind_int stmt !pos offset |> ignore;
     let rows = ref [] in
     while Sqlite3.step stmt = Sqlite3.Rc.ROW do
-      let doc_position =
-        match Sqlite3.column stmt 8, Sqlite3.column stmt 9 with
-        | Sqlite3.Data.INT idx, Sqlite3.Data.INT total when total > 0L ->
-          Some (Int64.to_float idx /. Int64.to_float total)
-        | _ -> None
-      in
-      rows := {
-        fi_type        = Sqlite3.column_text   stmt 0;
-        fi_id          = Sqlite3.column_int    stmt 1;
-        fi_content     = Sqlite3.column_text   stmt 2;
-        fi_tags        = tags_of_json  (Sqlite3.column_text stmt 3);
-        fi_source_doc  = Sqlite3.column_text   stmt 4;
-        fi_source_docs = tags_of_json  (Sqlite3.column_text stmt 5);
-        fi_created_at  = Sqlite3.column_double stmt 6;
-        fi_diagram     = col_diagram           stmt 7;
-        fi_doc_position = doc_position;
-      } :: !rows
+      rows := feed_item_of_row stmt :: !rows
     done;
     Sqlite3.finalize stmt |> ignore;
     List.rev !rows
 
-let random_feed_item store =
-  let sql = Printf.sprintf {|
-    SELECT type, id, content, tags, source_doc, source_docs, created_at, diagram FROM (
-      SELECT 'dweet' AS type, d.id, d.content, d.tags, dc.file_name AS source_doc,
-             '[]' AS source_docs, d.created_at, d.diagram
-      FROM dweets d JOIN docs dc ON dc.id = d.doc_id WHERE d.status = 'posted'
-      UNION ALL
-      SELECT 'synthesis', s.id, s.content, s.tags, '' AS source_doc, %s AS source_docs,
-             s.created_at, s.diagram
-      FROM syntheses s
-    ) ORDER BY RANDOM() LIMIT 1
-  |} (synth_doc_names "s") in
+let first_feed_row store sql bind =
   let stmt = Sqlite3.prepare store.db sql in
+  bind stmt;
   let result =
-    if Sqlite3.step stmt = Sqlite3.Rc.ROW then
-      Some {
-        fi_type        = Sqlite3.column_text   stmt 0;
-        fi_id          = Sqlite3.column_int    stmt 1;
-        fi_content     = Sqlite3.column_text   stmt 2;
-        fi_tags        = tags_of_json  (Sqlite3.column_text stmt 3);
-        fi_source_doc  = Sqlite3.column_text   stmt 4;
-        fi_source_docs = tags_of_json  (Sqlite3.column_text stmt 5);
-        fi_created_at  = Sqlite3.column_double stmt 6;
-        fi_diagram     = col_diagram           stmt 7;
-        fi_doc_position = None;
-      }
-    else None
-  in
+    if Sqlite3.step stmt = Sqlite3.Rc.ROW then Some (feed_item_of_row stmt) else None in
   Sqlite3.finalize stmt |> ignore;
   result
 
+let random_feed_item store =
+  first_feed_row store
+    (Printf.sprintf "SELECT * FROM (%s WHERE d.status = 'posted' UNION ALL %s) ORDER BY RANDOM() LIMIT 1"
+       feed_dweet_select (feed_synth_select ()))
+    ignore
+
 let get_item_by_id store id item_type =
   let sql = match item_type with
-    | "synthesis" ->
-      Printf.sprintf
-        {|SELECT 'synthesis', s.id, s.content, s.tags, '', %s, s.created_at, s.diagram
-          FROM syntheses s WHERE s.id = ? LIMIT 1|} (synth_doc_names "s")
-    | _ ->
-      {|SELECT 'dweet', d.id, d.content, d.tags, dc.file_name, '[]', d.created_at, d.diagram
-        FROM dweets d JOIN docs dc ON dc.id = d.doc_id
-        WHERE d.id = ? AND d.status = 'posted' LIMIT 1|}
+    | "synthesis" -> feed_synth_select () ^ " WHERE s.id = ? LIMIT 1"
+    | _           -> feed_dweet_select ^ " WHERE d.id = ? AND d.status = 'posted' LIMIT 1"
   in
-  let stmt = Sqlite3.prepare store.db sql in
-  Sqlite3.bind_int stmt 1 id |> ignore;
-  let result =
-    if Sqlite3.step stmt = Sqlite3.Rc.ROW then
-      Some {
-        fi_type        = Sqlite3.column_text   stmt 0;
-        fi_id          = Sqlite3.column_int    stmt 1;
-        fi_content     = Sqlite3.column_text   stmt 2;
-        fi_tags        = tags_of_json  (Sqlite3.column_text stmt 3);
-        fi_source_doc  = Sqlite3.column_text   stmt 4;
-        fi_source_docs = tags_of_json  (Sqlite3.column_text stmt 5);
-        fi_created_at  = Sqlite3.column_double stmt 6;
-        fi_diagram     = col_diagram           stmt 7;
-        fi_doc_position = None;
-      }
-    else None
-  in
-  Sqlite3.finalize stmt |> ignore;
-  result
+  first_feed_row store sql (fun stmt -> Sqlite3.bind_int stmt 1 id |> ignore)
 
 type stats = {
   doc_total      : int;

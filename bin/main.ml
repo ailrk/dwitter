@@ -19,6 +19,7 @@ let s3_url_ref             = ref (getenv "DWITTER_S3_URL"
 let s3_region_ref          = ref (getenv "DWITTER_S3_REGION"
                                    (getenv "AWS_DEFAULT_REGION" "us-east-1"))
 let admin_password_ref     = ref (getenv "DWITTER_ADMIN_PASSWORD" "")
+let api_tokens_file_ref    = ref (getenv "DWITTER_API_TOKENS_FILE" "")
 let web_dir_ref            = ref (getenv "DWITTER_WEB_DIR" "js/dist")
 let debug_path_ref         = ref ""
 let paused_ref             = ref false
@@ -40,6 +41,27 @@ let read_prompt_file path default =
       really_input ic s 0 n;
       close_in ic;
       String.trim (Bytes.to_string s)
+
+(* API tokens for bots: one per line; blank lines and "#" comments ignored
+   (use a comment to note which bot a token belongs to).  A configured file
+   that can't be read is fatal: silently running without tokens could leave
+   the admin API open. *)
+let min_token_length = 32
+
+let read_api_tokens path =
+  if path = "" then []
+  else
+    match In_channel.with_open_text path In_channel.input_lines with
+    | exception Sys_error e ->
+      Printf.eprintf "Error: cannot read API tokens file: %s\n%!" e; exit 1
+    | lines ->
+      lines
+      |> List.map String.trim
+      |> List.filter (fun l -> l <> "" && l.[0] <> '#')
+      |> List.filter (fun t ->
+           String.length t >= min_token_length
+           || (Printf.eprintf "Warning: ignoring API token shorter than %d characters\n%!"
+                 min_token_length; false))
 
 let parse_lang_map s =
   try
@@ -71,6 +93,7 @@ let () = Arg.parse [
   flag "--watch-dir"        (Arg.String (fun v -> watch_dir_ref       := v)) " Local PDF directory [DWITTER_WATCH_DIR, default _cache/docs]";
   flag "--web-dir"          (Arg.String (fun v -> web_dir_ref         := v)) " Static files directory [DWITTER_WEB_DIR, default js/dist]";
   flag "--admin-password"   (Arg.String (fun v -> admin_password_ref  := v)) " Admin password [DWITTER_ADMIN_PASSWORD]";
+  flag "--api-tokens-file"  (Arg.String (fun v -> api_tokens_file_ref := v)) " File of bearer tokens for bots, one per line [DWITTER_API_TOKENS_FILE]";
   flag "--embed-model"      (Arg.String (fun v -> embed_model_ref     := v)) " Embed model [DWITTER_EMBED_MODEL, default nomic-embed-text]";
   flag "--ocr-model"        (Arg.String (fun v -> ocr_model_ref       := v)) " Vision model for scanned PDFs [DWITTER_OCR_MODEL, default glm-ocr:latest]";
   flag "--local-concurrency" (Arg.Int   (fun v -> local_concurrency_ref := v)) " Parallel non-LLM tasks: text extraction, page rendering [DWITTER_LOCAL_CONCURRENCY, default 2]";
@@ -259,8 +282,10 @@ let () = Eio_main.run @@ fun env ->
     ref (Store.get_all_boosts server_store
          |> List.map (fun (id, v) -> (id, if v < 0 then "up" else "down"))) in
 
-  let on_post      d = Server.broadcast broker (Server.dweet_event_json d) in
-  let on_synthesis s = Server.broadcast broker (Server.synthesis_event_json s) in
+  let on_post (d : Types.dweet) =
+    Server.broadcast_item broker store ~item_type:"dweet" d.id in
+  let on_synthesis (s : Types.synthesis) =
+    Server.broadcast_item broker store ~item_type:"synthesis" s.id in
 
   let ctl = Types.{
     paused; commands = Eio.Stream.create 1024;
@@ -297,6 +322,7 @@ let () = Eio_main.run @@ fun env ->
     store = server_store; broker; filter_cache; status_cache; ctl; boosts_state;
     get_logs; post_now; serve_mode = !serve_ref;
     web_dir = !web_dir_ref; admin_password = cfg.Types.admin_password;
+    api_tokens = read_api_tokens !api_tokens_file_ref;
     sessions = Server.Sessions.create ();
   } in
 
