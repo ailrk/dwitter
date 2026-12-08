@@ -707,17 +707,23 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : T
   let watcher () =
     let known = Hashtbl.create 64 in
     let rec loop () =
-      let ids     = backend.Backend.list_docs () in
-      let new_ids = List.filter (fun id -> not (Hashtbl.mem known id)) ids in
+      let entries = match backend.Backend.list_docs () with
+        | es -> es
+        | exception (Eio.Cancel.Cancelled _ as e) -> raise e
+        | exception exn ->
+          log ~log_fn "(watcher)" "list" (Printf.sprintf "ERROR: %s" (Printexc.to_string exn));
+          []
+      in
+      let new_ids = List.filter (fun (e : Backend.entry) -> not (Hashtbl.mem known e.id)) entries in
       if not !(ctl.paused) then begin
         (* One unreadable / vanished file must not take down the watcher (and
            with it every worker): log it and retry on the next scan. *)
-        let scan_one id =
-          let path = backend.Backend.fetch_doc id in
+        let scan_one (e : Backend.entry) =
+          let path = backend.Backend.fetch_doc e in
           if not (Sys.file_exists path) then
             failwith "fetch failed"
           else
-          let doc  = { file_name = Filename.basename path
+          let doc  = { file_name = Filename.basename e.id
                      ; file_path = path
                      ; hash      = hash_file path } in
           let renamed = Store.insert_doc store doc in
@@ -737,12 +743,12 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : T
               log ~log_fn doc.file_name "queued" (fmt_size size)
             end)
         in
-        List.iter (fun id ->
-          match scan_one id with
-          | () -> Hashtbl.replace known id ()
+        List.iter (fun (e : Backend.entry) ->
+          match scan_one e with
+          | () -> Hashtbl.replace known e.id ()
           | exception (Eio.Cancel.Cancelled _ as e) -> raise e
           | exception exn ->
-            log ~log_fn (Filename.basename id) "watcher"
+            log ~log_fn (Filename.basename e.id) "watcher"
               (Printf.sprintf "skipped, will retry: %s" (Printexc.to_string exn))
         ) new_ids;
         (* Drain bump/drop/reset requests *)

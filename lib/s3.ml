@@ -168,26 +168,37 @@ let endpoint_host ~base_url ~bucket:_ ~region =
 
 (* --- Public API --- *)
 
+(* All (key, etag) pairs under [prefix], following continuation tokens.
+   Raises on any failure: an incomplete listing must never be mistaken for
+   "these objects were deleted". *)
 let list_objects ~env ~base_url ~bucket ~prefix ~region ~access_key ~secret_key =
-  let datetime = utc_datetime () in
   let (url, host) = endpoint_host ~base_url ~bucket ~region in
   let path = "/" ^ bucket ^ "/" in
-  let qp   = [("list-type", "2"); ("prefix", prefix)] in
-  let hdrs = auth_headers ~access_key ~secret_key ~region ~host ~datetime ~path
-               ~query_params:qp in
-  let qs   = List.map (fun (k, v) -> url_encode k ^ "=" ^ url_encode v) qp
+  let first xs = match xs with x :: _ -> x | [] -> "" in
+  let rec page token acc =
+    let qp = [("list-type", "2"); ("prefix", prefix)]
+             @ (match token with Some t -> [("continuation-token", t)] | None -> []) in
+    let qp = List.sort compare qp in  (* SigV4 wants sorted query params *)
+    let hdrs = auth_headers ~access_key ~secret_key ~region ~host
+                 ~datetime:(utc_datetime ()) ~path ~query_params:qp in
+    let qs = List.map (fun (k, v) -> url_encode k ^ "=" ^ url_encode v) qp
              |> String.concat "&" in
-  match Http_client.get ~env ~base_url:url ~path:(path ^ "?" ^ qs) ~headers:hdrs with
-  | exception exn ->
-    Printf.eprintf "[s3] list %s/%s: %s\n%!" bucket prefix (Printexc.to_string exn);
-    []
-  | (status, body) when status <> 200 ->
-    Printf.eprintf "[s3] list %s/%s: HTTP %d\n%s\n%!" bucket prefix status
-      (if String.length body > 300 then String.sub body 0 300 else body);
-    []
-  | (_, body) ->
-    extract_xml_all "Key" body
-    |> List.filter (fun k -> Filename.check_suffix k ".pdf")
+    match Http_client.get ~env ~base_url:url ~path:(path ^ "?" ^ qs) ~headers:hdrs with
+    | (status, body) when status <> 200 ->
+      failwith (Printf.sprintf "S3 list %s/%s: HTTP %d %s" bucket prefix status
+        (if String.length body > 300 then String.sub body 0 300 else body))
+    | (_, body) ->
+      let objs = extract_xml_all "Contents" body |> List.map (fun c ->
+        (first (extract_xml_all "Key" c), first (extract_xml_all "ETag" c))) in
+      let acc = List.rev_append objs acc in
+      if first (extract_xml_all "IsTruncated" body) = "true" then
+        match extract_xml_all "NextContinuationToken" body with
+        | t :: _ -> page (Some t) acc
+        | []     -> failwith "S3 list: truncated without continuation token"
+      else List.rev acc
+  in
+  page None []
+  |> List.filter (fun (k, _) -> Filename.check_suffix k ".pdf")
 
 let get_object ~env ~base_url ~bucket ~key ~region ~access_key ~secret_key ~dest_path =
   let datetime = utc_datetime () in
@@ -196,11 +207,12 @@ let get_object ~env ~base_url ~bucket ~key ~region ~access_key ~secret_key ~dest
   let hdrs = auth_headers ~access_key ~secret_key ~region ~host ~datetime ~path
                ~query_params:[] in
   match Http_client.get ~env ~base_url:url ~path ~headers:hdrs with
-  | exception exn ->
-    Printf.eprintf "[s3] get %s: %s\n%!" key (Printexc.to_string exn)
   | (status, _) when status <> 200 ->
-    Printf.eprintf "[s3] get %s: HTTP %d\n%!" key status
+    failwith (Printf.sprintf "S3 get %s: HTTP %d" key status)
   | (_, body) ->
-    let oc = open_out_bin dest_path in
-    output_string oc body;
-    close_out oc
+    (* write-then-rename: a failed download never leaves a partial file
+       that would later be mistaken for the object *)
+    let tmp = dest_path ^ ".part" in
+    let oc = open_out_bin tmp in
+    Fun.protect ~finally:(fun () -> close_out_noerr oc) (fun () -> output_string oc body);
+    Sys.rename tmp dest_path
