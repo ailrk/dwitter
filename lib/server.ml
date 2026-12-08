@@ -32,6 +32,37 @@ type broker = {
 
 let subscriber_capacity = 64
 
+(* Admin login sessions: one random token per login, expiring after [ttl]
+   and revoked on logout.  Login attempts are serialised and each failure
+   costs a second, capping password guessing at ~1/s. *)
+module Sessions = struct
+  type t = {
+    tokens     : (string, float) Hashtbl.t;   (* token -> expiry (unix time) *)
+    login_lock : Eio.Mutex.t;
+  }
+
+  let ttl = 24. *. 3600.
+
+  let create () = { tokens = Hashtbl.create 8; login_lock = Eio.Mutex.create () }
+
+  let prune t =
+    let now = Unix.gettimeofday () in
+    Hashtbl.filter_map_inplace (fun _ exp -> if exp > now then Some exp else None) t.tokens
+
+  let start t =
+    prune t;
+    let token = Util.random_hex 32 in
+    Hashtbl.replace t.tokens token (Unix.gettimeofday () +. ttl);
+    token
+
+  let valid t token =
+    match Hashtbl.find_opt t.tokens token with
+    | Some exp -> exp > Unix.gettimeofday ()
+    | None     -> false
+
+  let revoke t token = Hashtbl.remove t.tokens token
+end
+
 type ctx = {
   store          : Store.t;
   broker         : broker;
@@ -44,7 +75,7 @@ type ctx = {
   serve_mode     : bool;
   web_dir        : string;
   admin_password : string;
-  session_token  : string;
+  sessions       : Sessions.t;
 }
 
 let make_broker () = { subs = []; mutex = Eio.Mutex.create () }
@@ -114,11 +145,18 @@ let ct_equal a b =
     String.iteri (fun i c -> r := !r lor (Char.code c lxor Char.code b.[i])) a;
     !r = 0
 
-let is_authed ~session_token (req : Http_server.request) =
-  session_token = "" ||
+let is_authed ~admin_password ~sessions (req : Http_server.request) =
+  admin_password = "" ||
   (match get_cookie req "authId" with
-   | Some v -> ct_equal v session_token
-   | None   -> false)
+   | Some token -> Sessions.valid sessions token
+   | None       -> false)
+
+(* Behind a TLS-terminating proxy the cookie must be Secure. *)
+let cookie_attrs (req : Http_server.request) =
+  "HttpOnly; Path=/; SameSite=Strict"
+  ^ (match List.assoc_opt "x-forwarded-proto" req.headers with
+     | Some p when String.lowercase_ascii (String.trim p) = "https" -> "; Secure"
+     | _ -> "")
 
 let check_password ~stored_hash submitted =
   (* stored_hash is "<hex_salt>:<hex_sha256>" produced at startup *)
@@ -130,7 +168,7 @@ let check_password ~stored_hash submitted =
     let actual = Digestif.SHA256.(to_hex (digest_string (salt ^ submitted))) in
     ct_equal actual expected
 
-let handle_login ~admin_password ~session_token flow (req : Http_server.request) =
+let handle_login ~env ~admin_password ~sessions flow (req : Http_server.request) =
   if admin_password = "" then
     Http_server.write_redirect flow "/admin"
   else
@@ -144,15 +182,20 @@ let handle_login ~admin_password ~session_token flow (req : Http_server.request)
                  Http_server.url_decode (String.sub s (i+1) (String.length s - i - 1))))
     in
     let submitted = List.assoc_opt "password" pairs |> Option.value ~default:"" in
-    if check_password ~stored_hash:admin_password submitted then
+    let ok = with_mutex sessions.Sessions.login_lock (fun () ->
+      let ok = check_password ~stored_hash:admin_password submitted in
+      if not ok then Eio.Time.sleep (Eio.Stdenv.clock env) 1.0;
+      ok) in
+    if ok then
       Http_server.write_response flow 302 ""
         ~headers:[ "Location",   "/admin"
-                 ; "Set-Cookie", Printf.sprintf
-                     "authId=%s; HttpOnly; Path=/; SameSite=Strict" session_token ]
+                 ; "Set-Cookie", Printf.sprintf "authId=%s; %s"
+                     (Sessions.start sessions) (cookie_attrs req) ]
     else
       Http_server.write_redirect flow "/login?error=1"
 
-let handle_logout flow =
+let handle_logout ~sessions flow (req : Http_server.request) =
+  Option.iter (Sessions.revoke sessions) (get_cookie req "authId");
   Http_server.write_response flow 302 ""
     ~headers:[ "Location",   "/"
              ; "Set-Cookie", "authId=; HttpOnly; Path=/; Max-Age=0" ]
@@ -581,7 +624,7 @@ let handle_static ~env ~web_dir flow path =
     Http_server.write_response flow 404 "Not Found"
 
 let make_handler ~env (c : ctx) flow (req : Http_server.request) =
-  let authed      = is_authed ~session_token:c.session_token req in
+  let authed      = is_authed ~admin_password:c.admin_password ~sessions:c.sessions req in
   let deny_api  () = Http_server.write_json     flow 401 {|{"error":"unauthorized"}|} in
   let deny_page () = Http_server.write_redirect flow "/login" in
   let guard_api  f = if authed then f () else deny_api  () in
@@ -595,8 +638,8 @@ let make_handler ~env (c : ctx) flow (req : Http_server.request) =
   | "GET",  "/api/filter-search" -> handle_filter_search ~store:c.store ~filter_cache:c.filter_cache flow req
   (* Auth *)
   | "GET",  "/login"            -> handle_static       ~env ~web_dir:c.web_dir flow "/login.html"
-  | "POST", "/api/login"        -> handle_login        ~admin_password:c.admin_password ~session_token:c.session_token flow req
-  | "POST", "/api/logout"       -> handle_logout       flow
+  | "POST", "/api/login"        -> handle_login        ~env ~admin_password:c.admin_password ~sessions:c.sessions flow req
+  | "POST", "/api/logout"       -> handle_logout       ~sessions:c.sessions flow req
   (* Admin page *)
   | "GET",  "/admin"            -> guard_page (fun () -> handle_static ~env ~web_dir:c.web_dir flow "/admin.html")
   | "GET",  "/admin.html"       -> guard_page (fun () -> handle_static ~env ~web_dir:c.web_dir flow "/admin.html")

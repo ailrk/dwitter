@@ -142,8 +142,14 @@ By default the feed (`/`) and admin (`/admin`) are both public.
 
 Set `--admin-password` (or `DWITTER_ADMIN_PASSWORD`) to protect the admin panel.
 The password is hashed with a random salt on startup; the plaintext is never
-kept in memory. A session token is issued on login and stored in
-`sessionStorage`, so it lasts until the tab is closed.
+kept in memory.
+
+Each login gets its own random session token in an `HttpOnly`,
+`SameSite=Strict` cookie that lasts until the browser is closed. Sessions
+expire server-side after 24 hours, and logging out revokes the session. Behind
+a TLS-terminating proxy that sets `X-Forwarded-Proto: https`, the cookie is
+also marked `Secure`. Failed logins cost a second each, so passwords can't be
+guessed faster than about one per second.
 
 The public feed remains accessible without a password regardless of this
 setting.

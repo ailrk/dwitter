@@ -187,13 +187,13 @@ let run_debug ~env ~cfg path =
 (* ---- Normal server startup ---- *)
 
 let () = Eio_main.run @@ fun env ->
+  Random.self_init ();   (* for the Random scheduling strategy; secrets use /dev/urandom *)
   Eio.Switch.run @@ fun sw ->
   let is_debug = !debug_path_ref <> "" in
   (* Hash the password immediately; store only salt:hash *)
   let hash_password plaintext =
     if plaintext = "" then "" else begin
-      Random.self_init ();
-      let salt = Printf.sprintf "%08x%08x" (Random.bits ()) (Random.bits ()) in
+      let salt = Util.random_hex 16 in
       let hash = Digestif.SHA256.(to_hex (digest_string (salt ^ plaintext))) in
       salt ^ ":" ^ hash
     end
@@ -295,19 +295,12 @@ let () = Eio_main.run @@ fun env ->
 
   let post_now () = Poster.post_one ~store ~on_post poster in
 
-  let session_token =
-    if cfg.Types.admin_password = "" then ""
-    else begin
-      Random.self_init ();
-      Printf.sprintf "%08x%08x%08x%08x"
-        (Random.bits ()) (Random.bits ()) (Random.bits ()) (Random.bits ())
-    end
-  in
 
   let ctx = Server.{
     store = server_store; broker; filter_cache; status_cache; ctl; boosts_state;
     get_logs; post_now; serve_mode = !serve_ref;
-    web_dir = !web_dir_ref; admin_password = cfg.Types.admin_password; session_token;
+    web_dir = !web_dir_ref; admin_password = cfg.Types.admin_password;
+    sessions = Server.Sessions.create ();
   } in
 
   Eio.Fiber.fork ~sw (fun () ->
