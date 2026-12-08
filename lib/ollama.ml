@@ -4,7 +4,7 @@ let embed ~env ~base_url ~model text =
     ("prompt", `String text);
   ] |> Yojson.Basic.to_string
   in
-  match Http_client.post ~env ~base_url ~path:"/api/embeddings" ~body:payload with
+  match Http_client.post ~env ~base_url ~path:"/api/embeddings" ~headers:[] ~body:payload with
   | exception (Eio.Cancel.Cancelled _ as e) -> raise e
   | exception exn -> Error (Printexc.to_string exn)
   | response ->
@@ -42,7 +42,7 @@ let generate ~env ~base_url opts =
     ("stream", `Bool opts.stream);
   ] |> Yojson.Basic.to_string
   in
-  match Http_client.post ~env ~base_url ~path:"/api/generate" ~body:payload with
+  match Http_client.post ~env ~base_url ~path:"/api/generate" ~headers:[] ~body:payload with
   | exception (Eio.Cancel.Cancelled _ as e) -> raise e
   | exception exn -> Error (Printexc.to_string exn)
   | text ->
@@ -62,7 +62,7 @@ let chat ~env ~base_url ~model messages =
     ("stream",   `Bool false);
   ] |> Yojson.Basic.to_string
   in
-  match Http_client.post ~env ~base_url ~path:"/api/chat" ~body:payload with
+  match Http_client.post ~env ~base_url ~path:"/api/chat" ~headers:[] ~body:payload with
   | exception (Eio.Cancel.Cancelled _ as e) -> raise e
   | exception exn -> Error (Printexc.to_string exn)
   | text ->
@@ -127,7 +127,7 @@ let chat_json ~env ~base_url ~model ~temperature ~verbose ~on_token messages =
         (Printexc.to_string exn)
         (if String.length line > 120 then String.sub line 0 120 ^ "..." else line))
   in
-  (match Http_client.post_stream ~env ~base_url ~path:"/api/chat"
+  (match Http_client.post_stream ~env ~base_url ~path:"/api/chat" ~headers:[]
            ~body:payload ~on_line with
   | exception (Eio.Cancel.Cancelled _ as e) -> raise e
   | exception exn -> Error (Printexc.to_string exn)

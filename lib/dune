@@ -10,6 +10,7 @@
   base64
   digestif
   ssl
+  cstruct
   sqlite3
   str)
  (preprocess

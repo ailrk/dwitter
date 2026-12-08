@@ -1,31 +1,46 @@
-(* Minimal HTTP client over raw eio TCP.
-   Only supports POST with a string body to http://host:port paths.
-   No HTTPS, no redirects. *)
+(* Minimal HTTP/1.1 client over Eio, for http:// and https:// URLs.
+   One request per connection (Connection: close); chunked responses are
+   decoded.  TLS uses ocaml-ssl wrapped as an Eio flow, so plain and TLS
+   connections share the same request/response code.  No redirects. *)
 
-let parse_base_url url =
-  let https, without_scheme =
+type url = {
+  https  : bool;
+  host   : string;
+  port   : int;
+  prefix : string;   (* path component of the base URL, e.g. "/v1"; "" if none *)
+}
+
+let parse_url url =
+  let https, rest =
     if String.length url >= 8 && String.sub url 0 8 = "https://"
     then true,  String.sub url 8 (String.length url - 8)
     else if String.length url >= 7 && String.sub url 0 7 = "http://"
     then false, String.sub url 7 (String.length url - 7)
     else false, url
   in
-  let default_port = if https then 443 else 80 in
-  (* ignore any path component, e.g. "host:11434/" *)
-  let authority = match String.index_opt without_scheme '/' with
-    | Some i -> String.sub without_scheme 0 i
-    | None   -> without_scheme
+  let authority, prefix = match String.index_opt rest '/' with
+    | Some i -> String.sub rest 0 i, String.sub rest i (String.length rest - i)
+    | None   -> rest, ""
   in
-  match String.split_on_char ':' authority with
-  | [host; port_s] ->
-    (match int_of_string_opt port_s with
-     | Some p -> host, p
-     | None   -> failwith ("Malformed port in URL: " ^ url))
-  | [host]         -> host, default_port
-  | _              -> failwith ("Malformed URL: " ^ url)
+  (* "/v1/" and "/v1" are the same prefix *)
+  let prefix =
+    if String.length prefix > 0 && prefix.[String.length prefix - 1] = '/'
+    then String.sub prefix 0 (String.length prefix - 1) else prefix in
+  let default_port = if https then 443 else 80 in
+  let host, port = match String.split_on_char ':' authority with
+    | [host; port_s] ->
+      (match int_of_string_opt port_s with
+       | Some p -> host, p
+       | None   -> failwith ("Malformed port in URL: " ^ url))
+    | [host] -> host, default_port
+    | _      -> failwith ("Malformed URL: " ^ url)
+  in
+  { https; host; port; prefix }
 
-let is_https url =
-  String.length url >= 8 && String.sub url 0 8 = "https://"
+(* (host, port) of a base URL; the path component is ignored. *)
+let parse_base_url url = let u = parse_url url in u.host, u.port
+
+let is_https url = (parse_url url).https
 
 exception Http_error of int * string
 
@@ -33,271 +48,256 @@ let () = Printexc.register_printer (function
   | Http_error (code, body) -> Some (Printf.sprintf "HTTP %d: %s" code body)
   | _ -> None)
 
-(* Read the status line, return the status code (0 if unparseable). *)
+let truncate n s = if String.length s > n then String.sub s 0 n else s
+
+(* --- Connecting --- *)
+
+let resolve host =
+  Eio_unix.run_in_systhread (fun () ->
+    Unix.getaddrinfo host "" [Unix.AI_SOCKTYPE Unix.SOCK_STREAM;
+                              Unix.AI_FAMILY   Unix.PF_INET])
+  |> List.filter_map (function
+    | { Unix.ai_addr = Unix.ADDR_INET (a, _); _ } -> Some a
+    | _ -> None)
+
+(* Try each resolved address; re-raise the last connect error. *)
+let connect_any host connect_one =
+  let rec go last = function
+    | [] ->
+      (match last with
+       | Some e -> raise e
+       | None   -> failwith ("Cannot resolve host: " ^ host))
+    | a :: rest ->
+      match connect_one a with
+      | flow -> flow
+      | exception (Eio.Cancel.Cancelled _ as e) -> raise e
+      | exception e -> go (Some e) rest
+  in
+  go None (resolve host)
+
+let tcp_connect ~sw ~env host port =
+  connect_any host (fun a ->
+    let raw = Unix.string_of_inet_addr a |> String.split_on_char '.'
+              |> List.map (fun n -> Char.chr (int_of_string n))
+              |> List.to_seq |> String.of_seq in
+    (Eio.Net.connect ~sw (Eio.Stdenv.net env)
+       (`Tcp (Eio.Net.Ipaddr.of_raw raw, port)) :> Eio.Flow.two_way_ty Eio.Resource.t))
+
+(* TLS over a blocking Unix socket; every SSL call runs in a systhread so
+   the event loop never blocks.  Exposed as an Eio two-way flow. *)
+module Tls_flow = struct
+  type t = { ssl : Ssl.socket }
+
+  let read_methods = []
+
+  let single_read t buf =
+    let len = Cstruct.length buf in
+    let n = Eio_unix.run_in_systhread (fun () ->
+      let b = Bytes.create len in
+      match Ssl.read t.ssl b 0 len with
+      | n -> Cstruct.blit_from_bytes b 0 buf 0 n; n
+      | exception Ssl.Read_error (Ssl.Error_zero_return | Ssl.Error_syscall) -> 0)
+    in
+    if n = 0 then raise End_of_file else n
+
+  let single_write t bufs =
+    let s = Cstruct.copyv bufs in
+    Eio_unix.run_in_systhread (fun () ->
+      let b = Bytes.unsafe_of_string s in
+      let rec go off =
+        if off < Bytes.length b then
+          go (off + Ssl.write t.ssl b off (Bytes.length b - off))
+      in
+      go 0);
+    String.length s
+
+  let copy t ~src = Eio.Flow.Pi.simple_copy ~single_write t ~src
+  let shutdown _ _ = ()
+end
+
+let tls_handler = Eio.Flow.Pi.two_way (module Tls_flow)
+
+let ssl_context = lazy (
+  Ssl.init ();
+  let ctx = Ssl.create_context Ssl.TLSv1_2 Ssl.Client_context in
+  Ssl.set_verify ctx [Ssl.Verify_peer] None;
+  (* Nix-style environments point at the CA bundle through these. *)
+  let bundle = List.find_map (fun v ->
+    match Sys.getenv_opt v with Some f when Sys.file_exists f -> Some f | _ -> None)
+    ["SSL_CERT_FILE"; "NIX_SSL_CERT_FILE"] in
+  (match bundle with
+   | Some f -> Ssl.load_verify_locations ctx f ""
+   | None   -> ignore (Ssl.set_default_verify_paths ctx));
+  ctx)
+
+let tls_connect ~sw host port =
+  let ctx = Lazy.force ssl_context in
+  connect_any host (fun a ->
+    let ssl = Eio_unix.run_in_systhread (fun () ->
+      let sock = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+      try
+        Unix.connect sock (Unix.ADDR_INET (a, port));
+        let ssl = Ssl.embed_socket sock ctx in
+        Ssl.set_client_SNI_hostname ssl host;
+        Ssl.set_host ssl host;   (* verify the certificate is for [host] *)
+        (try Ssl.connect ssl with Ssl.Connection_error _ ->
+           (* OpenSSL's error text is often empty; the verify result says why
+              (e.g. 10 = expired, 62 = hostname mismatch; see `man openssl-verify`) *)
+           failwith (Printf.sprintf "TLS handshake with %s failed (certificate verify result %d)"
+                       host (Ssl.get_verify_result ssl)));
+        ssl
+      with e -> Unix.close sock; raise e)
+    in
+    Eio.Switch.on_release sw (fun () ->
+      (try Ssl.shutdown ssl with _ -> ());
+      Unix.close (Ssl.file_descr_of_socket ssl));
+    (Eio.Resource.T ({ Tls_flow.ssl }, tls_handler)
+     :> Eio.Flow.two_way_ty Eio.Resource.t))
+
+let connect ~sw ~env (u : url) =
+  if u.https then tls_connect ~sw u.host u.port
+  else tcp_connect ~sw ~env u.host u.port
+
+(* --- Response parsing --- *)
+
 let read_status reader =
   match String.split_on_char ' ' (Eio.Buf_read.line reader) with
   | _ :: code :: _ -> (try int_of_string (String.trim code) with _ -> 0)
   | _ -> 0
 
-(* On a non-2xx status, drain (a bounded prefix of) the body and raise. *)
-let check_status reader status =
-  if status < 200 || status >= 300 then begin
-    let body = try Eio.Buf_read.take_all reader with _ -> "" in
-    let body = String.trim body in
-    let body = if String.length body > 300 then String.sub body 0 300 else body in
-    raise (Http_error (status, body))
-  end
-
-(* Read headers (after the status line), return true if Transfer-Encoding: chunked *)
+(* Read headers, return true if Transfer-Encoding: chunked *)
 let parse_headers reader =
   let chunked = ref false in
   let rec loop () =
     let line = String.trim (Eio.Buf_read.line reader) in
-    if line = "" then ()
-    else begin
-      (let lc = String.lowercase_ascii line in
-       let n = String.length lc in
-       if n > 18 && String.sub lc 0 18 = "transfer-encoding:" then
-         let v = String.trim (String.sub lc 18 (n - 18)) in
-         if v = "chunked" then chunked := true);
+    if line <> "" then begin
+      (match String.index_opt line ':' with
+       | Some i ->
+         let k = String.lowercase_ascii (String.trim (String.sub line 0 i)) in
+         let v = String.lowercase_ascii
+             (String.trim (String.sub line (i + 1) (String.length line - i - 1))) in
+         if k = "transfer-encoding" && v = "chunked" then chunked := true
+       | None -> ());
       loop ()
     end
   in
   loop ();
   !chunked
 
-(* Decode one chunked TE chunk.  Returns None on the terminal zero-size chunk. *)
+(* Decode one chunk.  Returns None on the terminal zero-size chunk. *)
 let read_one_chunk reader =
   let size_line = String.trim (Eio.Buf_read.line reader) in
   let hex = match String.split_on_char ';' size_line with
-    | h :: _ -> String.trim h | [] -> size_line
-  in
-  let size = try int_of_string ("0x" ^ hex) with _ -> 0 in
-  if size = 0 then None
-  else begin
+    | h :: _ -> String.trim h | [] -> size_line in
+  match int_of_string_opt ("0x" ^ hex) with
+  | None | Some 0 -> None
+  | Some size ->
     let data = Eio.Buf_read.take size reader in
     ignore (Eio.Buf_read.line reader);  (* trailing CRLF *)
     Some data
+
+(* Feed the body to [on_data] piece by piece until it ends. *)
+let iter_body reader ~chunked ~on_data =
+  if chunked then begin
+    let rec go () = match read_one_chunk reader with
+      | Some d -> on_data d; go ()
+      | None   -> ()
+    in
+    (try go () with End_of_file -> ())
+  end else begin
+    let rec go () =
+      match Eio.Buf_read.ensure reader 1 with
+      | () ->
+        let d = Eio.Buf_read.peek reader |> Cstruct.to_string in
+        Eio.Buf_read.consume reader (String.length d);
+        on_data d; go ()
+      | exception End_of_file -> ()
+    in
+    go ()
   end
 
-(* Decode a chunked body and call on_line for each complete NDJSON line. *)
-let read_chunked_lines reader ~on_line =
+(* Split a body stream into trimmed, non-empty lines. *)
+let line_splitter ~on_line =
   let pending = Buffer.create 512 in
-  let flush_lines () =
-    let s     = Buffer.contents pending in
-    let parts = String.split_on_char '\n' s in
+  let emit l = let l = String.trim l in if l <> "" then on_line l in
+  let feed d =
+    Buffer.add_string pending d;
+    let parts = String.split_on_char '\n' (Buffer.contents pending) in
     match List.rev parts with
     | [] -> ()
     | last :: rev_rest ->
       Buffer.clear pending;
       Buffer.add_string pending last;
-      List.rev rev_rest |> List.iter (fun l ->
-        let l = String.trim l in if l <> "" then on_line l)
+      List.iter emit (List.rev rev_rest)
   in
-  (try
-    while true do
-      match read_one_chunk reader with
-      | None       -> raise Exit
-      | Some chunk ->
-        Buffer.add_string pending chunk;
-        flush_lines ()
-    done
-  with Exit | End_of_file | Failure _ -> ());
-  let rem = String.trim (Buffer.contents pending) in
-  if rem <> "" then on_line rem
+  let finish () = emit (Buffer.contents pending) in
+  feed, finish
 
-(* Resolve a hostname to a TCP addr (IPv4 only) and connect. *)
-let resolve_and_connect ~sw net host port =
-  let infos =
-    Eio_unix.run_in_systhread (fun () ->
-      Unix.getaddrinfo host "" [Unix.AI_SOCKTYPE Unix.SOCK_STREAM;
-                                Unix.AI_FAMILY   Unix.PF_INET]) in
-  let last_err = ref None in
-  let rec try_next = function
-    | [] ->
-      (match !last_err with
-       | Some e -> raise e
-       | None   -> failwith ("Cannot resolve host: " ^ host))
-    | {Unix.ai_addr = Unix.ADDR_INET (addr, _); _} :: rest ->
-      let s = Unix.string_of_inet_addr addr in
-      (match String.split_on_char '.' s with
-      | [a; b; c; d] ->
-        let raw = Bytes.create 4 in
-        List.iteri (fun i n -> Bytes.set raw i (Char.chr (int_of_string n)))
-          [a; b; c; d];
-        (try Eio.Net.connect ~sw net
-               (`Tcp (Eio.Net.Ipaddr.of_raw (Bytes.to_string raw), port))
-         with
-         | Eio.Cancel.Cancelled _ as e -> raise e
-         | e -> last_err := Some e; try_next rest)
-      | _ -> try_next rest)
-    | _ :: rest -> try_next rest
-  in
-  try_next infos
+(* --- Requests --- *)
 
-(* Send a raw HTTP request string over a plain TCP flow, return (status, body). *)
-let http_get_flow flow path host headers =
-  let hdr_str = List.map (fun (k, v) -> k ^ ": " ^ v ^ "\r\n") headers
-                |> String.concat "" in
-  let req = Printf.sprintf
-    "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n%s\r\n"
-    path host hdr_str in
-  Eio.Buf_write.with_flow flow (fun bw -> Eio.Buf_write.string bw req);
-  let reader = Eio.Buf_read.of_flow flow ~max_size:(128 * 1024 * 1024) in
-  let status  = read_status reader in
-  let chunked = parse_headers reader in
-  let body =
-    if chunked then begin
-      let buf = Buffer.create 65536 in
-      (try while true do
-        match read_one_chunk reader with
-        | None   -> raise Exit
-        | Some s -> Buffer.add_string buf s
-       done with Exit | End_of_file -> ());
-      Buffer.contents buf
-    end else
-      Eio.Buf_read.take_all reader
-  in
-  (status, body)
-
-(* HTTPS GET via ssl in a systhread (blocking I/O). *)
-let get_https ~host ~port ~path ~headers =
-  Eio_unix.run_in_systhread (fun () ->
-    Ssl.init ();
-    let ctx = Ssl.create_context Ssl.TLSv1_2 Ssl.Client_context in
-    Ssl.set_verify ctx [Ssl.Verify_peer] None;
-    ignore (Ssl.set_default_verify_paths ctx);
-    let sock = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
-    let infos = Unix.getaddrinfo host "" [Unix.AI_SOCKTYPE Unix.SOCK_STREAM;
-                                          Unix.AI_FAMILY   Unix.PF_INET] in
-    let addr = match infos with
-      | {Unix.ai_addr = Unix.ADDR_INET (a, _); _} :: _ -> Unix.ADDR_INET (a, port)
-      | _ -> failwith ("Cannot resolve host: " ^ host)
-    in
-    Unix.connect sock addr;
-    let ssl_sock = Ssl.embed_socket sock ctx in
-    Ssl.set_client_SNI_hostname ssl_sock host;
-    Ssl.connect ssl_sock;
-    let hdr_str = List.map (fun (k, v) -> k ^ ": " ^ v ^ "\r\n") headers
-                  |> String.concat "" in
-    let req = Printf.sprintf
-      "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n%s\r\n"
-      path host hdr_str in
-    let req_bytes = Bytes.of_string req in
-    ignore (Ssl.write ssl_sock req_bytes 0 (Bytes.length req_bytes));
-    let buf = Buffer.create 65536 in
-    let tmp = Bytes.create 8192 in
-    (try while true do
-      let n = Ssl.read ssl_sock tmp 0 (Bytes.length tmp) in
-      if n = 0 then raise Exit
-      else Buffer.add_subbytes buf tmp 0 n
-    done with Exit | End_of_file | Ssl.Read_error _ -> ());
-    (try Ssl.shutdown ssl_sock with _ -> ());
-    Unix.close sock;
-    let raw = Buffer.contents buf in
-    let crlf2 = "\r\n\r\n" in
-    let header_end =
-      let rec find i =
-        if i + 4 > String.length raw then String.length raw
-        else if String.sub raw i 4 = crlf2 then i
-        else find (i + 1)
-      in find 0
-    in
-    let header_part = String.sub raw 0 header_end in
-    let body_start  = min (header_end + 4) (String.length raw) in
-    let body        = String.sub raw body_start (String.length raw - body_start) in
-    let status = match String.split_on_char '\n' header_part with
-      | first :: _ ->
-        (match String.split_on_char ' ' (String.trim first) with
-         | _ :: code :: _ -> (try int_of_string (String.trim code) with _ -> 0)
-         | _ -> 0)
-      | _ -> 0
-    in
-    (status, body))
-
-(* GET any HTTP/HTTPS host. Returns (status_code, body).
-   Uses an internal switch so callers don't need to manage one. *)
-let get ~env ~base_url ~path ~headers =
-  let host, port = parse_base_url base_url in
-  if is_https base_url then
-    get_https ~host ~port ~path ~headers
-  else begin
-    let net = Eio.Stdenv.net env in
-    Eio.Switch.run (fun sw ->
-      let flow = resolve_and_connect ~sw net host port in
-      http_get_flow flow path host headers)
-  end
-
-(* Resolve [base_url]'s host and connect.  POSTs are plain HTTP only. *)
-let connect_base ~sw ~env base_url =
-  if is_https base_url then
-    failwith ("https is not supported for LLM backends: " ^ base_url);
-  let host, port = parse_base_url base_url in
-  host, port, resolve_and_connect ~sw (Eio.Stdenv.net env) host port
-
-(* Non-streaming: HTTP/1.0 request, read full body, 600s timeout.
-   The connection lives in its own switch so the socket is closed on return. *)
-let post ~env ~base_url ~path ~body =
+(* Send one request; hand the status and body stream to [k].
+   Runs in its own switch so the connection is closed on return. *)
+let request ~env ?timeout ~meth (u : url) ~path ~headers ~body k =
   Eio.Switch.run @@ fun sw ->
-  let timeout_s = 600.0 in
-  let clock = Eio.Stdenv.clock env in
-  let host, port, flow = connect_base ~sw ~env base_url in
-  let request = Printf.sprintf
-    "POST %s HTTP/1.0\r\nHost: %s:%d\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s"
-    path host port (String.length body) body
-  in
-  Eio.Buf_write.with_flow flow (fun bw -> Eio.Buf_write.string bw request);
-  let reader = Eio.Buf_read.of_flow flow ~max_size:(16 * 1024 * 1024) in
-  match Eio.Fiber.first
-    (fun () ->
-      let status = read_status reader in
-      ignore (parse_headers reader);
-      check_status reader status;
-      try Some (Eio.Buf_read.take_all reader)
-      with End_of_file -> Some "")
-    (fun () -> Eio.Time.sleep clock timeout_s; None)
-  with
-  | Some body -> body
-  | None      -> failwith (Printf.sprintf "Ollama timeout after %.0fs" timeout_s)
-
-(* Streaming: HTTP/1.1 request with chunked TE decoding, 600s timeout.
-   Calls on_line for each complete NDJSON line as it arrives. *)
-let post_stream ~env ~base_url ~path ~body ~on_line =
-  Eio.Switch.run @@ fun sw ->
-  let timeout_s = 600.0 in
-  let clock = Eio.Stdenv.clock env in
-  let host, port, flow = connect_base ~sw ~env base_url in
-  let request = Printf.sprintf
-    "POST %s HTTP/1.1\r\nHost: %s:%d\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s"
-    path host port (String.length body) body
-  in
-  Eio.Buf_write.with_flow flow (fun bw -> Eio.Buf_write.string bw request);
-  let reader = Eio.Buf_read.of_flow flow ~max_size:(16 * 1024 * 1024) in
-  let read () =
+  let run () =
+    let flow = connect ~sw ~env u in
+    let host_hdr =
+      if (u.https && u.port = 443) || (not u.https && u.port = 80) then u.host
+      else Printf.sprintf "%s:%d" u.host u.port in
+    let hdrs =
+      [("Host", host_hdr); ("Connection", "close")]
+      @ (if body = "" && meth = "GET" then []
+         else [("Content-Length", string_of_int (String.length body))])
+      @ headers in
+    let req =
+      Printf.sprintf "%s %s HTTP/1.1\r\n%s\r\n%s" meth path
+        (String.concat "" (List.map (fun (k, v) -> k ^ ": " ^ v ^ "\r\n") hdrs)) body in
+    Eio.Flow.copy_string req flow;
+    let reader = Eio.Buf_read.of_flow flow ~max_size:(256 * 1024 * 1024) in
     let status  = read_status reader in
     let chunked = parse_headers reader in
-    if status < 200 || status >= 300 then begin
-      (* error bodies may be chunked too; collect them before raising *)
-      let buf = Buffer.create 256 in
-      if chunked then read_chunked_lines reader ~on_line:(Buffer.add_string buf)
-      else (try Buffer.add_string buf (Eio.Buf_read.take_all reader) with _ -> ());
-      let body = Buffer.contents buf in
-      raise (Http_error (status,
-        if String.length body > 300 then String.sub body 0 300 else body))
-    end;
-    try
-      if chunked
-      then read_chunked_lines reader ~on_line
-      else
-        (try while true do
-          let line = String.trim (Eio.Buf_read.line reader) in
-          if line <> "" then on_line line
-         done with End_of_file -> ())
-    with End_of_file -> ()
+    k status (iter_body reader ~chunked)
   in
-  match Eio.Fiber.first
-    (fun () -> read (); true)
-    (fun () -> Eio.Time.sleep clock timeout_s; false)
-  with
-  | true  -> ()
-  | false -> failwith (Printf.sprintf "Ollama timeout after %.0fs" timeout_s)
+  match timeout with
+  | None -> run ()
+  | Some s ->
+    let clock = Eio.Stdenv.clock env in
+    match Eio.Fiber.first (fun () -> Some (run ())) (fun () -> Eio.Time.sleep clock s; None) with
+    | Some v -> v
+    | None   -> failwith (Printf.sprintf "%s %s%s: timeout after %.0fs" meth u.host path s)
+
+let collect iter =
+  let buf = Buffer.create 4096 in
+  iter ~on_data:(Buffer.add_string buf);
+  Buffer.contents buf
+
+(* GET [path] on [base_url]'s host.  Returns (status, body); never raises on
+   an HTTP error status (callers like S3 inspect it). *)
+let get ~env ~base_url ~path ~headers =
+  request ~env ~meth:"GET" (parse_url base_url) ~path ~headers ~body:""
+    (fun status iter -> (status, collect iter))
+
+let llm_timeout = 600.0
+
+(* POST JSON to [base_url]'s prefix ^ [path]; returns the body.
+   Raises Http_error on a non-2xx status. *)
+let post ~env ~base_url ~path ~headers ~body =
+  let u = parse_url base_url in
+  request ~env ~timeout:llm_timeout ~meth:"POST" u ~path:(u.prefix ^ path)
+    ~headers:(("Content-Type", "application/json") :: headers) ~body
+    (fun status iter ->
+      let b = collect iter in
+      if status < 200 || status >= 300 then raise (Http_error (status, truncate 300 (String.trim b)));
+      b)
+
+(* Like [post], but streams the response body line by line into [on_line]. *)
+let post_stream ~env ~base_url ~path ~headers ~body ~on_line =
+  let u = parse_url base_url in
+  request ~env ~timeout:llm_timeout ~meth:"POST" u ~path:(u.prefix ^ path)
+    ~headers:(("Content-Type", "application/json") :: headers) ~body
+    (fun status iter ->
+      if status < 200 || status >= 300 then
+        raise (Http_error (status, truncate 300 (String.trim (collect iter))));
+      let feed, finish = line_splitter ~on_line in
+      iter ~on_data:feed;
+      finish ())
