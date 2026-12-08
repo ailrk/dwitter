@@ -288,13 +288,20 @@ let log ~log_fn doc_name kind_tag msg =
 
 (* --- Utility --- *)
 
+(* SHA-256 of the file's bytes, streamed in a systhread so hashing a large
+   PDF doesn't stall the event loop (HTTP server included).
+   Raises Sys_error if the file can't be read. *)
 let hash_file path =
-  let ic     = Unix.open_process_in (Printf.sprintf "sha256sum %s" (Filename.quote path)) in
-  let result = (try Some (input_line ic) with End_of_file -> None) in
-  ignore (Unix.close_process_in ic);
-  match result with
-  | Some line when String.length line >= 64 -> DocHash (String.sub line 0 64)
-  | _ -> failwith (Printf.sprintf "hash_file failed for: %s" path)
+  Eio_unix.run_in_systhread (fun () ->
+    let ic = open_in_bin path in
+    Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
+      let buf = Bytes.create 65536 in
+      let rec go ctx =
+        match input ic buf 0 (Bytes.length buf) with
+        | 0 -> ctx
+        | n -> go (Digestif.SHA256.feed_bytes ctx ~len:n buf)
+      in
+      DocHash Digestif.SHA256.(to_hex (get (go empty)))))
 
 let enqueue store queue (doc : doc) doc_id kind =
   let id = Store.insert_task store ~doc_id ~kind in
