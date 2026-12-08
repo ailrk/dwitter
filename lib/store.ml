@@ -605,6 +605,27 @@ let mark_poi_synthesized store poi_id =
   ignore (Sqlite3.step stmt);
   Sqlite3.finalize stmt |> ignore
 
+(* Every POI that went into a synthesis is used, not just its seed: a used
+   POI won't seed another synthesis of nearly the same material. *)
+let mark_pois_synthesized store ids =
+  with_transaction store (fun () -> List.iter (mark_poi_synthesized store) ids)
+
+(* The existing synthesis sharing the most POIs with [ids]:
+   Some (synthesis id, shared count), or None if none shares any. *)
+let max_synthesis_overlap store ids =
+  if ids = [] then None
+  else begin
+    let sql = Printf.sprintf
+        {|SELECT s.id, COUNT(*) FROM syntheses s, json_each(s.source_pois) j
+          WHERE j.value IN (%s) GROUP BY s.id ORDER BY 2 DESC LIMIT 1|}
+        (String.concat "," (List.map string_of_int ids)) in
+    let stmt = Sqlite3.prepare store.db sql in
+    let r = if Sqlite3.step stmt = Sqlite3.Rc.ROW
+      then Some (Sqlite3.column_int stmt 0, Sqlite3.column_int stmt 1) else None in
+    Sqlite3.finalize stmt |> ignore;
+    r
+  end
+
 let add_poi_correction store poi_id correction =
   let sql_get = "SELECT COALESCE(corrections, '[]') FROM pois WHERE id = ? LIMIT 1" in
   let stmt    = Sqlite3.prepare store.db sql_get in
@@ -848,11 +869,14 @@ let find_synthesis_seeds store ~limit =
 
 (* Same-doc companions for a seed POI: prefer nearby chunks (adjacent sections
    are more thematically related), include already-synthesised POIs as context. *)
+(* POIs of the same doc to synthesize with [poi_id]: ones not yet used in a
+   synthesis first, then by distance in the doc. *)
 let find_same_doc_companions store poi_id ~limit =
   let sql = {|SELECT p2.id FROM pois p
               JOIN pois p2 ON p2.doc_hash = p.doc_hash AND p2.id <> p.id
               WHERE p.id = ?
-              ORDER BY ABS(p2.chunk_idx - p.chunk_idx) ASC, p2.id ASC
+              ORDER BY (p2.synthesized_at IS NOT NULL) ASC,
+                       ABS(p2.chunk_idx - p.chunk_idx) ASC, p2.id ASC
               LIMIT ?|} in
   let stmt = Sqlite3.prepare store.db sql in
   Sqlite3.bind_int stmt 1 poi_id |> ignore;

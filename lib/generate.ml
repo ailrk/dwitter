@@ -582,7 +582,7 @@ let compile_chunk ~env ~cfg ~corrections ~lang chunk =
     else (fun _ -> ())
   in
   let messages = [("system", prompt); ("user", user_msg)] in
-  match Llm.chat_json ~env (Llm.of_config cfg)
+  match Llm.chat_json ~env (Llm.of_config cfg) ?reasoning_effort:cfg.llm_reasoning_effort
           ~model:cfg.llm_model ~temperature:0.0 ~verbose:cfg.verbose ~on_token messages with
   | Error e -> Error (Printf.sprintf "LLM: %s" e)
   | Ok response ->
@@ -638,7 +638,7 @@ let generate_dweet ~env ~cfg ~source_doc ~lang (p : poi) =
     else (fun _ -> ())
   in
   let messages = [("system", prompt); ("user", user_msg)] in
-  match Llm.chat_json ~env (Llm.of_config cfg)
+  match Llm.chat_json ~env (Llm.of_config cfg) ?reasoning_effort:cfg.llm_reasoning_effort
           ~model:cfg.llm_model ~temperature:0.6 ~verbose:cfg.verbose ~on_token messages with
   | Error e -> Error (Printf.sprintf "LLM: %s" e)
   | Ok response ->
@@ -742,7 +742,7 @@ let generate_synthesis ~env ~cfg ~lang (sources : (poi * string * string) list) 
     else (fun _ -> ())
   in
   let messages = [("system", prompt); ("user", user_msg)] in
-  match Llm.chat_json ~env (Llm.of_config cfg)
+  match Llm.chat_json ~env (Llm.of_config cfg) ?reasoning_effort:cfg.llm_reasoning_effort
           ~model:cfg.llm_model ~temperature:0.3 ~verbose:cfg.verbose ~on_token messages with
   | Error e -> Error (Printf.sprintf "LLM: %s" e)
   | Ok response ->

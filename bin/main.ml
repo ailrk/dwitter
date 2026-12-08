@@ -72,18 +72,43 @@ let parse_lang_map s =
 
 let lang_map_ref = ref (parse_lang_map (getenv "DWITTER_LANG_MAP" "{}"))
 
+(* "url,model[,option...]", options being "concurrency=N",
+   "reasoning_effort=VALUE", or a bare N (concurrency, the older form).
+   A backend that can't be parsed is fatal: running with a backend silently
+   dropped, or an option silently ignored, is worse than not starting. *)
+let backend_usage = "url,model[,concurrency=N][,reasoning_effort=VALUE]"
+
 let parse_llm_backend s =
-  match String.split_on_char ',' (String.trim s) with
-  | url :: model :: rest when String.trim url <> "" && String.trim model <> "" ->
-    let conc = match rest with n :: _ -> (try int_of_string (String.trim n) with _ -> 1) | _ -> 1 in
-    Some Types.{ url = String.trim url; model = String.trim model; concurrency = conc }
-  | _ ->
-    Printf.eprintf "Warning: ignoring malformed --llm-backend %S (expected url,model[,concurrency])\n%!" s;
-    None
+  let fail msg =
+    Printf.eprintf "Error: bad LLM backend %S: %s (expected %s)\n%!" s msg backend_usage;
+    exit 1
+  in
+  let positive k v = match int_of_string_opt v with
+    | Some n when n > 0 -> n
+    | _ -> fail (Printf.sprintf "%s must be a positive integer, got %S" k v)
+  in
+  match List.map String.trim (String.split_on_char ',' (String.trim s)) with
+  | url :: model :: opts when url <> "" && model <> "" ->
+    List.fold_left (fun (b : Types.llm_backend) opt ->
+      match String.index_opt opt '=' with
+      | None when opt = "" -> b
+      | None -> { b with concurrency = positive "concurrency" opt }
+      | Some i ->
+        let k = String.trim (String.sub opt 0 i)
+        and v = String.trim (String.sub opt (i + 1) (String.length opt - i - 1)) in
+        match k with
+        | "concurrency"      -> { b with concurrency = positive k v }
+        | "reasoning_effort" when v <> "" -> { b with reasoning_effort = Some v }
+        | "reasoning_effort" -> fail "reasoning_effort needs a value"
+        | _ -> fail (Printf.sprintf "unknown option %S" k))
+      Types.{ url; model; concurrency = 1; reasoning_effort = None } opts
+  | _ -> fail "missing url or model"
 
 let parse_llm_backends s =
   if s = "" then []
-  else String.split_on_char ';' s |> List.filter_map parse_llm_backend
+  else String.split_on_char ';' s
+       |> List.filter (fun e -> String.trim e <> "")
+       |> List.map parse_llm_backend
 
 let flag name spec doc = (name, spec, doc)
 
@@ -98,9 +123,8 @@ let () = Arg.parse [
   flag "--ocr-model"        (Arg.String (fun v -> ocr_model_ref       := v)) " Vision model for scanned PDFs [DWITTER_OCR_MODEL, default glm-ocr:latest]";
   flag "--local-concurrency" (Arg.Int   (fun v -> local_concurrency_ref := v)) " Parallel non-LLM tasks: text extraction, page rendering [DWITTER_LOCAL_CONCURRENCY, default 2]";
   flag "--llm-backend"      (Arg.String (fun v ->
-    match parse_llm_backend v with
-    | Some b -> llm_backends_ref := !llm_backends_ref @ [b]
-    | None   -> ()))                                                          " LLM backend: url,model[,concurrency] (repeatable) [DWITTER_LLM_BACKENDS]";
+    llm_backends_ref := !llm_backends_ref @ [parse_llm_backend v]))
+    (" LLM backend: " ^ backend_usage ^ " (repeatable) [DWITTER_LLM_BACKENDS]");
   flag "--s3-bucket"        (Arg.String (fun v -> s3_bucket_ref       := v)) " S3 bucket, enables S3 mode [DWITTER_S3_BUCKET]";
   flag "--s3-prefix"        (Arg.String (fun v -> s3_prefix_ref       := v)) " S3 key prefix [DWITTER_S3_PREFIX]";
   flag "--s3-url"           (Arg.String (fun v -> s3_url_ref          := v)) " S3 endpoint URL [DWITTER_S3_URL / AWS_ENDPOINT_URL]";
@@ -228,9 +252,13 @@ let () = Eio_main.run @@ fun env ->
     let from_env = parse_llm_backends (getenv "DWITTER_LLM_BACKENDS" "") in
     let from_cli = !llm_backends_ref in
     match from_env @ from_cli with
-    | [] -> Printf.eprintf "Error: no LLM backend configured.\nUse --llm-backend url,model[,concurrency] or set DWITTER_LLM_BACKENDS.\n%!"; exit 1
+    | [] -> Printf.eprintf "Error: no LLM backend configured.\nUse --llm-backend %s or set DWITTER_LLM_BACKENDS.\n%!" backend_usage; exit 1
     | bs -> bs
   in
+  List.iter (fun (b : Types.llm_backend) ->
+    Printf.printf "LLM: %s  model=%s  concurrency=%d%s\n%!" b.url b.model b.concurrency
+      (match b.reasoning_effort with Some e -> "  reasoning_effort=" ^ e | None -> ""))
+    llm_backends;
   let first = List.hd llm_backends in
   let cfg = Types.{
     llm_url           = first.url;
@@ -238,6 +266,7 @@ let () = Eio_main.run @@ fun env ->
     ocr_model         = !ocr_model_ref;
     local_concurrency = max 1 !local_concurrency_ref;
     llm_model         = first.model;
+    llm_reasoning_effort = first.reasoning_effort;
     embed_model       = !embed_model_ref;
     llm_backends;
     db_path           = !db_ref;

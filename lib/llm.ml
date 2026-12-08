@@ -2,7 +2,7 @@
    Ollama (http://host:11434/v1), vLLM, llama.cpp, LM Studio, hosted providers.
 
    Only per-call, standard fields are sent: model, messages, temperature,
-   stream, response_format.  Server tuning (context length, reasoning mode,
+   stream, response_format, and reasoning_effort when the backend sets it.  Server tuning (context length, reasoning mode,
    repetition penalties) belongs in the server's own configuration. *)
 
 type endpoint = {
@@ -104,14 +104,17 @@ let vision ~env ep ~model ~prompt ~image_b64 =
      data: {"choices":[{"delta":{"content":"..."},"finish_reason":null}]}
      data: [DONE]
    A stream that stops before [DONE]/finish_reason is an error (truncated). *)
-let chat_json ~env ep ~model ~temperature ~verbose ~on_token messages =
-  let body = `Assoc [
+let chat_json ~env ep ?reasoning_effort ~model ~temperature ~verbose ~on_token messages =
+  let body = `Assoc ([
     ("model",           `String model);
     ("messages",        `List (List.map text_msg messages));
     ("temperature",     `Float temperature);
     ("stream",          `Bool true);
     ("response_format", `Assoc [("type", `String "json_object")]);
-  ] |> Yojson.Basic.to_string in
+  ] @ (match reasoning_effort with
+      | Some e -> [("reasoning_effort", `String e)]   (* standard OpenAI field; e.g. "none" turns thinking off *)
+      | None   -> [])
+  ) |> Yojson.Basic.to_string in
   let buf      = Buffer.create 4096 in
   let events   = ref 0 in
   let finished = ref false in

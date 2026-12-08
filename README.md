@@ -66,7 +66,7 @@ checked first, the flag overrides it.
 |------|---------|---------|-------|
 | `--port` | `DWITTER_PORT` | `8080` | |
 | `--db` | `DWITTER_DB` | `dwitter.db` | SQLite file path |
-| `--llm-backend` | `DWITTER_LLM_BACKENDS` | **required** | `base_url,model[,concurrency]` — repeatable, see below |
+| `--llm-backend` | `DWITTER_LLM_BACKENDS` | **required** | `base_url,model[,option...]` — repeatable, see below |
 | — | `DWITTER_LLM_API_KEY` | — | Sent as `Authorization: Bearer …` to every backend (env only, so it stays out of `ps`) |
 | `--embed-model` | `DWITTER_EMBED_MODEL` | `nomic-embed-text` | |
 | `--ocr-model` | `DWITTER_OCR_MODEL` | `glm-ocr:latest` | Vision model for scanned PDFs |
@@ -87,15 +87,22 @@ S3 credentials are read from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`.
 
 ### LLM backends
 
-`--llm-backend` takes `base_url,model[,concurrency]`, where `base_url` is the
+`--llm-backend` takes `base_url,model[,option...]`, where `base_url` is the
 root of an OpenAI-compatible API (dwitter appends `/chat/completions` and
-`/embeddings`). `http://` and `https://` both work. Repeat the flag to spread
-work across servers:
+`/embeddings`). `http://` and `https://` both work. Options:
+
+| Option | Default | |
+|---|---|---|
+| `concurrency=N` | `1` | Parallel requests to this backend. A bare `N` also works. |
+| `reasoning_effort=VALUE` | not sent | Sent as the standard `reasoning_effort` field on compile/dweet/synthesis calls. For reasoning models, `none` turns thinking off — on Ollama with qwen3.5 that made a short call ~20× faster. Leave it unset for models that don't reason: some servers reject the field. |
+
+An unknown option or a bad value stops dwitter at startup. Repeat the flag to
+spread work across servers:
 
 ```sh
 dune exec bin/main.exe -- \
-  --llm-backend http://host-a:11434/v1,qwen3.5:4b-q4_K_M,2 \
-  --llm-backend http://host-b:8000/v1,Qwen/Qwen3-8B,4
+  --llm-backend http://host-a:11434/v1,qwen3.5:4b-q4_K_M,concurrency=2,reasoning_effort=none \
+  --llm-backend http://host-b:8000/v1,Qwen/Qwen3-8B,concurrency=4
 ```
 
 | Server | `base_url` |
@@ -107,7 +114,7 @@ dune exec bin/main.exe -- \
 
 The env var `DWITTER_LLM_BACKENDS` accepts the same format with `;` between entries:
 ```
-DWITTER_LLM_BACKENDS="http://host-a:11434/v1,qwen3.5:4b-q4_K_M,2;http://host-b:8000/v1,Qwen/Qwen3-8B,4"
+DWITTER_LLM_BACKENDS="http://host-a:11434/v1,qwen3.5:4b-q4_K_M,concurrency=2,reasoning_effort=none;http://host-b:8000/v1,Qwen/Qwen3-8B,concurrency=4"
 ```
 
 Each unit of concurrency is a slot with its own runner, so the number of LLM
@@ -115,8 +122,10 @@ requests in flight is exactly the sum of the backends' concurrency. Work that
 needs no LLM (text extraction, page rendering) runs separately on
 `--local-concurrency` runners and never waits behind LLM work. A task counts
 as running only while it actually runs. Each request sends only
-standard fields — `model`, `messages`, `temperature`, `stream`, and
-`response_format: {"type": "json_object"}` where JSON is expected.
+standard fields — `model`, `messages`, `temperature`, `stream`,
+`response_format: {"type": "json_object"}` where JSON is expected, and
+`reasoning_effort` when the backend sets it. Startup logs each backend with
+its options.
 
 If a backend goes down (connection errors, timeouts, HTTP 5xx/429, or it
 rejects the key or model), a circuit breaker stops sending it work after 3

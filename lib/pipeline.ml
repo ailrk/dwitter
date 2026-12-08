@@ -257,12 +257,19 @@ let pad36 s =
   let w = display_width s in
   if w >= 36 then s else s ^ String.make (36 - w) ' '
 
-type llm_slot = { slot_url : string; slot_model : string }
+(* A slot runs requests for one backend (its url, model and options). *)
+type llm_slot = Types.llm_backend
+
+(* [cfg] as seen by work running on [slot]: that backend's url, model and
+   request options. *)
+let slot_cfg (cfg : Types.config) (slot : llm_slot) =
+  { cfg with llm_url = slot.url; llm_model = slot.model;
+             llm_reasoning_effort = slot.reasoning_effort }
 
 (* One slot per unit of backend concurrency; each slot gets its own runner. *)
 let llm_slots (cfg : Types.config) =
   List.concat_map (fun (b : Types.llm_backend) ->
-    List.init b.concurrency (Fun.const { slot_url = b.url; slot_model = b.model })
+    List.init b.concurrency (Fun.const b)
   ) cfg.llm_backends
 
 let list_remove_one x lst =
@@ -454,14 +461,14 @@ let use_slot (s : state) ~runner (slot : llm_slot) ~doc_id f =
     ~finally:(fun () -> s.llm_active_docs := list_remove_one doc_id !(s.llm_active_docs))
     (fun () ->
       match f slot with
-      | v -> Breaker.success s.breaker slot.slot_url; v
+      | v -> Breaker.success s.breaker slot.url; v
       | exception (Llm.Unavailable reason as e) ->
-        Breaker.failure s.breaker slot.slot_url reason; raise e
+        Breaker.failure s.breaker slot.url reason; raise e
       | exception (Eio.Cancel.Cancelled _ as e) ->
-        Breaker.abort s.breaker slot.slot_url ~runner; raise e
+        Breaker.abort s.breaker slot.url ~runner; raise e
       | exception e ->
         (* the server answered; the problem is this request *)
-        Breaker.success s.breaker slot.slot_url; raise e)
+        Breaker.success s.breaker slot.url; raise e)
 
 (* --- Execute one task; enqueues children directly --- *)
 
@@ -503,6 +510,10 @@ let () = Printexc.register_printer (function
 (* OCR guard: a page "has text" with at least this many non-whitespace
    characters, and at least this share of a doc's pages must have text.
    Real blank, title and picture pages stay well under half of a book. *)
+(* A new synthesis sharing this share of its POIs (or more) with an existing
+   one would mostly repeat it: the attempt is discarded. *)
+let synthesis_max_overlap = 0.6
+
 let ocr_min_page_chars = 20
 let ocr_min_text_share = 0.5
 
@@ -595,7 +606,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
     let total = Store.count_ocr_tasks store doc_id in
     log doc.file_name "ocr" (Printf.sprintf "page %d/%d" page_n total);
     with_llm_slot (fun slot ->
-      let cfg = { cfg with llm_url = slot.slot_url; llm_model = slot.slot_model } in
+      let cfg = slot_cfg cfg slot in
       (* A failed page raises (-> retry / dead-letter) instead of being
          saved as "" forever. *)
       let page_text =
@@ -648,7 +659,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
         failwith (Printf.sprintf "chunk %d out of range (have %d)" chunk_idx (List.length chunks))
       | Some chunk ->
         with_llm_slot (fun slot ->
-          let cfg = { cfg with llm_url = slot.slot_url; llm_model = slot.slot_model } in
+          let cfg = slot_cfg cfg slot in
           let corrections = Store.get_chunk_corrections store doc.hash chunk_idx in
           let lang     = Generate.detect_lang full_text in
           Store.set_doc_lang store doc_id lang;
@@ -679,7 +690,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
                     else poi.fact in
       log doc.file_name "generate" (Printf.sprintf "poi %d  \"%s\"" poi_id preview);
       with_llm_slot (fun slot ->
-        let cfg = { cfg with llm_url = slot.slot_url; llm_model = slot.slot_model } in
+        let cfg = slot_cfg cfg slot in
         let out_lang = resolve_lang cfg (Store.get_doc_lang store task.doc_id) in
         match Generate.generate_dweet ~env ~cfg
                 ~source_doc:doc.file_name ~lang:out_lang poi with
@@ -698,7 +709,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
         log doc.file_name "embed" (Printf.sprintf "poi %d" poi_id);
         with_llm_slot (fun slot ->
           let text = poi.fact ^ " " ^ poi.why in
-          match Llm.embed ~env { Llm.base_url = slot.slot_url; api_key = cfg.llm_api_key }
+          match Llm.embed ~env { Llm.base_url = slot.url; api_key = cfg.llm_api_key }
                   ~model:cfg.embed_model text with
           | Error e -> failwith (Printf.sprintf "embed: %s" e)
           | Ok vec  -> Store.upsert_poi_vec store poi_id (Generate.floats_to_json vec))
@@ -707,6 +718,15 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
   | Task.Synthesize { poi_id } ->
     let companion_ids = Store.find_same_doc_companions store poi_id ~limit:6 in
     let all_ids = poi_id :: companion_ids in
+    (* checked before loading any source text: a discard costs one query *)
+    match Store.max_synthesis_overlap store all_ids with
+    | Some (other, shared)
+      when float shared >= synthesis_max_overlap *. float (List.length all_ids) ->
+      Store.mark_poi_synthesized store poi_id;
+      log doc.file_name "synthesize"
+        (Printf.sprintf "poi %d — discarded: shares %d of %d POIs with synthesis %d"
+           poi_id shared (List.length all_ids) other)
+    | _ ->
     let id_sources = List.filter_map (fun id ->
       match Store.get_poi_chunk store id with
       | None -> None
@@ -725,7 +745,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
         (Printf.sprintf "poi %d × %d sources / %d docs"
            poi_id (List.length sources) (List.length unique_docs));
       with_llm_slot (fun slot ->
-        let cfg = { cfg with llm_url = slot.slot_url; llm_model = slot.slot_model } in
+        let cfg = slot_cfg cfg slot in
         let out_lang = resolve_lang cfg (Store.get_doc_lang store doc_id) in
         match Generate.generate_synthesis ~env ~cfg ~lang:out_lang sources with
         | Error reason -> failwith reason
@@ -734,7 +754,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
             ~source_pois:source_ids
             ~source_doc_ids:(List.map snd unique_docs)
             ~source_docs:(List.map fst unique_docs) s in
-          Store.mark_poi_synthesized store poi_id;
+          Store.mark_pois_synthesized store source_ids;
           on_synthesis s';
           log doc.file_name "synthesize"
             (Printf.sprintf "saved synthesis %d" s'.Types.id))
@@ -873,7 +893,7 @@ let run_task ~env ~sw ~cfg (s : state) ~slot (task : Task.t) =
 let give_back (s : state) (task : Task.t) = PQueue.push s.queue task.doc_id task
 
 let llm_runner ~env ~sw ~cfg (s : state) ~runner (slot : llm_slot) =
-  let url = slot.slot_url in
+  let url = slot.url in
   let rec loop () =
     if !(s.paused) then Eio.Time.sleep s.clock 0.5
     else begin

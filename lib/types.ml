@@ -77,9 +77,10 @@ type dweet = {
 
 (* One entry in the LLM pool.  concurrency = number of parallel slots. *)
 type llm_backend = {
-  url         : string;
-  model       : string;
-  concurrency : int;
+  url              : string;
+  model            : string;
+  concurrency      : int;
+  reasoning_effort : string option;  (* sent as reasoning_effort on chat calls; None = not sent *)
 } [@@deriving show]
 
 (* Admin actions, sent by the server and handled by the pipeline as soon as
@@ -94,27 +95,28 @@ type command =
 (* Shared mutable state between the pipeline and server.
    Created once in main and passed to both. *)
 type pipeline_control = {
-  paused            : bool ref;
-  commands          : command Eio.Stream.t;
-  strategy          : strategy ref;
-  llm_active_docs   : int list ref;
-  llm_status        : (string * string) list ref;  (* backend url -> breaker state, for the admin UI *)
+  paused           : bool ref;
+  commands         : command Eio.Stream.t;
+  strategy         : strategy ref;
+  llm_active_docs  : int list ref;
+  llm_status       : (string * string) list ref;  (* backend url -> breaker state, for the admin UI *)
 }
 
 type config = {
-  llm_url           : string;  (* OpenAI-compatible base URL; derived from first backend *)
-  llm_api_key       : string [@opaque];  (* "" = none; from DWITTER_LLM_API_KEY *)
-  ocr_model         : string;
-  local_concurrency : int;     (* runners for non-LLM work: hashing, pdftotext, mutool *)
-  llm_model         : string;  (* derived from first backend *)
-  embed_model       : string;
-  llm_backends      : llm_backend list;
-  db_path           : string;
-  port              : int;
-  verbose           : bool;
-  lang_map          : (string * string) list;
-  compile_prompt    : string;
-  dweet_prompt      : string;
-  synthesize_prompt : string;
-  admin_password    : string;  (* empty = no auth required *)
+  llm_url              : string;  (* OpenAI-compatible base URL; derived from first backend *)
+  llm_api_key          : string [@opaque];  (* "" = none; from DWITTER_LLM_API_KEY *)
+  ocr_model            : string;
+  local_concurrency    : int;     (* runners for non-LLM work: hashing, pdftotext, mutool *)
+  llm_model            : string;  (* derived from first backend *)
+  llm_reasoning_effort : string option;  (* of the backend in use; None = field not sent *)
+  embed_model          : string;
+  llm_backends         : llm_backend list;
+  db_path              : string;
+  port                 : int;
+  verbose              : bool;
+  lang_map             : (string * string) list;
+  compile_prompt       : string;
+  dweet_prompt         : string;
+  synthesize_prompt    : string;
+  admin_password       : string;  (* empty = no auth required *)
 } [@@deriving show]
