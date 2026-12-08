@@ -477,16 +477,27 @@ let doc_text_cached (s : state) hash =
       Hashtbl.replace s.text_cache h (text, chunks);
       Some (text, chunks)
 
+(* The doc's source file can't be used right now: missing (still being
+   downloaded) or holding other content (renamed or changed).  That's the
+   watcher's to resolve — it re-fetches the file, points the doc at its new
+   location, or marks the doc removed (whose tasks are then cancelled) — so
+   the task waits [source_wait] seconds and tries again without spending an
+   attempt. *)
+exception Source_pending of string
+
+let () = Printexc.register_printer (function
+  | Source_pending m -> Some ("waiting for source: " ^ m)
+  | _ -> None)
+
+let source_wait = 30.0
+
 (* Before reading a doc's source, make sure it still holds the doc's content:
-   otherwise another version's text would be stored under this hash.  A
-   mismatch is a normal (retried) failure — a rename resolves on retry (the
-   worker re-reads the doc's location); a real change gets the doc marked
-   removed by the watcher, and its tasks cancelled. *)
+   otherwise another version's text would be stored under this hash. *)
 let verify_source (doc : doc) =
   match hash_file doc.file_path with
   | h when h = doc.hash -> ()
-  | _ -> failwith (Printf.sprintf "%s no longer holds this doc's content" doc.file_path)
-  | exception Sys_error e -> failwith ("source unavailable: " ^ e)
+  | _ -> raise (Source_pending (doc.file_path ^ " no longer holds this doc's content"))
+  | exception Sys_error e -> raise (Source_pending e)
 
 let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
   let { store; fan_in_mutex; queue;
@@ -750,8 +761,14 @@ let check_doc_complete (s : state) (task : Task.t) =
           finish Doc_status.Done "no text to re-pass"
     end)
 
-(* Backoff before retry attempt n (1-based): 5s, 10s, 20s, ... *)
-let retry_delay attempts = 5.0 *. (2.0 ** float (attempts - 1))
+(* Backoff after failure n (1-based): 30s, 5 min, 30 min.  Long enough to
+   ride out transient trouble (a model loading, a briefly overloaded server),
+   short enough that a task that always fails is dead-lettered within ~35 min
+   instead of blocking its doc. *)
+let retry_delays = [| 30.0; 300.0; 1800.0 |]
+
+let retry_delay attempts =
+  retry_delays.(max 0 (min (attempts - 1) (Array.length retry_delays - 1)))
 
 let handle_task_failure ~sw ~clock (s : state) (task : Task.t) msg =
   let tag = Task.kind_name task.kind in
@@ -801,6 +818,15 @@ let run_task ~env ~sw ~cfg (s : state) ~slot (task : Task.t) =
        attempt.  The breaker holds this backend's runners back meanwhile. *)
     Store.mark_task_pending s.store task.id;
     PQueue.push s.queue task.doc_id task
+  | exception Source_pending reason ->
+    (* Not the task's fault either: wait for the watcher, attempt-free.
+       The delay keeps a runner from spinning on it. *)
+    Store.mark_task_pending s.store task.id;
+    log ~log_fn:s.log_fn task.doc.file_name (Task.kind_name task.kind)
+      (Printf.sprintf "waiting for source, retry in %.0fs: %s" source_wait reason);
+    Eio.Fiber.fork ~sw (fun () ->
+      Eio.Time.sleep s.clock source_wait;
+      PQueue.push s.queue task.doc_id task)
   | exception exn ->
     (try handle_task_failure ~sw ~clock:s.clock s task (Printexc.to_string exn)
      with exn2 ->
@@ -1027,7 +1053,10 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : T
         if Hashtbl.mem listed id then Some fp else None) pending;
       let ready = List.filter_map (fun (e : Backend.entry) ->
         match Hashtbl.find_opt tracked e.id with
-        | Some h when h.fp = e.fingerprint -> None
+        | Some h when h.fp = e.fingerprint ->
+          (* unchanged at the source; fetch again only if the local copy
+             vanished (cache cleared), or tasks waiting on it never resume *)
+          if Sys.file_exists h.path then None else Some (e, Some h)
         | _ when Hashtbl.find_opt pending e.id <> Some e.fingerprint ->
           Hashtbl.replace pending e.id e.fingerprint;   (* new/changed: settle first *)
           None

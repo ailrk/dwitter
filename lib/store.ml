@@ -6,9 +6,11 @@ type t = {
   mutable in_txn : bool;
 }
 
-(* Failed tasks are retried this many times (with backoff) before being moved
-   to the dead-letter queue (status = 'failed'). *)
-let max_task_attempts = 3
+(* Attempts a task gets in all (retries with backoff in between, see
+   Pipeline.retry_delays) before it is moved to the dead-letter queue
+   (status = 'failed').  Waiting for an LLM backend or for a doc's source
+   file doesn't count as an attempt. *)
+let max_task_attempts = 4
 
 let schema = {|
   CREATE TABLE IF NOT EXISTS doc_texts (
