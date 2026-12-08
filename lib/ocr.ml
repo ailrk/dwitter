@@ -76,7 +76,7 @@ let ocr_page ~env ~cfg ~page_n path =
 (* A PDF's header is often pure ASCII ("%PDF-1.4 %...obj <<..."), so the
    absence of NUL bytes alone does not make a file text.  The spec allows the
    "%PDF-" marker anywhere in the first 1024 bytes. *)
-let looks_like_text path =
+let sniff_text path =
   try
     let ic  = open_in_bin path in
     let len = min 1024 (in_channel_length ic) in
@@ -88,6 +88,14 @@ let looks_like_text path =
     in
     not is_pdf && not (String.contains buf '\000')
   with _ -> false
+
+(* The extension decides when it is known (a note *about* PDFs that mentions
+   "%PDF-" is still text); content sniffing only for anything else. *)
+let looks_like_text path =
+  match String.lowercase_ascii (Filename.extension path) with
+  | ".pdf" -> false
+  | ".md" | ".markdown" | ".txt" | ".text" | ".rst" | ".org" -> true
+  | _ -> sniff_text path
 
 let read_file_text ~env path =
   Util.ignore_errors ~default:"" (fun () ->
