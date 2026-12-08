@@ -93,7 +93,7 @@ let run_status_refresh ~env ~store ~status_cache ~broker =
 (* --- Auth middleware --- *)
 
 let get_cookie (req : Http_server.request) name =
-  match List.assoc_opt "Cookie" req.headers with
+  match List.assoc_opt "cookie" req.headers with
   | None -> None
   | Some v ->
     String.split_on_char ';' v

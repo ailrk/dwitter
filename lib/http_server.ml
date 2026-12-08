@@ -96,22 +96,28 @@ let parse_request reader =
     if line = "" then List.rev acc
     else match String.split_on_char ':' line with
       | k :: rest ->
+        (* header names are case-insensitive: store them lowercased *)
         let v = String.trim (String.concat ":" rest) in
-        read_headers ((String.trim k, v) :: acc)
+        read_headers ((String.lowercase_ascii (String.trim k), v) :: acc)
       | [] -> read_headers acc
   in
   let headers = read_headers [] in
   let body =
-    match List.assoc_opt "Content-Length" headers with
+    match List.assoc_opt "content-length" headers with
     | Some n -> Eio.Buf_read.take (int_of_string (String.trim n)) reader
     | None   -> ""
   in
   { meth; path; query; headers; body }
 
-let handle_connection handler flow =
+(* A client gets this long to send its whole request (line, headers, body);
+   idle or trickling connections are dropped.  Responses — including
+   long-lived SSE streams — are not limited. *)
+let request_timeout = 30.0
+
+let handle_connection ~clock handler flow =
   match
     let reader = Eio.Buf_read.of_flow flow ~max_size:(8 * 1024 * 1024) in
-    parse_request reader
+    Eio.Time.with_timeout_exn clock request_timeout (fun () -> parse_request reader)
   with
   | exception (Eio.Cancel.Cancelled _ as e) -> raise e
   | exception _  -> ()   (* bad request — just close *)
@@ -130,7 +136,7 @@ let run ~env ~sw ~port handler =
   in
   let rec accept_loop () =
     Eio.Net.accept_fork ~sw socket ~on_error:ignore
-      (fun flow _addr -> handle_connection handler flow);
+      (fun flow _addr -> handle_connection ~clock:(Eio.Stdenv.clock env) handler flow);
     accept_loop ()
   in
   accept_loop ()
