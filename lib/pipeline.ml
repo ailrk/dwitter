@@ -354,7 +354,7 @@ let doc_text_cached (s : state) hash =
       Hashtbl.replace s.text_cache h (text, chunks);
       Some (text, chunks)
 
-let execute ~env ~sw ~cfg (s : state) (task : Task.t) =
+let execute ~env ~cfg (s : state) (task : Task.t) =
   let { store; render_sem; llm_pool; fan_in_mutex; queue;
         on_dweet; on_synthesis; log_fn; llm_active_docs; _ } = s in
   let doc    = task.doc in
@@ -390,10 +390,10 @@ let execute ~env ~sw ~cfg (s : state) (task : Task.t) =
       end else begin
         log doc.file_name "extract" "reading text...";
         let work_dir = Ocr.make_work_dir ~env doc.file_path in
-        let text = Ocr.extract_text ~env ~sw ~pdf_path:doc.file_path ~out_dir:work_dir in
+        let text = Ocr.extract_text ~env ~pdf_path:doc.file_path ~out_dir:work_dir in
         if Ocr.nonws text >= Ocr.min_nonws then begin
           Store.save_doc_text store doc.hash text "native";
-          Ocr.rm_rf ~env ~sw work_dir;
+          Ocr.rm_rf ~env work_dir;
           cache_and_enqueue text "text PDF"
         end else begin
           log doc.file_name "extract" "scanned PDF — needs vision OCR";
@@ -419,7 +419,7 @@ let execute ~env ~sw ~cfg (s : state) (task : Task.t) =
           existing
         end else begin
           log doc.file_name "render" "running mutool...";
-          let ps = Ocr.render_pages ~env ~sw ~pdf_path:doc.file_path ~out_dir:work_dir in
+          let ps = Ocr.render_pages ~env ~pdf_path:doc.file_path ~out_dir:work_dir in
           log doc.file_name "render" (Printf.sprintf "%d pages rendered" (List.length ps));
           ps
         end
@@ -455,7 +455,7 @@ let execute ~env ~sw ~cfg (s : state) (task : Task.t) =
             in
             Store.save_doc_text store doc.hash full_text "vision";
             let work_dir = Ocr.make_work_dir ~env doc.file_path in
-            Ocr.rm_rf ~env ~sw work_dir;
+            Ocr.rm_rf ~env work_dir;
             let chunks  = Generate.chunk_text full_text in
             let total_c = List.length chunks in
             log doc.file_name "ocr" (Printf.sprintf "complete — %s, %d chunks"
@@ -639,7 +639,7 @@ let worker ~env ~sw ~cfg (s : state) =
     let (task : Task.t) = PQueue.pop s.queue clock in
     (match
       Store.mark_task_running s.store task.id;
-      execute ~env ~sw ~cfg s task
+      execute ~env ~cfg s task
     with
     | () ->
       Store.mark_task_done s.store task.id;

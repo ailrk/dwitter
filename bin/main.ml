@@ -105,7 +105,7 @@ let preview s limit =
        ^ Printf.sprintf "\n\027[2m  ... [%d chars omitted] ...\027[0m\n  " (n - limit)
        ^ String.sub s (n - 37) 37
 
-let run_debug ~env ~sw ~cfg path =
+let run_debug ~env ~cfg path =
   Printf.printf "\n\027[1mDWITTER DEBUG — %s\027[0m\n" (Filename.basename path);
   let size = (try (Unix.stat path).st_size with _ -> 0) in
   Printf.printf "path   %s\nsize   %s\nmodel  %s\n%!" path (fmt_size size) cfg.Types.llm_model;
@@ -124,7 +124,7 @@ let run_debug ~env ~sw ~cfg path =
     | Some t -> t, "doc_texts cache (skipping extraction)"
     | None   ->
       let dir = Ocr.make_work_dir ~env path in
-      let t   = Ocr.extract_text ~env ~sw ~pdf_path:path ~out_dir:dir in
+      let t   = Ocr.extract_text ~env ~pdf_path:path ~out_dir:dir in
       t, "extracted now"
   in
   let elapsed = Unix.gettimeofday () -. t0 in
@@ -226,7 +226,7 @@ let () = Eio_main.run @@ fun env ->
   (try Eio.Path.mkdir ~perm:0o755 Eio.Path.(cwd / "_cache/tmp") with _ -> ());
 
   if is_debug then begin
-    run_debug ~env ~sw ~cfg !debug_path_ref;
+    run_debug ~env ~cfg !debug_path_ref;
     exit 0
   end;
 

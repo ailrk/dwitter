@@ -12,7 +12,10 @@ let make_work_dir ~env pdf_path =
 
 (* --- Text extraction (text-based PDFs) --- *)
 
-let extract_text ~env ~sw ~pdf_path ~out_dir =
+(* Each helper below opens /dev/null in its own switch so the fd is closed
+   on return (the caller's switch lives as long as the program). *)
+let extract_text ~env ~pdf_path ~out_dir =
+  Eio.Switch.run @@ fun sw ->
   let mgr      = Eio.Stdenv.process_mgr env in
   let cwd      = Eio.Stdenv.cwd env in
   let fs       = Eio.Stdenv.fs env in
@@ -32,7 +35,8 @@ let nonws s =
 
 (* --- Vision OCR (scanned PDFs) --- *)
 
-let render_pages ~env ~sw ~pdf_path ~out_dir =
+let render_pages ~env ~pdf_path ~out_dir =
+  Eio.Switch.run @@ fun sw ->
   let mgr  = Eio.Stdenv.process_mgr env in
   let cwd  = Eio.Stdenv.cwd env in
   let fs   = Eio.Stdenv.fs env in
@@ -94,7 +98,8 @@ let read_file_text ~env path =
 
 (* --- Cleanup --- *)
 
-let rm_rf ~env ~sw dir =
+let rm_rf ~env dir =
+  Eio.Switch.run @@ fun sw ->
   let mgr = Eio.Stdenv.process_mgr env in
   let fs  = Eio.Stdenv.fs env in
   let null = Eio.Path.open_out ~sw ~append:false
