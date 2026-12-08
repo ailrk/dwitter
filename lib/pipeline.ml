@@ -512,7 +512,7 @@ let execute ~env ~cfg (s : state) (task : Task.t) =
                 ~source_doc:doc.file_name ~lang:out_lang poi with
         | Error e -> failwith e
         | Ok d ->
-          let d' = Store.insert_dweet store ~poi_id d in
+          let d' = Store.insert_dweet store ~poi_id ~doc_id d in
           on_dweet d'))
 
   | Task.EmbedPoi { poi_id } ->
@@ -537,17 +537,17 @@ let execute ~env ~cfg (s : state) (task : Task.t) =
     let id_sources = List.filter_map (fun id ->
       match Store.get_poi_chunk store id with
       | None -> None
-      | Some (p, chunk, name) -> Some (id, p, chunk, name)
+      | Some (p, chunk, name, src_doc_id) -> Some (id, p, chunk, (name, src_doc_id))
     ) all_ids in
     if List.length id_sources < 2 then
       log doc.file_name "synthesize"
         (Printf.sprintf "poi %d — not enough source POIs (%d), skipping"
            poi_id (List.length id_sources))
     else begin
-      let sources     = List.map (fun (_, p, c, n) -> (p, c, n)) id_sources in
+      let sources     = List.map (fun (_, p, c, (n, _)) -> (p, c, n)) id_sources in
       let source_ids  = List.map (fun (id, _, _, _) -> id) id_sources in
-      let unique_docs = List.map (fun (_, _, _, n) -> n) id_sources
-                        |> List.sort_uniq String.compare in
+      let unique_docs = List.map (fun (_, _, _, d) -> d) id_sources
+                        |> List.sort_uniq compare in
       log doc.file_name "synthesize"
         (Printf.sprintf "poi %d × %d sources / %d docs"
            poi_id (List.length sources) (List.length unique_docs));
@@ -558,7 +558,9 @@ let execute ~env ~cfg (s : state) (task : Task.t) =
         | Error reason -> failwith reason
         | Ok s ->
           let s' = Store.insert_synthesis store
-            ~source_pois:source_ids ~source_docs:unique_docs s in
+            ~source_pois:source_ids
+            ~source_doc_ids:(List.map snd unique_docs)
+            ~source_docs:(List.map fst unique_docs) s in
           Store.mark_poi_synthesized store poi_id;
           on_synthesis s';
           log doc.file_name "synthesize"

@@ -47,7 +47,7 @@ let schema = {|
     poi_id     INTEGER,
     content    TEXT    NOT NULL,
     tags       TEXT    NOT NULL,
-    source_doc TEXT    NOT NULL,
+    doc_id     INTEGER NOT NULL,
     created_at REAL    NOT NULL,
     status     TEXT    NOT NULL DEFAULT 'queued',
     posted_at  REAL,
@@ -74,8 +74,8 @@ let schema = {|
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     content     TEXT NOT NULL,
     tags        TEXT NOT NULL,
-    source_pois TEXT NOT NULL,
-    source_docs TEXT NOT NULL,
+    source_pois    TEXT NOT NULL,
+    source_doc_ids TEXT NOT NULL,
     created_at  REAL NOT NULL,
     diagram     TEXT
   );
@@ -92,7 +92,7 @@ let schema = {|
   CREATE INDEX IF NOT EXISTS tasks_doc_kind       ON tasks(doc_id, status, kind);
   CREATE INDEX IF NOT EXISTS tasks_kind_status    ON tasks(kind, status);
   CREATE INDEX IF NOT EXISTS dweets_status_time   ON dweets(status, created_at DESC);
-  CREATE INDEX IF NOT EXISTS dweets_source_doc    ON dweets(source_doc, status);
+  CREATE INDEX IF NOT EXISTS dweets_doc           ON dweets(doc_id, status);
   CREATE INDEX IF NOT EXISTS docs_status          ON docs(status);
   CREATE INDEX IF NOT EXISTS syntheses_created    ON syntheses(created_at DESC);
   CREATE INDEX IF NOT EXISTS feed_tags_tag        ON feed_tags(tag, item_type, item_id);
@@ -189,8 +189,8 @@ let exec_bind store sql binds =
     failwith (Printf.sprintf "SQLite %s failed: %s" sql (Sqlite3.errmsg store.db))
 
 (* Docs are keyed by content hash.  If the same bytes reappear under another
-   name/path (renamed in the source), follow the source: rewrite the doc row
-   and the denormalised names in dweets/syntheses.
+   name/path (renamed in the source), follow the source by updating the doc
+   row; dweets/syntheses reference docs by id, so they follow automatically.
    Returns the previous (name, path) when either changed. *)
 let insert_doc store (doc : doc) =
   let (DocHash h) = doc.hash in
@@ -212,19 +212,8 @@ let insert_doc store (doc : doc) =
   Sqlite3.finalize stmt |> ignore;
   match current with
   | Some (old_name, old_path) when old_name <> doc.file_name || old_path <> doc.file_path ->
-    with_transaction store (fun () ->
-      exec_bind store "UPDATE docs SET file_name = ?, file_path = ? WHERE hash = ?"
-        [doc.file_name; doc.file_path; h];
-      if old_name <> doc.file_name then begin
-        exec_bind store "UPDATE dweets SET source_doc = ? WHERE source_doc = ?"
-          [doc.file_name; old_name];
-        exec_bind store
-          {|UPDATE syntheses SET source_docs =
-              (SELECT json_group_array(CASE WHEN value = ?1 THEN ?2 ELSE value END)
-                 FROM json_each(syntheses.source_docs))
-            WHERE EXISTS (SELECT 1 FROM json_each(syntheses.source_docs) WHERE value = ?1)|}
-          [old_name; doc.file_name]
-      end);
+    exec_bind store "UPDATE docs SET file_name = ?, file_path = ? WHERE hash = ?"
+      [doc.file_name; doc.file_path; h];
     Some (old_name, old_path)
   | _ -> None
 
@@ -673,9 +662,9 @@ let get_doc_lang store doc_id =
   Sqlite3.finalize stmt |> ignore;
   lang
 
-(* Returns the POI along with its source chunk text and document filename. *)
+(* Returns the POI along with its source chunk text, document filename and id. *)
 let get_poi_chunk store poi_id =
-  let sql = {|SELECT p.fact, p.why, p.hook, p.tags, p.chunk_idx, dt.text, d.file_name
+  let sql = {|SELECT p.fact, p.why, p.hook, p.tags, p.chunk_idx, dt.text, d.file_name, d.id
               FROM pois p
               JOIN doc_texts dt ON dt.doc_hash = p.doc_hash
               JOIN docs d       ON d.hash       = p.doc_hash
@@ -691,10 +680,11 @@ let get_poi_chunk store poi_id =
       let chunk_idx = Sqlite3.column_int  stmt 4 in
       let doc_text  = Sqlite3.column_text stmt 5 in
       let doc_name  = Sqlite3.column_text stmt 6 in
+      let doc_id    = Sqlite3.column_int  stmt 7 in
       let poi       = { fact; why; hook; tags } in
       let chunks    = Generate.chunk_text doc_text in
       let chunk     = Option.value ~default:doc_text (List.nth_opt chunks chunk_idx) in
-      Some (poi, chunk, doc_name)
+      Some (poi, chunk, doc_name, doc_id)
     end else None
   in
   Sqlite3.finalize stmt |> ignore;
@@ -825,14 +815,21 @@ let insert_item_tags store item_type item_id tags =
   ) tags;
   Sqlite3.finalize stmt |> ignore
 
-let insert_synthesis store ~source_pois ~source_docs (s : synthesis) =
-  let sql = {|INSERT INTO syntheses (content, tags, source_pois, source_docs, created_at, diagram)
+(* SQL expression: JSON array of current doc names for a synthesis row
+   aliased [alias] (syntheses store doc ids, names live in docs). *)
+let synth_doc_names alias =
+  Printf.sprintf
+    {|(SELECT json_group_array(dd.file_name)
+        FROM json_each(%s.source_doc_ids) j JOIN docs dd ON dd.id = j.value)|} alias
+
+let insert_synthesis store ~source_pois ~source_doc_ids ~source_docs (s : synthesis) =
+  let sql = {|INSERT INTO syntheses (content, tags, source_pois, source_doc_ids, created_at, diagram)
               VALUES (?,?,?,?,?,?)|} in
   let stmt = Sqlite3.prepare store.db sql in
   Sqlite3.bind_text   stmt 1 s.content                  |> ignore;
   Sqlite3.bind_text   stmt 2 (tags_to_json s.tags)      |> ignore;
   Sqlite3.bind_text   stmt 3 (pois_to_json source_pois) |> ignore;
-  Sqlite3.bind_text   stmt 4 (tags_to_json source_docs) |> ignore;
+  Sqlite3.bind_text   stmt 4 (pois_to_json source_doc_ids) |> ignore;
   Sqlite3.bind_double stmt 5 s.created_at               |> ignore;
   (match s.diagram with
   | None   -> Sqlite3.bind stmt 6 Sqlite3.Data.NULL
@@ -844,8 +841,9 @@ let insert_synthesis store ~source_pois ~source_docs (s : synthesis) =
   { s with id; source_pois; source_docs }
 
 let recent_syntheses ?(limit = 20) ?(offset = 0) store =
-  let sql = {|SELECT id, content, tags, source_pois, source_docs, created_at, diagram
-              FROM syntheses ORDER BY created_at DESC LIMIT ? OFFSET ?|} in
+  let sql = Printf.sprintf
+    {|SELECT s.id, s.content, s.tags, s.source_pois, %s, s.created_at, s.diagram
+      FROM syntheses s ORDER BY s.created_at DESC LIMIT ? OFFSET ?|} (synth_doc_names "s") in
   let stmt = Sqlite3.prepare store.db sql in
   Sqlite3.bind_int stmt 1 limit  |> ignore;
   Sqlite3.bind_int stmt 2 offset |> ignore;
@@ -881,14 +879,14 @@ let get_poi_doc_position store poi_id =
   Sqlite3.finalize stmt |> ignore;
   result
 
-let insert_dweet store ~poi_id (d : dweet) =
-  let sql = {|INSERT OR IGNORE INTO dweets (poi_id, content, tags, source_doc, created_at, diagram)
+let insert_dweet store ~poi_id ~doc_id (d : dweet) =
+  let sql = {|INSERT OR IGNORE INTO dweets (poi_id, content, tags, doc_id, created_at, diagram)
               VALUES (?,?,?,?,?,?)|} in
   let stmt = Sqlite3.prepare store.db sql in
   Sqlite3.bind_int    stmt 1 poi_id                  |> ignore;
   Sqlite3.bind_text   stmt 2 d.content               |> ignore;
   Sqlite3.bind_text   stmt 3 (tags_to_json d.tags)   |> ignore;
-  Sqlite3.bind_text   stmt 4 d.source_doc            |> ignore;
+  Sqlite3.bind_int    stmt 4 doc_id                  |> ignore;
   Sqlite3.bind_double stmt 5 d.created_at            |> ignore;
   (match d.diagram with
   | None   -> Sqlite3.bind stmt 6 Sqlite3.Data.NULL
@@ -901,7 +899,9 @@ let insert_dweet store ~poi_id (d : dweet) =
   { d with id; doc_position }
 
 let recent_dweets ?(limit = 50) ?(offset = 0) store =
-  let sql  = "SELECT id, content, tags, source_doc, created_at, diagram FROM dweets WHERE status='posted' ORDER BY posted_at DESC LIMIT ? OFFSET ?" in
+  let sql  = {|SELECT d.id, d.content, d.tags, dc.file_name, d.created_at, d.diagram
+                FROM dweets d JOIN docs dc ON dc.id = d.doc_id
+                WHERE d.status='posted' ORDER BY d.posted_at DESC LIMIT ? OFFSET ?|} in
   let stmt = Sqlite3.prepare store.db sql in
   Sqlite3.bind_int stmt 1 limit  |> ignore;
   Sqlite3.bind_int stmt 2 offset |> ignore;
@@ -955,8 +955,8 @@ let filter_cache_ttl = 60.0
 (* Load all distinct doc names and tags from the DB (no caching here). *)
 let load_filter_candidates store =
   let doc_stmt = Sqlite3.prepare store.db
-    {|SELECT DISTINCT source_doc FROM dweets
-      WHERE status IN ('posted','queued') AND source_doc IS NOT NULL AND source_doc != ''|} in
+    {|SELECT DISTINCT dc.file_name FROM dweets d JOIN docs dc ON dc.id = d.doc_id
+      WHERE d.status IN ('posted','queued')|} in
   let docs = ref [] in
   while Sqlite3.step doc_stmt = Sqlite3.Rc.ROW do
     docs := Sqlite3.column_text doc_stmt 0 :: !docs
@@ -1020,13 +1020,14 @@ let fetch_one store sql =
 let dequeue_spread store =
   fetch_one store {|
     WITH last_posted AS (
-      SELECT source_doc, MAX(posted_at) AS last_at
+      SELECT doc_id, MAX(posted_at) AS last_at
       FROM dweets WHERE status = 'posted'
-      GROUP BY source_doc
+      GROUP BY doc_id
     )
-    SELECT d.id, d.content, d.tags, d.source_doc, d.created_at, d.diagram
+    SELECT d.id, d.content, d.tags, dc.file_name, d.created_at, d.diagram
     FROM dweets d
-    LEFT JOIN last_posted lp ON lp.source_doc = d.source_doc
+    JOIN docs dc ON dc.id = d.doc_id
+    LEFT JOIN last_posted lp ON lp.doc_id = d.doc_id
     WHERE d.status = 'queued'
     ORDER BY COALESCE(lp.last_at, 0) ASC, d.created_at ASC
     LIMIT 1|}
@@ -1162,29 +1163,31 @@ let get_feed store ~limit ~offset ~item_type ~tags ~docs =
   let dweet_doc_clause =
     if docs = [] then ""
     else " AND (" ^
-      String.concat " OR " (List.map (fun _ -> "d.source_doc LIKE ?") docs) ^ ")"
+      String.concat " OR " (List.map (fun _ -> "dc.file_name LIKE ?") docs) ^ ")"
   in
   let synth_doc_clause =
     if docs = [] then ""
     else " AND (" ^
-      String.concat " OR " (List.map (fun _ -> "s.source_docs LIKE ?") docs) ^ ")"
+      String.concat " OR " (List.map (fun _ ->
+        {|EXISTS (SELECT 1 FROM json_each(s.source_doc_ids) j
+                  JOIN docs dd ON dd.id = j.value WHERE dd.file_name LIKE ?)|}) docs) ^ ")"
   in
   let dweet_q = match item_type with
     | Some "synthesis" -> None
     | _ -> Some (Printf.sprintf
-        {|SELECT 'dweet',d.id,d.content,d.tags,d.source_doc,'[]',d.created_at,d.diagram,
+        {|SELECT 'dweet',d.id,d.content,d.tags,dc.file_name,'[]',d.created_at,d.diagram,
                  p.chunk_idx,
                  (SELECT MAX(p2.chunk_idx)+1 FROM pois p2 WHERE p2.doc_hash=p.doc_hash)
-          FROM dweets d LEFT JOIN pois p ON p.id=d.poi_id %s
+          FROM dweets d JOIN docs dc ON dc.id=d.doc_id LEFT JOIN pois p ON p.id=d.poi_id %s
           WHERE d.status='posted'%s|}
         dweet_tag_joins dweet_doc_clause)
   in
   let synth_q = match item_type with
     | Some "dweet" -> None
     | _ -> Some (Printf.sprintf
-        {|SELECT 'synthesis',s.id,s.content,s.tags,'',s.source_docs,s.created_at,s.diagram,NULL,NULL
+        {|SELECT 'synthesis',s.id,s.content,s.tags,'',%s,s.created_at,s.diagram,NULL,NULL
           FROM syntheses s %s WHERE 1=1%s|}
-        synth_tag_joins synth_doc_clause)
+        (synth_doc_names "s") synth_tag_joins synth_doc_clause)
   in
   let parts = List.filter_map Fun.id [dweet_q; synth_q] in
   if parts = [] then []
@@ -1228,15 +1231,17 @@ let get_feed store ~limit ~offset ~item_type ~tags ~docs =
     List.rev !rows
 
 let random_feed_item store =
-  let sql = {|
+  let sql = Printf.sprintf {|
     SELECT type, id, content, tags, source_doc, source_docs, created_at, diagram FROM (
-      SELECT 'dweet' AS type, id, content, tags, source_doc, '[]' AS source_docs, created_at, diagram
-      FROM dweets WHERE status = 'posted'
+      SELECT 'dweet' AS type, d.id, d.content, d.tags, dc.file_name AS source_doc,
+             '[]' AS source_docs, d.created_at, d.diagram
+      FROM dweets d JOIN docs dc ON dc.id = d.doc_id WHERE d.status = 'posted'
       UNION ALL
-      SELECT 'synthesis', id, content, tags, '' AS source_doc, source_docs, created_at, diagram
-      FROM syntheses
+      SELECT 'synthesis', s.id, s.content, s.tags, '' AS source_doc, %s AS source_docs,
+             s.created_at, s.diagram
+      FROM syntheses s
     ) ORDER BY RANDOM() LIMIT 1
-  |} in
+  |} (synth_doc_names "s") in
   let stmt = Sqlite3.prepare store.db sql in
   let result =
     if Sqlite3.step stmt = Sqlite3.Rc.ROW then
@@ -1259,11 +1264,13 @@ let random_feed_item store =
 let get_item_by_id store id item_type =
   let sql = match item_type with
     | "synthesis" ->
-      {|SELECT 'synthesis', id, content, tags, '', source_docs, created_at, diagram
-        FROM syntheses WHERE id = ? LIMIT 1|}
+      Printf.sprintf
+        {|SELECT 'synthesis', s.id, s.content, s.tags, '', %s, s.created_at, s.diagram
+          FROM syntheses s WHERE s.id = ? LIMIT 1|} (synth_doc_names "s")
     | _ ->
-      {|SELECT 'dweet', id, content, tags, source_doc, '[]', created_at, diagram
-        FROM dweets WHERE id = ? AND status = 'posted' LIMIT 1|}
+      {|SELECT 'dweet', d.id, d.content, d.tags, dc.file_name, '[]', d.created_at, d.diagram
+        FROM dweets d JOIN docs dc ON dc.id = d.doc_id
+        WHERE d.id = ? AND d.status = 'posted' LIMIT 1|}
   in
   let stmt = Sqlite3.prepare store.db sql in
   Sqlite3.bind_int stmt 1 id |> ignore;
@@ -1468,7 +1475,7 @@ let get_pipeline_status store =
         SELECT doc_hash, COUNT(*) AS poi_count FROM pois GROUP BY doc_hash
       ),
       dweet_counts AS (
-        SELECT source_doc, COUNT(*) AS dweet_count FROM dweets GROUP BY source_doc
+        SELECT doc_id, COUNT(*) AS dweet_count FROM dweets GROUP BY doc_id
       )
     SELECT
       d.id, d.file_name, d.status,
@@ -1489,7 +1496,7 @@ let get_pipeline_status store =
     LEFT JOIN priority_agg pa ON pa.doc_id    = d.id
     LEFT JOIN pending_kinds pk ON pk.doc_id   = d.id
     LEFT JOIN poi_counts    pc ON pc.doc_hash  = d.hash
-    LEFT JOIN dweet_counts  dc ON dc.source_doc = d.file_name
+    LEFT JOIN dweet_counts  dc ON dc.doc_id    = d.id
     ORDER BY
       CASE d.status WHEN 'processing' THEN 0 WHEN 'pending' THEN 1 WHEN 'done' THEN 2 ELSE 3 END,
       d.created_at DESC
