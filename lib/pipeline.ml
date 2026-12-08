@@ -151,6 +151,13 @@ module PQueue = struct
       | Some tasks -> q.by_doc <- List.remove_assoc doc_id q.by_doc @ [(doc_id, tasks)]
       | None -> ())
 
+  (* Point queued tasks at the doc's new name/path after a rename. *)
+  let update_doc q doc_id (doc : Types.doc) =
+    with_mutex q.mutex (fun () ->
+      q.by_doc <- List.map (fun (d, ts) ->
+        if d = doc_id then (d, List.map (fun t -> { t with Task.doc }) ts)
+        else (d, ts)) q.by_doc)
+
   let reset_boost_doc q doc_id =
     with_mutex q.mutex (fun () ->
       q.boosts <- List.remove_assoc doc_id q.boosts)
@@ -703,10 +710,16 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : T
           let doc  = { file_name = Filename.basename path
                      ; file_path = path
                      ; hash      = hash_file path } in
-          Store.insert_doc store doc;
+          let renamed = Store.insert_doc store doc in
           (match Store.get_doc_id store doc.hash with
           | None        -> ()
           | Some doc_id ->
+            Option.iter (fun (old_name, old_path) ->
+              PQueue.update_doc queue doc_id doc;
+              log ~log_fn doc.file_name "renamed"
+                (if old_name <> doc.file_name then "from " ^ old_name
+                 else "path was " ^ old_path)
+            ) renamed;
             if not (Store.any_task_exists store doc_id) then begin
               let size = (try (Unix.stat path).st_size with _ -> 0) in
               Store.start_pass store doc.hash;

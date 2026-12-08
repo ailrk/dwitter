@@ -180,6 +180,18 @@ let col_diagram stmt n =
 
 (* --- Docs --- *)
 
+let exec_bind store sql binds =
+  let stmt = Sqlite3.prepare store.db sql in
+  List.iteri (fun i v -> Sqlite3.bind_text stmt (i + 1) v |> ignore) binds;
+  let rc = Sqlite3.step stmt in
+  Sqlite3.finalize stmt |> ignore;
+  if rc <> Sqlite3.Rc.DONE then
+    failwith (Printf.sprintf "SQLite %s failed: %s" sql (Sqlite3.errmsg store.db))
+
+(* Docs are keyed by content hash.  If the same bytes reappear under another
+   name/path (renamed in the source), follow the source: rewrite the doc row
+   and the denormalised names in dweets/syntheses.
+   Returns the previous (name, path) when either changed. *)
 let insert_doc store (doc : doc) =
   let (DocHash h) = doc.hash in
   let sql  = "INSERT OR IGNORE INTO docs (file_name, file_path, hash, created_at) VALUES (?,?,?,?)" in
@@ -189,7 +201,32 @@ let insert_doc store (doc : doc) =
   Sqlite3.bind_text   stmt 3 h                      |> ignore;
   Sqlite3.bind_double stmt 4 (Unix.gettimeofday ()) |> ignore;
   ignore (Sqlite3.step stmt);
-  Sqlite3.finalize stmt |> ignore
+  Sqlite3.finalize stmt |> ignore;
+  let stmt = Sqlite3.prepare store.db "SELECT file_name, file_path FROM docs WHERE hash = ?" in
+  Sqlite3.bind_text stmt 1 h |> ignore;
+  let current =
+    if Sqlite3.step stmt = Sqlite3.Rc.ROW
+    then Some (Sqlite3.column_text stmt 0, Sqlite3.column_text stmt 1)
+    else None
+  in
+  Sqlite3.finalize stmt |> ignore;
+  match current with
+  | Some (old_name, old_path) when old_name <> doc.file_name || old_path <> doc.file_path ->
+    with_transaction store (fun () ->
+      exec_bind store "UPDATE docs SET file_name = ?, file_path = ? WHERE hash = ?"
+        [doc.file_name; doc.file_path; h];
+      if old_name <> doc.file_name then begin
+        exec_bind store "UPDATE dweets SET source_doc = ? WHERE source_doc = ?"
+          [doc.file_name; old_name];
+        exec_bind store
+          {|UPDATE syntheses SET source_docs =
+              (SELECT json_group_array(CASE WHEN value = ?1 THEN ?2 ELSE value END)
+                 FROM json_each(syntheses.source_docs))
+            WHERE EXISTS (SELECT 1 FROM json_each(syntheses.source_docs) WHERE value = ?1)|}
+          [old_name; doc.file_name]
+      end);
+    Some (old_name, old_path)
+  | _ -> None
 
 let get_doc_id store (DocHash h) =
   let sql  = "SELECT id FROM docs WHERE hash = ? LIMIT 1" in
