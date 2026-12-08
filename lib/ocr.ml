@@ -1,11 +1,11 @@
 open Types
 
-let make_work_dir ~env pdf_path =
-  let cwd  = Eio.Stdenv.cwd env in
-  let base = Filename.basename pdf_path |> Filename.remove_extension in
-  let safe = String.map (fun c ->
-    match c with 'a'..'z'|'A'..'Z'|'0'..'9'|'-'|'_' -> c | _ -> '_') base in
-  let dir  = Filename.concat "_cache/tmp" safe in
+(* Scratch dir for one doc's extraction / rendered pages, named by its
+   content hash: unique per doc, independent of the file name (which may be
+   non-ASCII, very long, or change on rename) and of the backend. *)
+let make_work_dir ~env (DocHash h : doc_hash) =
+  let cwd = Eio.Stdenv.cwd env in
+  let dir = Filename.concat "_cache/tmp" h in
   (try Eio.Path.mkdir ~perm:0o755 Eio.Path.(cwd / "_cache/tmp") with _ -> ());
   (try Eio.Path.mkdir ~perm:0o755 Eio.Path.(cwd / dir)          with _ -> ());
   dir

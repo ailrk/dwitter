@@ -127,7 +127,7 @@ let run_debug ~env ~cfg path =
   let text, source = match Store.get_doc_text store hash with
     | Some t -> t, "doc_texts cache (skipping extraction)"
     | None   ->
-      let dir = Ocr.make_work_dir ~env path in
+      let dir = Ocr.make_work_dir ~env hash in
       let t   = Ocr.extract_text ~env ~pdf_path:path ~out_dir:dir in
       t, "extracted now"
   in

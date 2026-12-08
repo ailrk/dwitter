@@ -527,7 +527,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
           log doc.file_name "extract" "text file too short, skipping"
       end else begin
         log doc.file_name "extract" "reading text...";
-        let work_dir = Ocr.make_work_dir ~env doc.file_path in
+        let work_dir = Ocr.make_work_dir ~env doc.hash in
         let text = Ocr.extract_text ~env ~pdf_path:doc.file_path ~out_dir:work_dir in
         if Ocr.nonws text >= Ocr.min_nonws then begin
           Store.save_doc_text store doc.hash text "native";
@@ -542,7 +542,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
   | Task.Render ->
     verify_source doc;
     (let cwd      = Eio.Stdenv.cwd env in
-      let work_dir = Ocr.make_work_dir ~env doc.file_path in
+      let work_dir = Ocr.make_work_dir ~env doc.hash in
       let existing =
         (try Eio.Path.read_dir Eio.Path.(cwd / work_dir)
              |> List.filter (fun f -> Filename.check_suffix f ".png")
@@ -592,7 +592,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
               |> String.concat "\n\n"
             in
             Store.save_doc_text store doc.hash full_text "vision";
-            let work_dir = Ocr.make_work_dir ~env doc.file_path in
+            let work_dir = Ocr.make_work_dir ~env doc.hash in
             Ocr.rm_rf ~env work_dir;
             let chunks  = Generate.chunk_text full_text in
             let total_c = List.length chunks in
