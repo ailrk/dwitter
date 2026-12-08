@@ -8,7 +8,3 @@ let ignore_errors ~default f =
   try f () with
   | Eio.Cancel.Cancelled _ as e -> raise e
   | _ -> default
-
-let with_semaphore s f =
-  Eio.Semaphore.acquire s;
-  Fun.protect ~finally:(fun () -> Eio.Semaphore.release s) f
