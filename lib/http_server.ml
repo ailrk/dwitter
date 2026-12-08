@@ -127,8 +127,8 @@ let handle_connection ~clock handler flow =
      | Eio.Cancel.Cancelled _ as e -> raise e
      | _ -> ())          (* connection drop (SSE disconnect, etc.) — just close *)
 
-(* Each connection runs in its own fiber and switch (accept_fork), so its
-   socket is closed as soon as the handler returns. *)
+(* accept_fork runs each connection in its own fiber and closes its socket
+   when the handler returns or raises. *)
 let run ~env ~sw ~port handler =
   let net    = Eio.Stdenv.net env in
   let socket = Eio.Net.listen net ~sw ~reuse_addr:true ~backlog:128
