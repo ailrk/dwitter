@@ -709,10 +709,12 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : T
       let ids     = backend.Backend.list_docs () in
       let new_ids = List.filter (fun id -> not (Hashtbl.mem known id)) ids in
       if not !(ctl.paused) then begin
-        List.iter (fun id ->
+        (* One unreadable / vanished file must not take down the watcher (and
+           with it every worker): log it and retry on the next scan. *)
+        let scan_one id =
           let path = backend.Backend.fetch_doc id in
           if not (Sys.file_exists path) then
-            Printf.eprintf "  watcher: fetch failed for %s, skipping\n%!" id
+            failwith "fetch failed"
           else
           let doc  = { file_name = Filename.basename path
                      ; file_path = path
@@ -734,8 +736,15 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : T
               Store.update_doc_status store doc.hash "processing";
               log ~log_fn doc.file_name "queued" (fmt_size size)
             end)
+        in
+        List.iter (fun id ->
+          match scan_one id with
+          | () -> Hashtbl.replace known id ()
+          | exception (Eio.Cancel.Cancelled _ as e) -> raise e
+          | exception exn ->
+            log ~log_fn (Filename.basename id) "watcher"
+              (Printf.sprintf "skipped, will retry: %s" (Printexc.to_string exn))
         ) new_ids;
-        List.iter (fun id -> Hashtbl.replace known id ()) new_ids;
         (* Drain bump/drop/reset requests *)
         let bumps  = !(ctl.bump_queue)        in ctl.bump_queue        := [];
         let drops  = !(ctl.drop_queue)        in ctl.drop_queue        := [];
