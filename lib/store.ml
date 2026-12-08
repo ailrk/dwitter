@@ -188,10 +188,8 @@ let exec_bind store sql binds =
   if rc <> Sqlite3.Rc.DONE then
     failwith (Printf.sprintf "SQLite %s failed: %s" sql (Sqlite3.errmsg store.db))
 
-(* Docs are keyed by content hash.  If the same bytes reappear under another
-   name/path (renamed in the source), follow the source by updating the doc
-   row; dweets/syntheses reference docs by id, so they follow automatically.
-   Returns the previous (name, path) when either changed. *)
+(* Docs are keyed by content hash; inserting a hash that already exists is a
+   no-op.  Name/path changes go through [set_doc_location]. *)
 let insert_doc store (doc : doc) =
   let (DocHash h) = doc.hash in
   let sql  = "INSERT OR IGNORE INTO docs (file_name, file_path, hash, created_at) VALUES (?,?,?,?)" in
@@ -201,21 +199,13 @@ let insert_doc store (doc : doc) =
   Sqlite3.bind_text   stmt 3 h                      |> ignore;
   Sqlite3.bind_double stmt 4 (Unix.gettimeofday ()) |> ignore;
   ignore (Sqlite3.step stmt);
-  Sqlite3.finalize stmt |> ignore;
-  let stmt = Sqlite3.prepare store.db "SELECT file_name, file_path FROM docs WHERE hash = ?" in
-  Sqlite3.bind_text stmt 1 h |> ignore;
-  let current =
-    if Sqlite3.step stmt = Sqlite3.Rc.ROW
-    then Some (Sqlite3.column_text stmt 0, Sqlite3.column_text stmt 1)
-    else None
-  in
-  Sqlite3.finalize stmt |> ignore;
-  match current with
-  | Some (old_name, old_path) when old_name <> doc.file_name || old_path <> doc.file_path ->
-    exec_bind store "UPDATE docs SET file_name = ?, file_path = ? WHERE hash = ?"
-      [doc.file_name; doc.file_path; h];
-    Some (old_name, old_path)
-  | _ -> None
+  Sqlite3.finalize stmt |> ignore
+
+(* Point a doc at a new name/path (the source was renamed/moved).
+   dweets/syntheses reference docs by id, so they follow automatically. *)
+let set_doc_location store (DocHash h) ~file_name ~file_path =
+  exec_bind store "UPDATE docs SET file_name = ?, file_path = ? WHERE hash = ?"
+    [file_name; file_path; h]
 
 let get_doc_id store (DocHash h) =
   let sql  = "SELECT id FROM docs WHERE hash = ? LIMIT 1" in

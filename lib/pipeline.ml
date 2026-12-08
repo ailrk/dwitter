@@ -704,53 +704,129 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~backend ~log_fn (ctl : T
     if boost < 0 then PQueue.bump_doc queue doc_id
     else PQueue.drop_doc queue doc_id);
 
+  (* --- Watcher ---
+     The content hash is a doc's identity; a source entry (file / S3 key) is
+     just a place currently holding some content.  Per entry we remember the
+     fingerprint (size+mtime / ETag) and hash we last saw.  A new or changed
+     fingerprint is only hashed once it is unchanged across two scans, so a
+     file still being copied is never read half-written.  Every change then
+     reduces to "hash gained a holder" / "hash lost a holder". *)
+  let module W = struct
+    type held = { id : string; fp : string; hash : doc_hash; path : string }
+  end in
+  let tracked : (string, W.held) Hashtbl.t = Hashtbl.create 64 in
+  let pending : (string, string) Hashtbl.t = Hashtbl.create 16 in
+  (* Holders that disappeared, with their age in scans.  A loss is only
+     acted on once no new entry is still settling (or after a few scans), so
+     a rename — old path gone now, new path hashed a scan later — never looks
+     like a removal. *)
+  let orphans : (string, W.held * int) Hashtbl.t = Hashtbl.create 16 in
+  let orphan_max_age = 3 in
+  let holders hash =
+    Hashtbl.fold (fun _ (h : W.held) acc -> if h.hash = hash then h :: acc else acc) tracked [] in
+
+  (* [held] now holds its hash: register the doc, follow a rename, queue work. *)
+  let gained (held : W.held) =
+    let name = Filename.basename held.id in
+    let doc  = { file_name = name; file_path = held.path; hash = held.hash } in
+    Store.insert_doc store doc;
+    match Store.get_doc_id store held.hash with
+    | None -> ()
+    | Some doc_id ->
+      (* Identical copies keep the first-seen location; only move the doc
+         when its recorded location no longer holds this content. *)
+      (match Store.get_doc_by_id store doc_id with
+       | Some cur when cur.file_path <> held.path
+                    && not (List.exists (fun (h : W.held) -> h.path = cur.file_path)
+                              (holders held.hash)) ->
+         Store.set_doc_location store held.hash ~file_name:name ~file_path:held.path;
+         log ~log_fn name "renamed"
+           (if cur.file_name <> name then "from " ^ cur.file_name
+            else "path was " ^ cur.file_path)
+       | _ -> ());
+      if not (Store.any_task_exists store doc_id) then begin
+        let size = (try (Unix.stat held.path).st_size with _ -> 0) in
+        Store.start_pass store held.hash;
+        enqueue store queue doc doc_id Task.Extract;
+        Store.update_doc_status store held.hash "processing";
+        log ~log_fn name "queued" (fmt_size size)
+      end
+  in
+
+  (* [held] no longer holds its hash (removed, or its content changed). *)
+  let lost (held : W.held) =
+    match Store.get_doc_id store held.hash with
+    | None -> ()
+    | Some doc_id ->
+      match Store.get_doc_by_id store doc_id, holders held.hash with
+      | None, _ -> ()
+      | Some cur, [] ->
+        log ~log_fn cur.file_name "gone" "no source holds this content any more"
+      | Some cur, other :: _ when cur.file_path = held.path ->
+        let name = Filename.basename other.id in
+        Store.set_doc_location store held.hash ~file_name:name ~file_path:other.path;
+        log ~log_fn name "renamed" ("from " ^ cur.file_name)
+      | Some _, _ -> ()
+  in
+
+  (* Errors are per entry: one unreadable / vanished file is logged and
+     retried on the next scan, never fatal to the watcher. *)
+  let guarded label f =
+    match f () with
+    | () -> ()
+    | exception (Eio.Cancel.Cancelled _ as e) -> raise e
+    | exception exn ->
+      log ~log_fn label "watcher"
+        (Printf.sprintf "skipped, will retry: %s" (Printexc.to_string exn))
+  in
+
+  let scan () =
+    match backend.Backend.list_docs () with
+    | exception (Eio.Cancel.Cancelled _ as e) -> raise e
+    | exception exn ->
+      (* A failed listing says nothing about what was deleted: keep state. *)
+      log ~log_fn "(watcher)" "list" (Printf.sprintf "ERROR: %s" (Printexc.to_string exn))
+    | entries ->
+      let listed = Hashtbl.create (List.length entries) in
+      List.iter (fun (e : Backend.entry) -> Hashtbl.replace listed e.id ()) entries;
+      let gone = Hashtbl.fold (fun id h acc ->
+        if Hashtbl.mem listed id then acc else h :: acc) tracked [] in
+      List.iter (fun (h : W.held) ->
+        Hashtbl.remove tracked h.id;
+        Hashtbl.replace orphans h.id (h, 0)) gone;
+      Hashtbl.filter_map_inplace (fun id fp ->
+        if Hashtbl.mem listed id then Some fp else None) pending;
+      List.iter (fun (e : Backend.entry) ->
+        match Hashtbl.find_opt tracked e.id with
+        | Some h when h.fp = e.fingerprint -> ()
+        | prev when Hashtbl.find_opt pending e.id <> Some e.fingerprint ->
+          ignore prev;
+          Hashtbl.replace pending e.id e.fingerprint   (* new/changed: settle first *)
+        | prev ->
+          guarded (Filename.basename e.id) (fun () ->
+            let path = backend.Backend.fetch_doc e in
+            let held = { W.id = e.id; fp = e.fingerprint; hash = hash_file path; path } in
+            Hashtbl.replace tracked e.id held;
+            Hashtbl.remove pending e.id;
+            gained held;
+            match prev with
+            | Some old when old.hash <> held.hash ->
+              Hashtbl.replace orphans ("~" ^ old.id) (old, 0)
+            | _ -> ())
+      ) entries;
+      let settled = Hashtbl.length pending = 0 in
+      let due = Hashtbl.fold (fun k (h, age) acc ->
+        if settled || age + 1 >= orphan_max_age then (k, h) :: acc else acc) orphans [] in
+      Hashtbl.filter_map_inplace (fun _ (h, age) -> Some (h, age + 1)) orphans;
+      List.iter (fun (k, (h : W.held)) ->
+        Hashtbl.remove orphans k;
+        guarded (Filename.basename h.id) (fun () -> lost h)) due
+  in
+
   let watcher () =
-    let known = Hashtbl.create 64 in
     let rec loop () =
-      let entries = match backend.Backend.list_docs () with
-        | es -> es
-        | exception (Eio.Cancel.Cancelled _ as e) -> raise e
-        | exception exn ->
-          log ~log_fn "(watcher)" "list" (Printf.sprintf "ERROR: %s" (Printexc.to_string exn));
-          []
-      in
-      let new_ids = List.filter (fun (e : Backend.entry) -> not (Hashtbl.mem known e.id)) entries in
       if not !(ctl.paused) then begin
-        (* One unreadable / vanished file must not take down the watcher (and
-           with it every worker): log it and retry on the next scan. *)
-        let scan_one (e : Backend.entry) =
-          let path = backend.Backend.fetch_doc e in
-          if not (Sys.file_exists path) then
-            failwith "fetch failed"
-          else
-          let doc  = { file_name = Filename.basename e.id
-                     ; file_path = path
-                     ; hash      = hash_file path } in
-          let renamed = Store.insert_doc store doc in
-          (match Store.get_doc_id store doc.hash with
-          | None        -> ()
-          | Some doc_id ->
-            Option.iter (fun (old_name, old_path) ->
-              log ~log_fn doc.file_name "renamed"
-                (if old_name <> doc.file_name then "from " ^ old_name
-                 else "path was " ^ old_path)
-            ) renamed;
-            if not (Store.any_task_exists store doc_id) then begin
-              let size = (try (Unix.stat path).st_size with _ -> 0) in
-              Store.start_pass store doc.hash;
-              enqueue store queue doc doc_id Task.Extract;
-              Store.update_doc_status store doc.hash "processing";
-              log ~log_fn doc.file_name "queued" (fmt_size size)
-            end)
-        in
-        List.iter (fun (e : Backend.entry) ->
-          match scan_one e with
-          | () -> Hashtbl.replace known e.id ()
-          | exception (Eio.Cancel.Cancelled _ as e) -> raise e
-          | exception exn ->
-            log ~log_fn (Filename.basename e.id) "watcher"
-              (Printf.sprintf "skipped, will retry: %s" (Printexc.to_string exn))
-        ) new_ids;
+        scan ();
         (* Drain bump/drop/reset requests *)
         let bumps  = !(ctl.bump_queue)        in ctl.bump_queue        := [];
         let drops  = !(ctl.drop_queue)        in ctl.drop_queue        := [];
