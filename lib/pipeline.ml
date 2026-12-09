@@ -989,6 +989,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
     type held = {
       key  : string;          (* source name + entry id: unique across sources *)
       src  : Source.t;
+      eid  : string;          (* entry id within its source *)
       name : string;
       fp   : string;
       hash : doc_hash;
@@ -997,6 +998,17 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
   end in
   let key_of (src : Source.t) id = src.name ^ "\000" ^ id in
   let tracked : (string, W.held) Hashtbl.t = Hashtbl.create 64 in
+  (* Every change to [tracked] is mirrored in the source_entries table, and
+     [tracked] starts from it: after a restart an unchanged entry is neither
+     downloaded nor hashed again. *)
+  let track (h : W.held) =
+    Hashtbl.replace tracked h.key h;
+    Store.save_source_entry store ~source:h.src.name
+      { se_id = h.eid; se_name = h.name; se_fingerprint = h.fp; se_hash = h.hash; se_path = h.path } in
+  let untrack (h : W.held) =
+    Hashtbl.remove tracked h.key;
+    Store.delete_source_entry store ~source:h.src.name ~entry_id:h.eid in
+  Store.delete_source_entries_except store ~sources:(List.map (fun (b : Source.t) -> b.name) sources);
   let pending : (string, string) Hashtbl.t = Hashtbl.create 16 in   (* key -> fingerprint *)
   (* Holders that disappeared, with their age in their source's scans.  A loss
      is only acted on once no new entry is still settling (or after a few
@@ -1130,7 +1142,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
         let gone = Hashtbl.fold (fun key h acc ->
           if mine h && not (Hashtbl.mem listed key) then h :: acc else acc) tracked [] in
         List.iter (fun (h : W.held) ->
-          Hashtbl.remove tracked h.key;
+          untrack h;
           Hashtbl.replace orphans h.key (h, 0)) gone
       end;
       Hashtbl.filter_map_inplace (fun key fp ->
@@ -1156,10 +1168,10 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
         guarded e.name (fun () ->
           let path = src.fetch_doc e in
           let key  = key_of src e.id in
-          let held = { W.key; src; name = e.name; fp = e.fingerprint;
+          let held = { W.key; src; eid = e.id; name = e.name; fp = e.fingerprint;
                        hash = hash_file path; path } in
           with_mutex register_mutex (fun () ->
-            Hashtbl.replace tracked key held;
+            track held;
             Hashtbl.remove pending key;
             gained held;
             match prev with
@@ -1181,6 +1193,15 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
           (1 + Option.value ~default:0 (Hashtbl.find_opt scans src.name));
         maybe_reconcile ())
   in
+
+  (* start from what we knew at the last run *)
+  List.iter (fun (src : Source.t) ->
+    List.iter (fun (e : Store.source_entry) ->
+      let key = key_of src e.se_id in
+      Hashtbl.replace tracked key
+        { W.key; src; eid = e.se_id; name = e.se_name; fp = e.se_fingerprint;
+          hash = e.se_hash; path = e.se_path })
+      (Store.load_source_entries store ~source:src.name)) sources;
 
   let watchers = List.map (fun (src : Source.t) () ->
     let rec loop () =

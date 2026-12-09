@@ -67,6 +67,18 @@ let schema = {|
     created_at REAL    NOT NULL,
     updated_at REAL    NOT NULL
   );
+  -- What the watcher knows about each source entry, so a restart (or a
+  -- collected local copy) never means downloading and hashing it again.
+  CREATE TABLE IF NOT EXISTS source_entries (
+    source      TEXT NOT NULL,
+    entry_id    TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    hash        TEXT NOT NULL,
+    path        TEXT NOT NULL,   -- local file (a source's own file, or its cached copy)
+    PRIMARY KEY (source, entry_id)
+  );
+  CREATE INDEX IF NOT EXISTS source_entries_hash ON source_entries(hash);
   CREATE TABLE IF NOT EXISTS doc_pages (
     doc_id  INTEGER NOT NULL,
     page_n  INTEGER NOT NULL,
@@ -454,6 +466,52 @@ let requeue_failed store ~doc_id =
     ) rows;
     Sqlite3.finalize upd |> ignore;
     rows)
+
+(* --- Source entries --- *)
+
+type source_entry = {
+  se_id          : string;
+  se_name        : string;
+  se_fingerprint : string;
+  se_hash        : doc_hash;
+  se_path        : string;
+}
+
+let load_source_entries store ~source =
+  let stmt = Sqlite3.prepare store.db
+    "SELECT entry_id, name, fingerprint, hash, path FROM source_entries WHERE source = ?" in
+  Sqlite3.bind_text stmt 1 source |> ignore;
+  let rows = ref [] in
+  while Sqlite3.step stmt = Sqlite3.Rc.ROW do
+    rows := { se_id = Sqlite3.column_text stmt 0; se_name = Sqlite3.column_text stmt 1;
+              se_fingerprint = Sqlite3.column_text stmt 2;
+              se_hash = DocHash (Sqlite3.column_text stmt 3);
+              se_path = Sqlite3.column_text stmt 4 } :: !rows
+  done;
+  Sqlite3.finalize stmt |> ignore;
+  !rows
+
+let save_source_entry store ~source (e : source_entry) =
+  let (DocHash h) = e.se_hash in
+  exec_bind store
+    {|INSERT INTO source_entries (source, entry_id, name, fingerprint, hash, path)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT (source, entry_id) DO UPDATE SET
+        name = excluded.name, fingerprint = excluded.fingerprint,
+        hash = excluded.hash, path = excluded.path|}
+    [source; e.se_id; e.se_name; e.se_fingerprint; h; e.se_path]
+
+let delete_source_entry store ~source ~entry_id =
+  exec_bind store "DELETE FROM source_entries WHERE source = ? AND entry_id = ?" [source; entry_id]
+
+(* Forget entries of sources that are no longer configured. *)
+let delete_source_entries_except store ~sources =
+  if sources = [] then ignore (Sqlite3.exec store.db "DELETE FROM source_entries")
+  else
+    exec_bind store
+      (Printf.sprintf "DELETE FROM source_entries WHERE source NOT IN (%s)"
+         (String.concat "," (List.map (fun _ -> "?") sources)))
+      sources
 
 (* --- Doc lifecycle ---
    A doc is 'removed' when no source holds its content any more.  Its pending
