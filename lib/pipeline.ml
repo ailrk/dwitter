@@ -981,9 +981,9 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
      content moving between sources is a rename, not a delete + add.
 
      Per entry we remember the fingerprint (size+mtime / ETag) and hash we
-     last saw.  A new or changed fingerprint is only hashed once it is
-     unchanged across two of its source's scans, so a file still being copied
-     is never read half-written.  Every change then reduces to "hash gained a
+     last saw.  For sources that [settle] (folders), a new or changed
+     fingerprint is only hashed once it is unchanged across two of its
+     source's scans, so a file still being copied is never read half-written.  Every change then reduces to "hash gained a
      holder" / "hash lost a holder". *)
   let module W = struct
     type held = {
@@ -1143,7 +1143,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
           (* unchanged at the source; fetch again only if the local copy
              vanished (cache cleared), or tasks waiting on it never resume *)
           if Sys.file_exists h.path then None else Some (e, Some h)
-        | _ when Hashtbl.find_opt pending key <> Some e.fingerprint ->
+        | _ when src.settle && Hashtbl.find_opt pending key <> Some e.fingerprint ->
           Hashtbl.replace pending key e.fingerprint;   (* new/changed: settle first *)
           None
         | prev -> Some (e, prev)) entries in

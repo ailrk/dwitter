@@ -18,6 +18,10 @@ type t = {
   name          : string;          (* unique among the configured sources *)
   poll_interval : float;           (* seconds between listings *)
   on_disappear  : on_disappear;
+  settle        : bool;            (* wait until an entry is unchanged across two
+                                      listings before fetching it: for files that
+                                      may still be being written (a folder).  S3
+                                      objects and feed items appear complete. *)
   list_docs     : unit -> entry list;
   fetch_doc     : entry -> string; (* -> local path; raises on failure *)
 }
@@ -26,6 +30,7 @@ let local ~watch_dir ~poll_interval = {
   name          = "dir:" ^ watch_dir;
   poll_interval;
   on_disappear  = Mirror;
+  settle        = true;
   list_docs = (fun () ->
     (* readdir failing (dir missing/unmounted) raises; individual entries
        vanishing mid-listing are simply skipped. *)
@@ -72,6 +77,7 @@ let s3 ~env ~s3_url ~bucket ~prefix ~region ~cache_dir ~poll_interval =
     name          = (if prefix = "" then "s3:" ^ bucket else Printf.sprintf "s3:%s/%s" bucket prefix);
     poll_interval;
     on_disappear  = Mirror;
+    settle        = false;   (* an object is visible only once fully uploaded *)
     list_docs = (fun () ->
       S3.list_objects ~env ~base_url ~bucket ~prefix ~region ~access_key ~secret_key
       |> List.map (fun (key, etag) ->
