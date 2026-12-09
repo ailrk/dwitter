@@ -13,9 +13,9 @@ web UI. Any OpenAI-compatible server works, local or hosted.
 ```
             text PDF / plain text
   Extract ─────────────────────────────────────┐
-     │ scan                                    ▼
-     └─▶ count pages ─▶ OCR each page ─▶ text so far ─▶ Compile chunks ─┬─▶ Generate posts
-                                                        (find POIs)     └─▶ Synthesize
+     │ scan                                    v         (find POIs)
+     └─> count pages ─> OCR each page ─> text so far ─> Compile chunks ─┬─> Generate posts
+                                                                        └─> Synthesize
 ```
 
 1. **Extract** — get the text: `pdftotext` for PDFs with a text layer, a vision
