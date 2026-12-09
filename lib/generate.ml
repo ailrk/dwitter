@@ -61,16 +61,25 @@ Fields:
 
 let max_chars = 12000
 
+(* Chunks of at most [max_chars] bytes, each starting [step] bytes after the
+   previous one (10% overlap).  Both ends are moved back to the start of a
+   UTF-8 character, so no chunk begins or ends inside one; that moves them
+   by at most 3 bytes, keeping the number of chunks — and stored chunk
+   indices — what the stride gives. *)
 let chunk_text s =
   let n = String.length s in
   if n <= max_chars then [s]
   else
-    let step = max_chars - (max_chars / 10) in (* 10% char overlap *)
+    let step = max_chars - (max_chars / 10) in
+    let rec char_start k =
+      if k <= 0 || k >= n then k
+      else if Char.code s.[k] land 0xC0 = 0x80 then char_start (k - 1) else k in
     let rec loop i acc =
       if i >= n then List.rev acc
       else
-        let len = min max_chars (n - i) in
-        loop (i + step) (String.sub s i len :: acc)
+        let a = char_start i in
+        let b = char_start (min n (a + max_chars)) in
+        loop (i + step) (String.sub s a (b - a) :: acc)
     in
     loop 0 []
 
