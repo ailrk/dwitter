@@ -564,31 +564,78 @@ let preview s max =
        ^ Printf.sprintf "\n  ...[%d chars]...\n  " (n - max)
        ^ String.sub s (n - 27) 27
 
-let compile_chunk ~env ~cfg ~(backend : llm_backend) ~corrections ~lang chunk =
-  let prompt  = with_lang cfg.compile_prompt lang in
+(* One streamed JSON chat with [backend].  In verbose (debug) mode the
+   prompt, the user message and the reply are printed under [stage].
+   Returns the reply with any reasoning block dropped. *)
+let chat ~env ~cfg ~(backend : llm_backend) ~stage ~temperature ~system user =
+  if cfg.verbose then begin
+    Printf.printf "\n\027[2m[%s] system prompt:\027[0m\n%s\n" stage system;
+    Printf.printf "\n\027[2m[%s] user message (%d chars):\027[0m\n%s\n%!"
+      stage (String.length user) (preview user 800)
+  end;
+  let on_token = if cfg.verbose then (fun s -> print_string s; flush stdout) else ignore in
+  match Llm.chat_json ~env (Llm.endpoint cfg backend) ?reasoning_effort:backend.reasoning_effort
+          ~model:backend.model ~temperature ~verbose:cfg.verbose ~on_token
+          [("system", system); ("user", user)] with
+  | Error e -> Error ("LLM: " ^ e)
+  | Ok reply ->
+    if cfg.verbose then Printf.printf "\n\027[2m[%s] raw response:\027[0m\n%s\n%!" stage reply;
+    Ok (strip_think reply)
+
+(* A post the model wrote — (content, tags, diagram) — for dweets and
+   syntheses alike.  Read from the reply's JSON object; when that doesn't
+   parse (malformed, truncated), from a reply that is just prose, or from the
+   "content" and "diagram" fields scanned by hand.  [min_chars]: the shortest
+   content those fallbacks accept.  A mermaid block left inside the content
+   moves to the diagram, and the diagram is cleaned (None if not worth
+   showing). *)
+let parse_post ~min_chars reply =
+  let open Yojson.Basic.Util in
+  let from_json () =
+    let json    = Yojson.Basic.from_string (extract_json_for ~key:"content" reply) in
+    let content = json |> member "content" |> to_string in
+    let tags    = try json |> member "tags" |> to_list |> List.map to_string with _ -> [] in
+    let diagram = match json |> member "diagram" with
+      | `String d when String.trim d <> "" -> Some d
+      | _ -> None in
+    (content, tags, diagram) in
+  let from_prose () =
+    let prose = String.trim (strip_code_fence reply) in
+    if String.length prose >= max 100 min_chars && prose.[0] <> '{' then Some (prose, [], None)
+    else None in
+  let from_fields () =
+    match extract_string_field "content" reply with
+    | Some c when String.length (String.trim c) >= min_chars ->
+      let diagram = match extract_string_field "diagram" reply with
+        | Some d when String.length (String.trim d) > 10 -> Some (String.trim d)
+        | _ -> None in
+      Some (c, [], diagram)
+    | _ -> None in
+  let found = match from_json () with
+    | v -> Some v
+    | exception _ -> (match from_prose () with Some v -> Some v | None -> from_fields ()) in
+  match found with
+  | None ->
+    Error (Printf.sprintf "unparseable reply: %s" (Util.utf8_prefix (String.trim reply) 300))
+  | Some (content, tags, diagram) ->
+    let content, embedded = extract_mermaid_from_content content in
+    let content = String.trim content in
+    if content = "" then Error "empty content"
+    else if is_repetitive content then Error "repetition loop detected"
+    else
+      let diagram = match diagram with Some _ -> diagram | None -> embedded in
+      Ok (content, tags, Option.bind diagram clean_diagram)
+
+let compile_chunk ~env ~cfg ~backend ~corrections ~lang chunk =
   let corr_section =
     if corrections = [] then ""
     else "\n\nPrior corrections for this section:\n"
          ^ String.concat "\n" (List.map (fun c -> "- " ^ c) corrections)
   in
-  let user_msg = "<document>\n" ^ chunk ^ "\n</document>" ^ corr_section in
-  if cfg.verbose then begin
-    Printf.printf "\n\027[2m[compile] system prompt:\027[0m\n%s\n" prompt;
-    Printf.printf "\n\027[2m[compile] user message (%d chars):\027[0m\n%s\n%!"
-      (String.length user_msg) (preview user_msg 600)
-  end;
-  let on_token = if cfg.verbose
-    then (fun s -> print_string s; flush stdout)
-    else (fun _ -> ())
-  in
-  let messages = [("system", prompt); ("user", user_msg)] in
-  match Llm.chat_json ~env (Llm.endpoint cfg backend) ?reasoning_effort:backend.reasoning_effort
-          ~model:backend.model ~temperature:0.0 ~verbose:cfg.verbose ~on_token messages with
-  | Error e -> Error (Printf.sprintf "LLM: %s" e)
-  | Ok response ->
-    if cfg.verbose then
-      Printf.printf "\n\027[2m[compile] raw response:\027[0m\n%s\n%!" response;
-    parse_pois (strip_think response)
+  chat ~env ~cfg ~backend ~stage:"compile" ~temperature:0.0
+    ~system:(with_lang cfg.compile_prompt lang)
+    ("<document>\n" ^ chunk ^ "\n</document>" ^ corr_section)
+  |> Fun.flip Result.bind parse_pois
 
 (* --- Stage 2: generate dweet from a single POI --- *)
 
@@ -623,63 +670,15 @@ Output ONLY a JSON object, without diagram:
 or with a diagram (newlines escaped as \n; replace every ... with real content):
 {"content":"...","tags":["..."],"diagram":"flowchart LR\n    A[\"...\"] --> B[\"...\"]\n    B --> C[\"...\"]"}|}
 
-let generate_dweet ~env ~cfg ~(backend : llm_backend) ~source_doc ~lang (p : poi) =
-  let prompt  = with_lang cfg.dweet_prompt lang in
-  let user_msg = Printf.sprintf
-    "Fact: %s\nWhy it matters: %s\nAngle: %s\nTags: %s"
-    p.fact p.why p.hook (String.concat ", " p.tags)
-  in
-  if cfg.verbose then begin
-    Printf.printf "\n\027[2m[generate] system prompt:\027[0m\n%s\n" prompt;
-    Printf.printf "\n\027[2m[generate] user message:\027[0m\n%s\n%!" user_msg
-  end;
-  let on_token = if cfg.verbose
-    then (fun s -> print_string s; flush stdout)
-    else (fun _ -> ())
-  in
-  let messages = [("system", prompt); ("user", user_msg)] in
-  match Llm.chat_json ~env (Llm.endpoint cfg backend) ?reasoning_effort:backend.reasoning_effort
-          ~model:backend.model ~temperature:0.6 ~verbose:cfg.verbose ~on_token messages with
-  | Error e -> Error (Printf.sprintf "LLM: %s" e)
-  | Ok response ->
-    if cfg.verbose then
-      Printf.printf "\n\027[2m[generate] raw response:\027[0m\n%s\n%!" response;
-    let open Yojson.Basic.Util in
-    (try
-      let json    = Yojson.Basic.from_string (extract_json_for ~key:"content" (strip_think response)) in
-      let content = json |> member "content" |> to_string in
-      if is_repetitive content then Error "repetition loop detected"
-      else begin
-        let tags    = json |> member "tags" |> to_list |> List.map to_string in
-        let diagram0 = match json |> member "diagram" with
-          | `String s when String.length (String.trim s) > 0 -> Some s
-          | _ -> None
-        in
-        let (content, diagram) =
-          let (c, d) = extract_mermaid_from_content content in
-          (c, match diagram0 with Some _ -> diagram0 | None -> d)
-        in
-        Ok { id = 0; content; tags; source_doc; created_at = Unix.gettimeofday ();
-             diagram = Option.bind diagram clean_diagram; doc_position = None }
-      end
-    with _ ->
-      let clean = strip_think response in
-      match extract_string_field "content" clean with
-      | Some content when String.length (String.trim content) >= 20 ->
-        if is_repetitive content then Error "repetition loop detected"
-        else begin
-          let diagram =
-            match extract_string_field "diagram" clean with
-            | Some d when String.length (String.trim d) > 10 -> Some (String.trim d)
-            | _ -> None
-          in
-          Ok { id = 0; content = String.trim content; tags = []; source_doc;
-               created_at = Unix.gettimeofday ();
-             diagram = Option.bind diagram clean_diagram; doc_position = None }
-        end
-      | _ ->
-        let raw = if String.length clean > 200 then String.sub clean 0 200 ^ "..." else clean in
-        Error (Printf.sprintf "unparseable dweet response: %s" raw))
+let generate_dweet ~env ~cfg ~backend ~source_doc ~lang (p : poi) =
+  chat ~env ~cfg ~backend ~stage:"generate" ~temperature:0.6
+    ~system:(with_lang cfg.dweet_prompt lang)
+    (Printf.sprintf "Fact: %s\nWhy it matters: %s\nAngle: %s\nTags: %s"
+       p.fact p.why p.hook (String.concat ", " p.tags))
+  |> Fun.flip Result.bind (parse_post ~min_chars:20)
+  |> Result.map (fun (content, tags, diagram) ->
+       { Types.id = 0; content; tags; source_doc; created_at = Unix.gettimeofday ();
+         diagram; doc_position = None })
 
 (* --- Embedding utilities --- *)
 
@@ -722,78 +721,17 @@ Output ONLY a JSON object:
 or with a diagram (newlines escaped as \n; replace every ... with real content):
 {"content":"...","tags":["..."],"diagram":"flowchart LR\n    A[\"...\"] --> B[\"...\"]"}|}
 
-let generate_synthesis ~env ~cfg ~(backend : llm_backend) ~lang (sources : (poi * string * string) list) =
-  let prompt = with_lang cfg.synthesize_prompt lang in
-  let user_msg = sources |> List.mapi (fun i (p, chunk, doc_name) ->
-    let name   = Filename.remove_extension doc_name in
+(* [sources]: (POI, the chunk it came from, its doc's name). *)
+let generate_synthesis ~env ~cfg ~backend ~lang (sources : (poi * string * string) list) =
+  let user = sources |> List.mapi (fun i (p, chunk, doc_name) ->
     let passage = if String.length chunk > 1500
-                  then String.sub chunk 0 1497 ^ "..."
-                  else chunk in
+                  then Util.utf8_prefix chunk 1497 ^ "..." else chunk in
     Printf.sprintf "[Source %d — %s]\nFact: %s\nWhy it matters: %s\nPassage:\"\"\"\n%s\n\"\"\""
-      (i + 1) name p.fact p.why passage
+      (i + 1) (Filename.remove_extension doc_name) p.fact p.why passage
   ) |> String.concat "\n\n" in
-  if cfg.verbose then begin
-    Printf.printf "\n\027[2m[synthesize] system prompt:\027[0m\n%s\n" prompt;
-    Printf.printf "\n\027[2m[synthesize] user message (%d chars):\027[0m\n%s\n%!"
-      (String.length user_msg) (preview user_msg 800)
-  end;
-  let on_token = if cfg.verbose
-    then (fun s -> print_string s; flush stdout)
-    else (fun _ -> ())
-  in
-  let messages = [("system", prompt); ("user", user_msg)] in
-  match Llm.chat_json ~env (Llm.endpoint cfg backend) ?reasoning_effort:backend.reasoning_effort
-          ~model:backend.model ~temperature:0.3 ~verbose:cfg.verbose ~on_token messages with
-  | Error e -> Error (Printf.sprintf "LLM: %s" e)
-  | Ok response ->
-    if cfg.verbose then
-      Printf.printf "\n\027[2m[synthesize] raw response:\027[0m\n%s\n%!" response;
-    let clean = strip_think response in
-    let open Yojson.Basic.Util in
-    (try
-      let json    = Yojson.Basic.from_string (extract_json_for ~key:"content" clean) in
-      let content = json |> member "content" |> to_string in
-      if String.length (String.trim content) = 0 then
-        Error "empty content field"
-      else if is_repetitive content then
-        Error "repetition loop detected"
-      else
-        let tags = (try json |> member "tags" |> to_list |> List.map to_string with _ -> []) in
-        let diagram0 = (try match json |> member "diagram" with
-          | `String s when String.length (String.trim s) > 0 -> Some s
-          | _ -> None
-          with _ -> None) in
-        let (content, diagram) =
-          let (c, d) = extract_mermaid_from_content content in
-          (c, match diagram0 with Some _ -> diagram0 | None -> d)
-        in
-        Ok { Types.id = 0; content; tags; source_pois = []; source_docs = []; created_at = Unix.gettimeofday ();
-             diagram = Option.bind diagram clean_diagram }
-    with _ ->
-      let prose = String.trim (strip_code_fence clean) in
-      if String.length prose >= 100 && prose.[0] <> '{' then
-        if is_repetitive prose then Error "repetition loop detected"
-        else
-          let (content, diagram) = extract_mermaid_from_content prose in
-          Ok { Types.id = 0; content; tags = []; source_pois = []; source_docs = []; created_at = Unix.gettimeofday ();
-             diagram = Option.bind diagram clean_diagram }
-      else
-        match extract_string_field "content" clean with
-        | Some content when String.length (String.trim content) >= 50 ->
-          if is_repetitive content then Error "repetition loop detected"
-          else begin
-            let diagram0 =
-              match extract_string_field "diagram" clean with
-              | Some d when String.length (String.trim d) > 10 -> Some (String.trim d)
-              | _ -> None
-            in
-            let (content, diagram) =
-              let (c, d) = extract_mermaid_from_content (String.trim content) in
-              (c, match diagram0 with Some _ -> diagram0 | None -> d)
-            in
-            Ok { Types.id = 0; content; tags = []; source_pois = []; source_docs = []; created_at = Unix.gettimeofday ();
-             diagram = Option.bind diagram clean_diagram }
-          end
-        | _ ->
-          let raw = if String.length clean > 300 then String.sub clean 0 300 else clean in
-          Error (Printf.sprintf "parse failed | %s" raw))
+  chat ~env ~cfg ~backend ~stage:"synthesize" ~temperature:0.3
+    ~system:(with_lang cfg.synthesize_prompt lang) user
+  |> Fun.flip Result.bind (parse_post ~min_chars:50)
+  |> Result.map (fun (content, tags, diagram) ->
+       { Types.id = 0; content; tags; source_pois = []; source_docs = [];
+         created_at = Unix.gettimeofday (); diagram })
