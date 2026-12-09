@@ -674,11 +674,6 @@ let generate_dweet ~env ~cfg ~backend ~source_doc ~lang (p : poi) =
        { Types.id = 0; content; tags; source_doc; created_at = Unix.gettimeofday ();
          diagram; doc_position = None })
 
-(* --- Embedding utilities --- *)
-
-let floats_to_json fs =
-  "[" ^ String.concat "," (List.map (Printf.sprintf "%.6g") fs) ^ "]"
-
 (* --- Stage 3: synthesize across multiple POIs --- *)
 
 let default_synthesize_prompt = {|You connect ideas across different sources.

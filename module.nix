@@ -45,11 +45,6 @@ in {
       description = "File containing the API key sent as a Bearer token to every LLM backend.";
     };
 
-    embedModel = lib.mkOption {
-      type    = lib.types.str;
-      default = "nomic-embed-text";
-    };
-
     localConcurrency = lib.mkOption {
       type        = lib.types.ints.positive;
       default     = 2;
@@ -138,7 +133,6 @@ in {
             [
               "--port ${toString cfg.port}"
               "--db ${cfg.dataDir}/dwitter.db"
-              "--embed-model ${lib.escapeShellArg cfg.embedModel}"
               "--ocr-model ${lib.escapeShellArg cfg.ocrModel}"
               "--local-concurrency ${toString cfg.localConcurrency}"
             ]

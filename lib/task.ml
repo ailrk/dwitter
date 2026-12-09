@@ -6,7 +6,6 @@ type kind =
   | OcrPage       of { page_n : int }   (* 1-based page of the doc's PDF *)
   | CompileChunk  of { chunk_idx : int }
   | GenerateDweet of { poi_id : int }
-  | EmbedPoi      of { poi_id : int }
   | Synthesize    of { poi_id : int }
 
 type t = {
@@ -35,7 +34,7 @@ end
 (* Which resource a task needs: an LLM slot, or only local CPU / processes
    (hashing, pdftotext, mutool). *)
 let needs_llm = function
-  | OcrPage _ | CompileChunk _ | GenerateDweet _ | EmbedPoi _ | Synthesize _ -> true
+  | OcrPage _ | CompileChunk _ | GenerateDweet _ | Synthesize _ -> true
   | Extract | Render -> false
 
 let kind_name = function
@@ -44,7 +43,6 @@ let kind_name = function
   | OcrPage _       -> "ocr_page"
   | CompileChunk _  -> "compile_chunk"
   | GenerateDweet _ -> "generate_dweet"
-  | EmbedPoi _      -> "embed_poi"
   | Synthesize _    -> "synthesize"
 
 (* One representative of each kind, for anything that iterates over kinds. *)
@@ -52,7 +50,7 @@ let all_kinds = [
   Extract; Render;
   OcrPage { page_n = 0 };
   CompileChunk { chunk_idx = 0 };
-  GenerateDweet { poi_id = 0 }; EmbedPoi { poi_id = 0 }; Synthesize { poi_id = 0 };
+  GenerateDweet { poi_id = 0 }; Synthesize { poi_id = 0 };
 ]
 
 (* Stored kind names, for SQL that filters on one kind. *)
@@ -63,21 +61,20 @@ module Name = struct
 end
 
 (* Within a doc, later stages go first so work drains towards posts:
-   generate/synthesize, then embed, compile, OCR, render, extract. *)
+   generate/synthesize, then compile, OCR, render, extract. *)
 let stage_priority = function
   | GenerateDweet _ | Synthesize _ -> 1
-  | EmbedPoi _                     -> 2
-  | CompileChunk _                 -> 3
-  | OcrPage _                      -> 4
-  | Render                         -> 5
-  | Extract                        -> 6
+  | CompileChunk _                 -> 2
+  | OcrPage _                      -> 3
+  | Render                         -> 4
+  | Extract                        -> 5
 
 (* Coarser grouping shown in the admin panel as p1..p4. *)
 let display_priority = function
-  | GenerateDweet _ | Synthesize _ | EmbedPoi _ -> 1
-  | CompileChunk _                              -> 2
-  | OcrPage _ | Render                          -> 3
-  | Extract                                     -> 4
+  | GenerateDweet _ | Synthesize _ -> 1
+  | CompileChunk _                 -> 2
+  | OcrPage _ | Render             -> 3
+  | Extract                        -> 4
 
 (* SQL `CASE <column> WHEN '<name>' THEN <f kind> ... ELSE <default> END`,
    so queries order by the same priorities as the scheduler. *)
@@ -94,7 +91,7 @@ let payload_of_kind = function
   | CompileChunk { chunk_idx } ->
     `Assoc [("chunk_idx", `Int chunk_idx)]
     |> Yojson.Basic.to_string
-  | GenerateDweet { poi_id } | EmbedPoi { poi_id } | Synthesize { poi_id } ->
+  | GenerateDweet { poi_id } | Synthesize { poi_id } ->
     `Assoc [("poi_id", `Int poi_id)]
     |> Yojson.Basic.to_string
   | _ -> "{}"
@@ -112,6 +109,5 @@ let kind_of_name_payload name payload =
       | OcrPage _       -> OcrPage { page_n = int "page_n" }
       | CompileChunk _  -> CompileChunk { chunk_idx = int "chunk_idx" }
       | GenerateDweet _ -> GenerateDweet { poi_id = int "poi_id" }
-      | EmbedPoi _      -> EmbedPoi      { poi_id = int "poi_id" }
       | Synthesize _    -> Synthesize    { poi_id = int "poi_id" })
     with _ -> None

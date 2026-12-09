@@ -4,7 +4,6 @@ open Types
 
 type t = {
   db             : Sqlite3.db;
-  has_vec        : bool;
   mutable in_txn : bool;
 }
 
@@ -88,8 +87,7 @@ val get_all_boosts         : t -> (int * Boost.t) list
 val set_doc_lang           : t -> int -> string -> unit
 val get_doc_lang           : t -> int -> string
 
-(* --- Vector store (requires sqlite-vec) --- *)
-val upsert_poi_vec           : t -> int -> string -> unit
+(* --- Synthesis candidates --- *)
 val find_synthesis_seeds     : t -> limit:int -> (int * int) list
 val find_same_doc_companions : t -> int -> limit:int -> int list
 

@@ -73,7 +73,6 @@ Every option can be a flag or an environment variable; the flag wins.
 | `--db` | `DWITTER_DB` | `dwitter.db` | SQLite file |
 | `--port` | `DWITTER_PORT` | `8080` | |
 | `--ocr-model` | `DWITTER_OCR_MODEL` | `glm-ocr:latest` | Vision model for scanned PDFs |
-| `--embed-model` | `DWITTER_EMBED_MODEL` | `nomic-embed-text` | Only used when the sqlite-vec extension is loaded (`SQLITE_VEC_PATH`) |
 | `--local-concurrency` | `DWITTER_LOCAL_CONCURRENCY` | `2` | Parallel non-LLM work (text extraction, page counting) |
 | `--admin-password` | `DWITTER_ADMIN_PASSWORD` | — | See [Access](#access) |
 | `--api-tokens-file` | `DWITTER_API_TOKENS_FILE` | — | See [Access](#access) |

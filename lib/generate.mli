@@ -26,7 +26,6 @@ val generate_dweet :
   lang:string ->
   poi ->
   (dweet, string) result
-val floats_to_json            : float list -> string
 val default_synthesize_prompt : string
 val generate_synthesis :
   env:Eio_unix.Stdenv.base ->

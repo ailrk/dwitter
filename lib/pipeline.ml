@@ -102,7 +102,7 @@ module PQueue = struct
       q.by_doc <- List.stable_sort (fun (da, _) (db, _) ->
         compare (tier q da) (tier q db)) q.by_doc;
       let is_synth t = accept t && (match t.Task.kind with
-        | Task.Synthesize _ | Task.EmbedPoi _ -> true | _ -> false) in
+        | Task.Synthesize _ -> true | _ -> false) in
       (match List.find_map (fun (doc_id, tasks) ->
          Option.map (fun r -> (doc_id, r)) (best_first ~accept:is_synth tasks)) q.by_doc with
        | Some (doc_id, (item, remaining)) -> set_tasks_locked q doc_id remaining; Some item
@@ -622,10 +622,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
         List.iter (fun (p : poi) ->
           match Store.insert_poi_merge store doc.hash chunk_idx p with
           | None        -> ()
-          | Some poi_id ->
-            enqueue store queue doc doc_id (Task.GenerateDweet { poi_id });
-            if store.has_vec then
-              enqueue store queue doc doc_id (Task.EmbedPoi { poi_id })
+          | Some poi_id -> enqueue store queue doc doc_id (Task.GenerateDweet { poi_id })
         ) pois)))
 
   | Task.GenerateDweet { poi_id } ->
@@ -643,22 +640,6 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
         | Ok d ->
           let d' = Store.insert_dweet store ~poi_id ~doc_id d in
           on_dweet d'))
-
-  | Task.EmbedPoi { poi_id } ->
-    if not store.has_vec then
-      log doc.file_name "embed" "sqlite-vec unavailable, skipping"
-    else begin
-      match Store.get_poi_by_id store poi_id with
-      | None -> failwith (Printf.sprintf "poi %d not found" poi_id)
-      | Some poi ->
-        log doc.file_name "embed" (Printf.sprintf "poi %d" poi_id);
-        with_llm_slot (fun slot ->
-          let text = poi.fact ^ " " ^ poi.why in
-          match Llm.embed ~env (Llm.endpoint cfg slot)
-                  ~model:cfg.embed_model text with
-          | Error e -> failwith (Printf.sprintf "embed: %s" e)
-          | Ok vec  -> Store.upsert_poi_vec store poi_id (Generate.floats_to_json vec))
-    end
 
   | Task.Synthesize { poi_id } ->
     let companion_ids = Store.find_same_doc_companions store poi_id ~limit:6 in

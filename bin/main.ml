@@ -8,7 +8,6 @@ let getenv key default =
 (* Defaults from env vars — evaluated before Arg.parse so CLI overrides them *)
 let port_ref               = ref (int_of_string (getenv "DWITTER_PORT" "8080"))
 let db_ref                 = ref (getenv "DWITTER_DB" "dwitter.db")
-let embed_model_ref        = ref (getenv "DWITTER_EMBED_MODEL" "nomic-embed-text")
 let ocr_model_ref          = ref (getenv "DWITTER_OCR_MODEL" "glm-ocr:latest")
 let local_concurrency_ref  = ref (int_of_string (getenv "DWITTER_LOCAL_CONCURRENCY" "2"))
 (* Document sources, "<kind>:<target>" (see Source).  DWITTER_SOURCES holds
@@ -120,7 +119,6 @@ let () = Arg.parse [
   flag "--web-dir"          (Arg.String (fun v -> web_dir_ref         := v)) " Serve the web UI from this directory instead of the copy built in, to work on it without rebuilding (e.g. js/dist) [DWITTER_WEB_DIR]";
   flag "--admin-password"   (Arg.String (fun v -> admin_password_ref  := v)) " Admin password; without one, set it from /admin on first visit [DWITTER_ADMIN_PASSWORD]";
   flag "--api-tokens-file"  (Arg.String (fun v -> api_tokens_file_ref := v)) " File of bearer tokens for bots, one per line [DWITTER_API_TOKENS_FILE]";
-  flag "--embed-model"      (Arg.String (fun v -> embed_model_ref     := v)) " Embed model [DWITTER_EMBED_MODEL, default nomic-embed-text]";
   flag "--ocr-model"        (Arg.String (fun v -> ocr_model_ref       := v)) " Vision model for scanned PDFs [DWITTER_OCR_MODEL, default glm-ocr:latest]";
   flag "--local-concurrency" (Arg.Int   (fun v -> local_concurrency_ref := v)) " Parallel non-LLM tasks: text extraction, page rendering [DWITTER_LOCAL_CONCURRENCY, default 2]";
   flag "--llm-backend"      (Arg.String (fun v ->
@@ -241,7 +239,6 @@ let () = Eio_main.run @@ fun env ->
     llm_api_key       = getenv "DWITTER_LLM_API_KEY" "";
     ocr_model         = !ocr_model_ref;
     local_concurrency = max 1 !local_concurrency_ref;
-    embed_model       = !embed_model_ref;
     llm_backends;
     db_path           = !db_ref;
     port              = !port_ref;

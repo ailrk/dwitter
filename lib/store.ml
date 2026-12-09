@@ -2,7 +2,6 @@ open Types
 
 type t = {
   db             : Sqlite3.db;
-  has_vec        : bool;
   mutable in_txn : bool;
 }
 
@@ -199,24 +198,6 @@ let float_col s i = Sqlite3.column_double s i
 
 (* --- Opening --- *)
 
-let load_sqlite_vec db =
-  match Sys.getenv_opt "SQLITE_VEC_PATH" with
-  | None -> false
-  | Some path ->
-    if not (Sqlite3.enable_load_extension db true) then false
-    else begin
-      let rc = Sqlite3.exec db
-        (Printf.sprintf "SELECT load_extension('%s')"
-           (String.concat "''" (String.split_on_char '\'' path)))
-      in
-      ignore (Sqlite3.enable_load_extension db false);
-      if rc = Sqlite3.Rc.OK then true
-      else begin
-        Printf.eprintf "Warning: sqlite-vec load failed: %s\n%!" (Sqlite3.errmsg db);
-        false
-      end
-    end
-
 let exec_exn db sql =
   match Sqlite3.exec db sql with
   | Sqlite3.Rc.OK -> ()
@@ -229,16 +210,13 @@ let open_db path =
   exec_exn db "PRAGMA synchronous=NORMAL";
   exec_exn db "PRAGMA busy_timeout=5000";
   exec_exn db "PRAGMA cache_size=-8000";
-  let store = { db; has_vec = false; in_txn = false } in
+  let store = { db; in_txn = false } in
   if count store "PRAGMA user_version" = 0 then begin
     if Sqlite3.exec db schema <> Sqlite3.Rc.OK then
       failwith (Printf.sprintf "Schema init failed: %s" (Sqlite3.errmsg db));
     exec_exn db "PRAGMA user_version=1"
   end;
-  let has_vec = load_sqlite_vec db in
-  if has_vec then
-    exec_exn db "CREATE VIRTUAL TABLE IF NOT EXISTS poi_vecs USING vec0(embedding float[768])";
-  { store with has_vec }
+  store
 
 (* A store connection is shared by several Eio fibers.  SQLite transactions are
    per-connection, so the body [f] MUST NOT yield (no Eio.Fiber.yield, no I/O,
@@ -697,12 +675,7 @@ let get_doc_lang store doc_id =
     (query_one store "SELECT lang FROM docs WHERE id = ? LIMIT 1" ~args:[Int doc_id]
        (fun s -> text_col s 0))
 
-(* --- Vector store (requires sqlite-vec) --- *)
-
-let upsert_poi_vec store poi_id json_vec =
-  exec store "DELETE FROM poi_vecs WHERE rowid = ?" ~args:[Int poi_id];
-  exec store "INSERT INTO poi_vecs(rowid, embedding) VALUES (?, vec_f32(?))"
-    ~args:[Int poi_id; Text json_vec]
+(* --- Synthesis candidates --- *)
 
 (* Return poi_id + doc_id pairs ready for synthesis:
    unsynth'd, doc has >= 2 POIs, no pending/running task already queued.

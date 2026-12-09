@@ -1,4 +1,4 @@
-(* Client for OpenAI-compatible APIs (/v1/chat/completions, /v1/embeddings):
+(* Client for OpenAI-compatible APIs (/v1/chat/completions):
    Ollama (http://host:11434/v1), vLLM, llama.cpp, LM Studio, hosted providers.
 
    Only per-call, standard fields are sent: model, messages, temperature,
@@ -56,19 +56,6 @@ let error_message json =
   | `Null -> None
   | `String s -> Some s
   | e -> Some (try e |> member "message" |> to_string with _ -> Yojson.Basic.to_string e)
-
-let embed ~env ep ~model text =
-  let body = `Assoc [("model", `String model); ("input", `String text)]
-             |> Yojson.Basic.to_string in
-  guard (fun () ->
-    let resp = Http_client.post ~env ~base_url:ep.base_url ~path:"/embeddings"
-                 ~headers:(headers ep) ~body in
-    let open Yojson.Basic.Util in
-    try
-      Ok (Yojson.Basic.from_string resp |> member "data" |> index 0
-          |> member "embedding" |> to_list |> List.map to_number)
-    with exn ->
-      Error (Printf.sprintf "%s\nraw: %s" (Printexc.to_string exn) (preview resp)))
 
 (* Non-streaming chat; [content] is the full message content (a string, or a
    list of parts for vision). *)

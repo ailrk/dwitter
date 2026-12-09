@@ -453,7 +453,6 @@ header h1 {
 .s-ocring     { color: #7a5500; background: #f2e8c0; }
 .s-compiling  { color: #1a4a8a; background: #d5e6f5; }
 .s-generating   { color: #4a1a8a; background: #e5d5f5; }
-.s-embedding    { color: #1a5a8a; background: #d5e8f5; }
 .s-synthesizing { color: #6a4a9a; background: #ead5f5; }
 .s-done       { color: #1a5a1a; background: #d5f0d5; }
 .s-failed     { color: #7a1818; background: #f5d5d5; }
@@ -480,7 +479,6 @@ header h1 {
 .p-ocring     { background: #c09010; animation: shimmer 1.4s ease infinite; }
 .p-compiling  { background: #2a7abf; }
 .p-generating   { background: #7a2abf; }
-.p-embedding    { background: #2a7abf; }
 .p-synthesizing { background: #6a2abf; animation: shimmer 1.4s ease infinite; }
 .p-done       { background: #3a8a3a; }
 .p-failed     { background: #bf3a3a; }
@@ -1431,7 +1429,6 @@ const KIND_COLORS = {
   ocr_page:       '#d07040',
   compile_chunk:  '#2a7abf',
   generate_dweet: '#7a2abf',
-  embed_poi:      '#2a9abf',
   synthesize:     '#bf6a2a',
 };
 const KIND_LABELS = {
@@ -1440,7 +1437,6 @@ const KIND_LABELS = {
   ocr_page:       'OCR',
   compile_chunk:  'compile',
   generate_dweet: 'generate',
-  embed_poi:      'embed',
   synthesize:     'synthesize',
 };
 
@@ -1505,7 +1501,6 @@ function kindStyle(kind) {
     case 'ocr_page':       return 'ocring';
     case 'compile_chunk':  return 'compiling';
     case 'generate_dweet': return 'generating';
-    case 'embed_poi':      return 'embedding';
     case 'synthesize':     return 'synthesizing';
     default:               return 'ready';
   }
@@ -1518,7 +1513,6 @@ function kindLabel(kind) {
     case 'ocr_page':       return 'OCR';
     case 'compile_chunk':  return 'compiling';
     case 'generate_dweet': return 'generating';
-    case 'embed_poi':      return 'embedding';
     case 'synthesize':     return 'synthesizing';
     default:               return kind || 'pending';
   }
@@ -1566,7 +1560,7 @@ function countsText(j) {
   return parts.join(' · ') || '—';
 }
 
-const KIND_ORDER = ['extract','render','ocr_page','compile_chunk','generate_dweet','embed_poi','synthesize'];
+const KIND_ORDER = ['extract','render','ocr_page','compile_chunk','generate_dweet','synthesize'];
 
 function renderBar(j) {
   if (j.doc_status === 'done')   return `<div class="progress-track"><div class="progress-seg p-done" style="width:100%"></div></div>`;

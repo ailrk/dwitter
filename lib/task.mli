@@ -8,7 +8,6 @@ type kind =
   | OcrPage       of { page_n : int }   (* 1-based page of the doc's PDF *)
   | CompileChunk  of { chunk_idx : int }
   | GenerateDweet of { poi_id : int }
-  | EmbedPoi      of { poi_id : int }
   | Synthesize    of { poi_id : int }
 
 type t = {
