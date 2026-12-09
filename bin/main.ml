@@ -315,7 +315,7 @@ let () = Eio_main.run @@ fun env ->
 
   let ctl = Types.{
     paused; commands = Eio.Stream.create 1024;
-    strategy = strategy_ref; llm_active_docs; llm_status = ref [];
+    strategy = strategy_ref; llm_active_docs; llm_status = ref []; source_status = ref [];
   } in
 
   let poster = Poster.make ~interval_s:60.0 ~burst:1 () in

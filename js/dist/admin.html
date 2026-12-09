@@ -302,6 +302,14 @@ header h1 {
   text-align: right;
 }
 .stat-value.zero { color: #ccc; font-weight: 400; }
+.stat-label.source-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-right: 12px;
+}
+.stat-value { white-space: nowrap; }
 .stat-value.warn { color: #bf3a3a; }
 .stat-value.active { color: #2a7abf; }
 
@@ -1348,6 +1356,26 @@ function backendRow(b) {
   </div>`;
 }
 
+// One row per source: its docs, and an error if its last listing failed;
+// interval, entries and last listing on hover.
+function sourceRow(src) {
+  let state, cls = '';
+  if (!src.watched)      { state = 'not watched'; cls = 'zero'; }
+  else if (src.error)    { state = 'error';       cls = 'warn'; }
+  else if (!src.last_ok) { state = 'listing…'; }
+  else                   { state = src.docs + ' docs'; }
+  const tip = !src.watched
+    ? src.docs + ' docs; not in the current configuration'
+    : [src.docs + ' docs, ' + src.entries + ' entries in the last listing',
+       'listed every ' + src.interval + 's' + (src.keeps ? ', keeps items that leave the feed' : ''),
+       src.last_ok ? 'last listed ' + reltime(src.last_ok) : 'not listed yet',
+       src.error ? 'error: ' + src.error : ''].filter(Boolean).join('\n');
+  return `<div class="stat-row" title="${esc(tip)}">
+    <span class="stat-label source-name">${esc(src.name)}</span>
+    <span class="stat-value ${cls}">${esc(state)}</span>
+  </div>`;
+}
+
 function renderStats(s) {
   const docPending = s.doc_total - s.doc_processing - s.doc_done - s.doc_failed - (s.doc_removed || 0);
   return `
@@ -1368,6 +1396,11 @@ function renderStats(s) {
       ${statRow('syntheses',       s.synth_count)}
       ${statRow('flagged',         s.dweet_flagged, s.dweet_flagged > 0 ? 'warn'   : 'zero')}
     </div>
+    ${(s.sources || []).length ? `
+    <div class="stats-section">
+      <div class="stats-heading">Sources</div>
+      ${s.sources.map(sourceRow).join('')}
+    </div>` : ''}
     ${(s.llm_backends || []).length ? `
     <div class="stats-section">
       <div class="stats-heading">LLM backends</div>

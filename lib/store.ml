@@ -1591,14 +1591,25 @@ type stats = {
   dweet_posted   : int;
   dweet_flagged  : int;
   synth_count    : int;
+  docs_by_source : (string * int) list;   (* source name -> docs not removed *)
 }
 
 let empty_stats = {
   doc_total = 0; doc_processing = 0; doc_done = 0; doc_failed = 0; doc_removed = 0;
   task_pending = 0; task_running = 0; task_done = 0; task_failed = 0;
   poi_count = 0; dweet_queued = 0; dweet_posted = 0; dweet_flagged = 0;
-  synth_count = 0;
+  synth_count = 0; docs_by_source = [];
 }
+
+let docs_by_source store =
+  let stmt = Sqlite3.prepare store.db
+    "SELECT source, COUNT(*) FROM docs WHERE status <> 'removed' GROUP BY source ORDER BY source" in
+  let rows = ref [] in
+  while Sqlite3.step stmt = Sqlite3.Rc.ROW do
+    rows := (Sqlite3.column_text stmt 0, Sqlite3.column_int stmt 1) :: !rows
+  done;
+  Sqlite3.finalize stmt |> ignore;
+  List.rev !rows
 
 let get_stats store =
   (* 5 single-pass scans instead of 13 scalar subqueries *)
@@ -1648,15 +1659,11 @@ let get_stats store =
       dweet_flagged  = Sqlite3.column_int stmt 11;
       synth_count    = Sqlite3.column_int stmt 12;
       doc_removed    = Sqlite3.column_int stmt 13;
-    } else {
-      doc_total = 0; doc_processing = 0; doc_done = 0; doc_failed = 0; doc_removed = 0;
-      task_pending = 0; task_running = 0; task_done = 0; task_failed = 0;
-      poi_count = 0; dweet_queued = 0; dweet_posted = 0; dweet_flagged = 0;
-      synth_count = 0;
-    }
+      docs_by_source = [];
+    } else empty_stats
   in
   Sqlite3.finalize stmt |> ignore;
-  result
+  { result with docs_by_source = docs_by_source store }
 
 type leaderboard_row = {
   lb_doc_id : int;

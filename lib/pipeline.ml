@@ -1171,13 +1171,27 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
     then reconcile ()
   in
 
+  (* each source's last listing, for the admin UI *)
+  ctl.source_status := List.map (fun (src : Source.t) -> {
+      Types.src_name = src.name; src_interval = src.poll_interval;
+      src_keeps = src.on_disappear = Source.Keep;
+      src_entries = 0; src_last_ok = 0.0; src_error = "" }) sources;
+  let set_status (src : Source.t) f =
+    ctl.source_status := List.map (fun (st : Types.source_status) ->
+      if st.src_name = src.name then f st else st) !(ctl.source_status) in
+
   let scan (src : Source.t) =
     match src.list_docs () with
     | exception (Eio.Cancel.Cancelled _ as e) -> raise e
     | exception exn ->
       (* A failed listing says nothing about what was deleted: keep state. *)
-      log ~log_fn ("(" ^ src.name ^ ")") "list" (Printf.sprintf "ERROR: %s" (Printexc.to_string exn))
+      let msg = Printexc.to_string exn in
+      set_status src (fun st -> { st with src_error = msg });
+      log ~log_fn ("(" ^ src.name ^ ")") "list" (Printf.sprintf "ERROR: %s" msg)
     | entries ->
+      set_status src (fun st -> { st with src_entries = List.length entries;
+                                          src_last_ok = Unix.gettimeofday ();
+                                          src_error = "" });
       let mine (h : W.held) = h.src.name = src.name in
       let listed = Hashtbl.create (List.length entries) in
       List.iter (fun (e : Source.entry) -> Hashtbl.replace listed (key_of src e.id) ()) entries;

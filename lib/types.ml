@@ -94,12 +94,23 @@ type command =
 
 (* Shared mutable state between the pipeline and server.
    Created once in main and passed to both. *)
+(* A configured source as the watcher last saw it, for the admin UI. *)
+type source_status = {
+  src_name     : string;
+  src_interval : float;          (* seconds between listings *)
+  src_keeps    : bool;           (* entries leaving the listing are kept (feeds) *)
+  src_entries  : int;            (* entries in its last successful listing *)
+  src_last_ok  : float;          (* time of that listing; 0 = none yet *)
+  src_error    : string;         (* "" when the last listing succeeded *)
+}
+
 type pipeline_control = {
   paused           : bool ref;
   commands         : command Eio.Stream.t;
   strategy         : strategy ref;
   llm_active_docs  : int list ref;
   llm_status       : (string * string) list ref;  (* backend url -> breaker state, for the admin UI *)
+  source_status    : source_status list ref;      (* configured sources, for the admin UI *)
 }
 
 type config = {

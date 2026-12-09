@@ -366,7 +366,29 @@ let doc_status_to_json ~boost ~llm_active (r : Store.doc_status_row) =
     ("updated_at",     `Float  r.updated_at);
   ] |> Yojson.Basic.to_string
 
-let handle_stats ~status_cache ~llm_status flow =
+(* Configured sources with their docs; in serve mode (nothing watched) the
+   sources the docs came from. *)
+let sources_json ~(source_status : source_status list) (s : Store.stats) =
+  let docs name = Option.value ~default:0 (List.assoc_opt name s.docs_by_source) in
+  match source_status with
+  | [] ->
+    List.filter_map (fun (name, n) ->
+      if name = "" then None
+      else Some (`Assoc [("name", `String name); ("docs", `Int n); ("watched", `Bool false)]))
+      s.docs_by_source
+  | l ->
+    List.map (fun st -> `Assoc [
+      ("name",     `String st.src_name);
+      ("docs",     `Int (docs st.src_name));
+      ("watched",  `Bool true);
+      ("interval", `Float st.src_interval);
+      ("keeps",    `Bool st.src_keeps);
+      ("entries",  `Int st.src_entries);
+      ("last_ok",  `Float st.src_last_ok);
+      ("error",    `String st.src_error);
+    ]) l
+
+let handle_stats ~status_cache ~llm_status ~source_status flow =
   let s = status_cache.stats_data in
   let json = `Assoc [
     ("doc_total",      `Int s.doc_total);
@@ -385,6 +407,7 @@ let handle_stats ~status_cache ~llm_status flow =
     ("synth_count",    `Int s.synth_count);
     ("llm_backends",   `List (List.map (fun (url, state) ->
        `Assoc [("url", `String url); ("state", `String state)]) !llm_status));
+    ("sources",        `List (sources_json ~source_status:!source_status s));
   ] |> Yojson.Basic.to_string in
   Http_server.write_json flow 200 json
 
@@ -677,7 +700,7 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "GET",  "/admin"            -> guard_page (fun () -> handle_static ~env ~web_dir:c.web_dir flow "/admin.html")
   | "GET",  "/admin.html"       -> guard_page (fun () -> handle_static ~env ~web_dir:c.web_dir flow "/admin.html")
   (* Admin APIs *)
-  | "GET",  "/api/stats"        -> guard_api (fun () -> handle_stats        ~status_cache:c.status_cache ~llm_status:c.ctl.llm_status flow)
+  | "GET",  "/api/stats"        -> guard_api (fun () -> handle_stats        ~status_cache:c.status_cache ~llm_status:c.ctl.llm_status ~source_status:c.ctl.source_status flow)
   | "GET",  "/api/dweets"       -> guard_api (fun () -> handle_dweets       ~store:c.store flow req)
   | "GET",  "/api/syntheses"    -> guard_api (fun () -> handle_syntheses    ~store:c.store flow req)
   | "GET",  "/api/jobs"         -> guard_api (fun () -> handle_jobs         ~status_cache:c.status_cache ~boosts_state:c.boosts_state ~llm_active_docs:c.ctl.llm_active_docs ~serve_mode:c.serve_mode flow)
