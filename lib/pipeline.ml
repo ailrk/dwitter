@@ -1281,18 +1281,19 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
         let p = Filename.concat root sub in
         if not (List.mem p s.cache_dirs) then drop p) (ls root)) Source.cache_roots;
     swept.pages <- Store.prune_doc_pages store;
-    (* one line per run: what [collect_doc] freed since the last run, what
-       this sweep freed, and the running total *)
+    (* one line per run that removed anything: what [collect_doc] freed
+       since the last run, what this sweep freed, and the running total *)
     let c = gc_take s.collected in
     gc_total := !gc_total + c.bytes + swept.bytes;
     let part label (g : gc_stats) =
       Printf.sprintf "%s %d files/dirs (%s), %d page texts" label g.files (fmt_size g.bytes) g.pages in
-    log ~log_fn "(gc)" "run"
-      (Printf.sprintf "freed %s; %s; %s; %s since start"
-         (fmt_size (c.bytes + swept.bytes))
-         (part (Printf.sprintf "%d docs done:" c.docs) c)
-         (part "sweep:" swept)
-         (fmt_size !gc_total))
+    if c.files + c.pages + swept.files + swept.pages > 0 then
+      log ~log_fn "(gc)" "run"
+        (Printf.sprintf "freed %s; %s; %s; %s since start"
+           (fmt_size (c.bytes + swept.bytes))
+           (part (Printf.sprintf "%d docs done:" c.docs) c)
+           (part "sweep:" swept)
+           (fmt_size !gc_total))
   in
   let gc_loop () =
     let rec loop () =

@@ -141,8 +141,8 @@ database. So they are collected:
 A doc waiting for a retry keeps its files. What dwitter learned about each
 source entry is stored in the database, so a restart doesn't download
 anything again; a needed copy that went missing is downloaded again. Each
-run logs one `(gc) run` line with the space it freed and the total since
-start.
+run that removes anything logs one `(gc) run` line with the space it freed
+and the total since start.
 
 ### LLM backends
 
