@@ -181,7 +181,8 @@ end
 let fmt_size bytes =
   if      bytes < 1_024         then Printf.sprintf "%d B"    bytes
   else if bytes < 1_024 * 1_024 then Printf.sprintf "%.1f KB" (float bytes /. 1_024.)
-  else                               Printf.sprintf "%.1f MB" (float bytes /. 1_024. /. 1_024.)
+  else if bytes < 1_024 * 1_024 * 1_024 then Printf.sprintf "%.1f MB" (float bytes /. 1_024. /. 1_024.)
+  else                               Printf.sprintf "%.2f GB" (float bytes /. 1_024. /. 1_024. /. 1_024.)
 
 (* Decode one UTF-8 sequence starting at s.[i]; return (codepoint, byte_length). *)
 let utf8_decode s i =
@@ -438,6 +439,22 @@ let resolve_lang cfg detected =
   | Some l -> l
   | None   -> script_lang detected
 
+(* What garbage collection freed (see [collect_doc] and [sweep]). *)
+type gc_stats = {
+  mutable docs  : int;   (* docs collected as soon as their text was stored / they were removed *)
+  mutable files : int;   (* files and dirs deleted *)
+  mutable bytes : int;
+  mutable pages : int;   (* OCR page texts deleted from the DB *)
+}
+
+let gc_zero () = { docs = 0; files = 0; bytes = 0; pages = 0 }
+
+(* A copy of [g], which is reset to zero. *)
+let gc_take g =
+  let c = { g with docs = g.docs } in
+  g.docs <- 0; g.files <- 0; g.bytes <- 0; g.pages <- 0;
+  c
+
 (* Internal worker state; created by watch, passed down to execute/worker. *)
 type state = {
   store           : Store.t;
@@ -450,6 +467,7 @@ type state = {
   llm_active_docs : int list ref;
   breaker         : Breaker.t;
   cache_dirs      : string list;   (* sources' cache dirs: their files are ours to delete *)
+  collected       : gc_stats;      (* freed by [collect_doc] since the last sweep's report *)
   clock           : float Eio.Time.clock_ty Eio.Resource.t;
   (* Cached (full_text, chunks) per doc hash — avoids re-fetching full text per chunk task *)
   text_cache      : (string, string * string list) Hashtbl.t;
@@ -540,10 +558,17 @@ let in_cache_dirs (s : state) path =
 (* [also]: copies no longer listed in source_entries (an entry that just
    disappeared from its source). *)
 let collect_doc ?(also = []) (s : state) ~doc_id (DocHash h as hash) =
-  ignore (Util.remove_tree (Filename.concat "_cache/tmp" h));
-  Store.delete_doc_pages s.store doc_id;
-  List.iter (fun p -> if in_cache_dirs s p then ignore (Util.remove_tree p))
-    (also @ Store.entry_paths s.store hash)
+  let c = s.collected in
+  let drop p =
+    if Sys.file_exists p then begin
+      c.bytes <- c.bytes + Util.remove_tree p;
+      c.files <- c.files + 1
+    end in
+  drop (Filename.concat "_cache/tmp" h);
+  c.pages <- c.pages + Store.delete_doc_pages s.store doc_id;
+  List.iter (fun p -> if in_cache_dirs s p then drop p)
+    (also @ Store.entry_paths s.store hash);
+  c.docs <- c.docs + 1
 
 let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
   let { store; fan_in_mutex; queue;
@@ -970,6 +995,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
             log_fn; llm_active_docs = ctl.llm_active_docs;
             breaker; clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t);
             cache_dirs = List.filter_map (fun (b : Source.t) -> b.cache_dir) sources;
+            collected = gc_zero ();
             text_cache = Hashtbl.create 16 } in
 
   Eio.Fiber.yield ();  (* let server start accepting before we do heavy startup work *)
@@ -1238,14 +1264,15 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
      longer configured.  Files younger than [gc_grace] are left alone: one
      may be a download not registered yet. *)
   let gc_interval = 60.0 and gc_grace = 120.0 in
+  let gc_total = ref 0 in   (* bytes freed since start *)
   let sweep () =
     let now = Unix.gettimeofday () in
     let old_enough p = match Unix.lstat p with
       | { Unix.st_mtime; _ } -> now -. st_mtime > gc_grace
       | exception Unix.Unix_error _ -> false in
     let ls dir = try Array.to_list (Sys.readdir dir) with Sys_error _ -> [] in
-    let freed = ref 0 and items = ref 0 in
-    let drop p = freed := !freed + Util.remove_tree p; incr items in
+    let swept = gc_zero () in
+    let drop p = swept.bytes <- swept.bytes + Util.remove_tree p; swept.files <- swept.files + 1 in
     (* OCR work dirs no extraction / rendering / OCR will use *)
     let busy = Store.work_dir_hashes store in
     List.iter (fun h -> if not (List.mem h busy) then drop (Filename.concat "_cache/tmp" h))
@@ -1262,10 +1289,19 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
       List.iter (fun sub ->
         let p = Filename.concat root sub in
         if not (List.mem p s.cache_dirs) then drop p) (ls root)) Source.cache_roots;
-    let pages = Store.prune_doc_pages store in
-    if !items > 0 || pages > 0 then
-      log ~log_fn "(gc)" "sweep"
-        (Printf.sprintf "removed %d files/dirs (%s), %d OCR page texts" !items (fmt_size !freed) pages)
+    swept.pages <- Store.prune_doc_pages store;
+    (* one line per run: what [collect_doc] freed since the last run, what
+       this sweep freed, and the running total *)
+    let c = gc_take s.collected in
+    gc_total := !gc_total + c.bytes + swept.bytes;
+    let part label (g : gc_stats) =
+      Printf.sprintf "%s %d files/dirs (%s), %d page texts" label g.files (fmt_size g.bytes) g.pages in
+    log ~log_fn "(gc)" "run"
+      (Printf.sprintf "freed %s; %s; %s; %s since start"
+         (fmt_size (c.bytes + swept.bytes))
+         (part (Printf.sprintf "%d docs done:" c.docs) c)
+         (part "sweep:" swept)
+         (fmt_size !gc_total))
   in
   let gc_loop () =
     let rec loop () =

@@ -1,6 +1,6 @@
 # dwitter
 
-A twitter for docs. Drop PDFs in, get a feed of interesting posts out.
+A twitter for documents. Drop PDFs in, get a feed of interesting posts out.
 
 Dwitter watches any number of sources (directories, S3 buckets, RSS/Atom feeds) for documents, extracts their text,
 uses an LLM to distill points of interest, and generates short posts from
@@ -123,15 +123,28 @@ URL keeps its own query string:
   it changes (an update), not when its summary's counters move.
 - The first poll takes in the whole feed as it stands.
 
-**Local files.** S3 objects and feed items are downloaded to `_cache/s3` and
-`_cache/rss`; scanned pages are rendered to `_cache/tmp`. These are deleted as
-soon as nothing will read them: once a doc's text is stored (every later stage
-reads the text from the database), or when the doc is removed. A sweep every
-minute removes whatever that misses — leftovers of crashes, interrupted
-downloads, caches of sources no longer configured. A doc waiting for a retry
-keeps its files. What dwitter learned about each source entry is stored in the
-database, so a restart doesn't download anything again. Files in `dir:`
-sources are yours and are never touched.
+Files in `dir:` sources are yours and are never touched.
+
+### Local files and garbage collection
+
+Downloaded S3 objects and feed items (`_cache/s3`, `_cache/rss`), rendered
+page images (`_cache/tmp`) and OCR page texts (in the database) are only read
+until a doc's text is stored; every later stage reads the text from the
+database. So they are collected:
+
+- **At once:** when a doc's text is stored, or the doc is removed, its copies,
+  page images and page texts are deleted.
+- **By a sweep every minute:** whatever that missed (crashes, interrupted
+  downloads, stale versions, caches of sources no longer configured) is
+  deleted, by checking each file against the database: a file is kept while
+  its doc still needs it. Copies younger than 2 minutes are left alone, as
+  they may be downloads not yet registered.
+
+A doc waiting for a retry keeps its files. What dwitter learned about each
+source entry is stored in the database, so a restart doesn't download
+anything again; a needed copy that went missing is downloaded again. Each
+run logs one `(gc) run` line with the space it freed and the total since
+start.
 
 ### LLM backends
 

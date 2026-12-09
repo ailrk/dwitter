@@ -555,11 +555,13 @@ let work_dir_hashes store =
       WHERE (k.kind IN ('extract', 'render', 'ocr_page') AND k.status IN ('pending', 'running'))
          OR (k.kind IN ('render', 'ocr_page') AND k.status = 'failed')|} ignore
 
+(* -> number of page texts deleted *)
 let delete_doc_pages store doc_id =
   let stmt = Sqlite3.prepare store.db "DELETE FROM doc_pages WHERE doc_id = ?" in
   Sqlite3.bind_int stmt 1 doc_id |> ignore;
   ignore (Sqlite3.step stmt);
-  Sqlite3.finalize stmt |> ignore
+  Sqlite3.finalize stmt |> ignore;
+  Sqlite3.changes store.db
 
 (* Page texts of docs whose full text is stored, or that were removed. *)
 let prune_doc_pages store =
