@@ -390,9 +390,9 @@ module Breaker = struct
 end
 
 let log ~log_fn doc_name kind_tag msg =
-  let line = Printf.sprintf "  %-36s  %-14s  %s" (pad36 (short doc_name)) kind_tag msg in
-  Printf.printf "%s\n%!" line;
-  log_fn line
+  let doc = short doc_name in
+  Printf.printf "  %s  %-14s  %s\n%!" (pad36 doc) kind_tag msg;
+  log_fn { Types.log_doc = doc; log_tag = kind_tag; log_msg = msg }
 
 (* --- Utility --- *)
 
@@ -463,7 +463,7 @@ type state = {
   on_dweet        : Types.dweet -> unit;
   on_synthesis    : Types.synthesis -> unit;
   paused          : bool ref;
-  log_fn          : string -> unit;
+  log_fn          : Types.log_entry -> unit;
   llm_active_docs : int list ref;
   breaker         : Breaker.t;
   cache_dirs      : string list;   (* sources' cache dirs: their files are ours to delete *)

@@ -516,14 +516,21 @@ header h1 {
   padding: 8px 0;
 }
 
+/* Columns, not space padding: CJK glyphs aren't exactly two cells wide in
+   a browser, so padded text drifts.  Doc names are cut to the column. */
 .log-entry {
   font-family: ui-monospace, "Cascadia Code", "Consolas", monospace;
   font-size: 11px;
   color: #c8c0b4;
   padding: 1px 16px;
-  white-space: pre;
   line-height: 1.5;
+  display: grid;
+  grid-template-columns: 36ch 14ch auto;
+  column-gap: 2ch;
+  white-space: pre;
 }
+.log-doc { overflow: hidden; text-overflow: ellipsis; }
+.log-tag { overflow: hidden; }
 
 .pipeline-search { color: #333; width: 180px; transition: border-color 0.15s, width 0.2s, background 0.15s; }
 .pipeline-search:focus { border-color: #aaa; width: 240px; }
@@ -1853,7 +1860,9 @@ async function loadLogs() {
     const entries = await fetch('/api/logs').then(r => r.json());
     const container = document.getElementById('log-entries');
     if (!container) return;
-    container.innerHTML = entries.map(e => `<div class="log-entry">${esc(e)}</div>`).join('');
+    container.innerHTML = entries.map(e => `<div class="log-entry">
+      <span class="log-doc" title="${esc(e.doc)}">${esc(e.doc)}</span><span class="log-tag">${esc(e.tag)}</span><span class="log-msg">${esc(e.msg)}</span>
+    </div>`).join('');
     const panel = document.getElementById('log-panel');
     if (panel) panel.scrollTop = panel.scrollHeight;
   } catch { /* ignore */ }

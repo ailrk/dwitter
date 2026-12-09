@@ -94,6 +94,15 @@ type command =
 
 (* Shared mutable state between the pipeline and server.
    Created once in main and passed to both. *)
+(* One pipeline log line, as fields: the terminal pads them into columns,
+   the admin UI lays them out itself (a browser's CJK glyphs are not exactly
+   two monospace cells wide, so padding with spaces can't align there). *)
+type log_entry = {
+  log_doc : string;   (* doc name, shortened; or "(gc)", "(watcher)", ... *)
+  log_tag : string;   (* stage / event *)
+  log_msg : string;
+}
+
 (* A configured source as the watcher last saw it, for the admin UI. *)
 type source_status = {
   src_name     : string;

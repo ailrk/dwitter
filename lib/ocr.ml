@@ -112,12 +112,10 @@ let looks_like_text path =
   | ".md" | ".markdown" | ".txt" | ".text" | ".rst" | ".org" -> true
   | _ -> sniff_text path
 
+(* [fs] takes absolute paths as they are and relative ones from the cwd. *)
 let read_file_text ~env path =
   Util.ignore_errors ~default:"" (fun () ->
-    if Filename.is_relative path then
-      Eio.Path.load Eio.Path.(Eio.Stdenv.cwd env / path)
-    else
-      Eio.Path.load Eio.Path.(Eio.Stdenv.fs env / String.sub path 1 (String.length path - 1)))
+    Eio.Path.load Eio.Path.(Eio.Stdenv.fs env / path))
 
 (* --- Cleanup --- *)
 

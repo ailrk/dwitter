@@ -75,7 +75,7 @@ type ctx = {
   status_cache   : status_cache;
   ctl            : Types.pipeline_control;
   boosts_state   : (int * string) list ref;
-  get_logs       : unit -> string list;
+  get_logs       : unit -> log_entry list;
   post_now       : unit -> bool;
   serve_mode     : bool;
   web_dir        : string;
@@ -563,7 +563,9 @@ let handle_item ~store flow (req : Http_server.request) =
 
 let handle_logs ~get_logs flow =
   let entries = get_logs () in
-  let json = `List (List.map (fun s -> `String s) entries) |> Yojson.Basic.to_string in
+  let json = `List (List.map (fun e -> `Assoc [
+      ("doc", `String e.log_doc); ("tag", `String e.log_tag); ("msg", `String e.log_msg)])
+      entries) |> Yojson.Basic.to_string in
   Http_server.write_json flow 200 json
 
 let handle_leaderboard ~status_cache flow =

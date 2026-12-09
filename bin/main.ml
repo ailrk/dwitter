@@ -291,7 +291,7 @@ let () = Eio_main.run @@ fun env ->
   let paused            = ref !paused_ref in
 
   let log_mutex   = Eio.Mutex.create () in
-  let log_entries = ref ([] : string list) in
+  let log_entries = ref ([] : Types.log_entry list) in
   let push_log line =
     Util.with_mutex log_mutex (fun () ->
       let e = line :: !log_entries in
