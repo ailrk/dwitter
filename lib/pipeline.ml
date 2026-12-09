@@ -199,84 +199,12 @@ end
 
 (* --- Logging --- *)
 
-let fmt_size bytes =
-  if      bytes < 1_024         then Printf.sprintf "%d B"    bytes
-  else if bytes < 1_024 * 1_024 then Printf.sprintf "%.1f KB" (float bytes /. 1_024.)
-  else if bytes < 1_024 * 1_024 * 1_024 then Printf.sprintf "%.1f MB" (float bytes /. 1_024. /. 1_024.)
-  else                               Printf.sprintf "%.2f GB" (float bytes /. 1_024. /. 1_024. /. 1_024.)
-
-(* Decode one UTF-8 sequence starting at s.[i]; return (codepoint, byte_length). *)
-let utf8_decode s i =
-  let n = String.length s in
-  let b0 = Char.code s.[i] in
-  if b0 land 0x80 = 0 then (b0, 1)
-  else if b0 land 0xE0 = 0xC0 && i + 1 < n then
-    let b1 = Char.code s.[i+1] in
-    ((b0 land 0x1F) lsl 6 lor (b1 land 0x3F), 2)
-  else if b0 land 0xF0 = 0xE0 && i + 2 < n then
-    let b1 = Char.code s.[i+1] in
-    let b2 = Char.code s.[i+2] in
-    ((b0 land 0x0F) lsl 12 lor (b1 land 0x3F) lsl 6 lor (b2 land 0x3F), 3)
-  else if b0 land 0xF8 = 0xF0 && i + 3 < n then
-    let b1 = Char.code s.[i+1] in
-    let b2 = Char.code s.[i+2] in
-    let b3 = Char.code s.[i+3] in
-    ((b0 land 0x07) lsl 18 lor (b1 land 0x3F) lsl 12
-     lor (b2 land 0x3F) lsl 6 lor (b3 land 0x3F), 4)
-  else (b0, 1)
-
-(* Terminal display width of a Unicode codepoint: 2 for CJK/wide, 1 otherwise. *)
-let codepoint_width cp =
-  if (cp >= 0x1100 && cp <= 0x115F)
-  || (cp >= 0x2E80 && cp <= 0x303E)
-  || (cp >= 0x3040 && cp <= 0x33FF)
-  || (cp >= 0x3400 && cp <= 0x4DBF)
-  || (cp >= 0x4E00 && cp <= 0x9FFF)
-  || (cp >= 0xA000 && cp <= 0xA4CF)
-  || (cp >= 0xAC00 && cp <= 0xD7AF)
-  || (cp >= 0xF900 && cp <= 0xFAFF)
-  || (cp >= 0xFE10 && cp <= 0xFE6F)
-  || (cp >= 0xFF00 && cp <= 0xFF60)
-  || (cp >= 0xFFE0 && cp <= 0xFFE6)
-  || (cp >= 0x20000 && cp <= 0x2CEAF)
-  then 2 else 1
-
-let display_width s =
-  let n = String.length s in
-  let w = ref 0 in
-  let i = ref 0 in
-  while !i < n do
-    let (cp, bytes) = utf8_decode s !i in
-    w := !w + codepoint_width cp;
-    i := !i + bytes
-  done;
-  !w
-
-(* Truncate s so its display width is at most max_w, appending suffix if cut. *)
-let truncate_display s max_w suffix =
-  if display_width s <= max_w then s
-  else begin
-    let suf_w  = display_width suffix in
-    let target = max_w - suf_w in
-    let n      = String.length s in
-    let w      = ref 0 in
-    let i      = ref 0 in
-    let cut    = ref 0 in
-    while !i < n && !w < target do
-      let (cp, bytes) = utf8_decode s !i in
-      let cw = codepoint_width cp in
-      if !w + cw > target then i := n  (* stop *)
-      else begin w := !w + cw; i := !i + bytes; cut := !i end
-    done;
-    String.sub s 0 !cut ^ suffix
-  end
-
 let short name =
   let s = Filename.remove_extension name in
-  truncate_display s 36 "..."
+  Util.truncate_display s 36 "..."
 
 let pad36 s =
-  let w = display_width s in
+  let w = Util.display_width s in
   if w >= 36 then s else s ^ String.make (36 - w) ' '
 
 (* An LLM slot runs requests for one backend (its url, model and options):
@@ -729,9 +657,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
     | None ->
       failwith (Printf.sprintf "poi %d not found" poi_id)
     | Some poi ->
-      let preview = if String.length poi.fact > 50
-                    then String.sub poi.fact 0 47 ^ "..."
-                    else poi.fact in
+      let preview = Util.clip 50 poi.fact in
       log doc.file_name "generate" (Printf.sprintf "poi %d  \"%s\"" poi_id preview);
       with_llm_slot (fun slot ->
         let out_lang = resolve_lang cfg (Store.get_doc_lang store task.doc_id) in

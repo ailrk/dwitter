@@ -141,24 +141,12 @@ let () = Arg.parse [
 let sep label =
   Printf.printf "\n\027[1m── %s ──\027[0m\n%!" label
 
-let fmt_size bytes =
-  if bytes < 1_024 then Printf.sprintf "%d B" bytes
-  else if bytes < 1_048_576 then Printf.sprintf "%.1f KB" (float bytes /. 1_024.)
-  else Printf.sprintf "%.1f MB" (float bytes /. 1_048_576.)
-
-let preview s limit =
-  let n = String.length s in
-  if n <= limit then s
-  else String.sub s 0 (limit - 40)
-       ^ Printf.sprintf "\n\027[2m  ... [%d chars omitted] ...\027[0m\n  " (n - limit)
-       ^ String.sub s (n - 37) 37
-
 (* Debug runs on the first configured backend. *)
 let run_debug ~env ~cfg path =
   let backend = List.hd cfg.Types.llm_backends in
   Printf.printf "\n\027[1mDWITTER DEBUG — %s\027[0m\n" (Filename.basename path);
   let size = (try (Unix.stat path).st_size with _ -> 0) in
-  Printf.printf "path   %s\nsize   %s\nmodel  %s\n%!" path (fmt_size size) backend.Types.model;
+  Printf.printf "path   %s\nsize   %s\nmodel  %s\n%!" path (Util.fmt_size size) backend.Types.model;
 
   (* Hash *)
   sep "HASH";
@@ -182,7 +170,7 @@ let run_debug ~env ~cfg path =
     source (String.length text) elapsed
     (if Ocr.nonws text >= Ocr.min_nonws then "native (text PDF)"
      else "scanned — would need vision OCR");
-  Printf.printf "%s\n" (preview text 800);
+  Printf.printf "%s\n" (Util.elide text 800);
 
   (* Chunking *)
   sep "CHUNKING";

@@ -48,7 +48,6 @@ let () = Printexc.register_printer (function
   | Http_error (code, body) -> Some (Printf.sprintf "HTTP %d: %s" code body)
   | _ -> None)
 
-let truncate n s = if String.length s > n then String.sub s 0 n else s
 
 (* --- Connecting --- *)
 
@@ -311,7 +310,7 @@ let get ~env ~base_url ~path ~headers =
 let get_to_file ~env ~base_url ~path ~headers ~dest =
   request ~env ~meth:"GET" (parse_url base_url) ~path ~headers ~body:""
     (fun status _ iter ->
-      if status < 200 || status >= 300 then (status, truncate 300 (collect iter))
+      if status < 200 || status >= 300 then (status, Util.utf8_prefix (collect iter) 300)
       else begin
         Eio.Path.with_open_out ~create:(`Or_truncate 0o644)
           Eio.Path.(Eio.Stdenv.fs env / dest)
@@ -376,7 +375,7 @@ let post ~env ~base_url ~path ~headers ~body =
     ~headers:(("Content-Type", "application/json") :: headers) ~body
     (fun status _ iter ->
       let b = collect iter in
-      if status < 200 || status >= 300 then raise (Http_error (status, truncate 300 (String.trim b)));
+      if status < 200 || status >= 300 then raise (Http_error (status, Util.utf8_prefix (String.trim b) 300));
       b)
 
 (* Like [post], but streams the response body line by line into [on_line]. *)
@@ -386,7 +385,7 @@ let post_stream ~env ~base_url ~path ~headers ~body ~on_line =
     ~headers:(("Content-Type", "application/json") :: headers) ~body
     (fun status _ iter ->
       if status < 200 || status >= 300 then
-        raise (Http_error (status, truncate 300 (String.trim (collect iter))));
+        raise (Http_error (status, Util.utf8_prefix (String.trim (collect iter)) 300));
       let feed, finish = line_splitter ~on_line in
       iter ~on_data:feed;
       finish ())

@@ -2,20 +2,6 @@ open Types
 
 (* --- Language detection --- *)
 
-let utf8_next s i =
-  let n  = String.length s in
-  let b0 = Char.code s.[i] in
-  if b0 land 0x80 = 0 then (b0, 1)
-  else if b0 land 0xE0 = 0xC0 && i+1 < n then
-    ((b0 land 0x1F) lsl 6 lor (Char.code s.[i+1] land 0x3F), 2)
-  else if b0 land 0xF0 = 0xE0 && i+2 < n then
-    ((b0 land 0x0F) lsl 12 lor (Char.code s.[i+1] land 0x3F) lsl 6
-     lor (Char.code s.[i+2] land 0x3F), 3)
-  else if b0 land 0xF8 = 0xF0 && i+3 < n then
-    ((b0 land 0x07) lsl 18 lor (Char.code s.[i+1] land 0x3F) lsl 12
-     lor (Char.code s.[i+2] land 0x3F) lsl 6 lor (Char.code s.[i+3] land 0x3F), 4)
-  else (b0, 1)
-
 (* Detect dominant script from first ~3000 bytes. Returns an ISO 639-1 code. *)
 let detect_lang text =
   let n     = min 3000 (String.length text) in
@@ -27,7 +13,7 @@ let detect_lang text =
   let total = ref 0 in
   let i     = ref 0 in
   while !i < n do
-    let (cp, bytes) = utf8_next text !i in
+    let (cp, bytes) = Util.utf8_decode text !i in
     i := !i + bytes;
     incr total;
     if   (cp >= 0x4E00 && cp <= 0x9FFF)
@@ -557,13 +543,6 @@ let merge_pois (a : poi) (b : poi) : poi =
   ; tags = union_tags a.tags b.tags
   }
 
-let preview s max =
-  let n = String.length s in
-  if n <= max then s
-  else String.sub s 0 (max - 30)
-       ^ Printf.sprintf "\n  ...[%d chars]...\n  " (n - max)
-       ^ String.sub s (n - 27) 27
-
 (* One streamed JSON chat with [backend].  In verbose (debug) mode the
    prompt, the user message and the reply are printed under [stage].
    Returns the reply with any reasoning block dropped. *)
@@ -571,7 +550,7 @@ let chat ~env ~cfg ~(backend : llm_backend) ~stage ~temperature ~system user =
   if cfg.verbose then begin
     Printf.printf "\n\027[2m[%s] system prompt:\027[0m\n%s\n" stage system;
     Printf.printf "\n\027[2m[%s] user message (%d chars):\027[0m\n%s\n%!"
-      stage (String.length user) (preview user 800)
+      stage (String.length user) (Util.elide user 800)
   end;
   let on_token = if cfg.verbose then (fun s -> print_string s; flush stdout) else ignore in
   match Llm.chat_json ~env (Llm.endpoint cfg backend) ?reasoning_effort:backend.reasoning_effort

@@ -16,7 +16,7 @@ let endpoint (cfg : Types.config) (b : Types.llm_backend) =
 let headers ep =
   if ep.api_key = "" then [] else [("Authorization", "Bearer " ^ ep.api_key)]
 
-let preview s = if String.length s > 200 then String.sub s 0 200 ^ "..." else s
+let preview s = Util.clip 200 s
 
 (* The server can't serve any request right now: unreachable, timing out,
    overloaded, or rejecting us (auth / unknown model).  Raised rather than
