@@ -304,9 +304,6 @@ let () = Eio_main.run @@ fun env ->
   let llm_active_docs = ref [] in
   let filter_cache    = ref None in
   let status_cache    = Server.make_status_cache () in
-  let boosts_state =
-    ref (Store.get_all_boosts server_store
-         |> List.map (fun (id, v) -> (id, if v < 0 then "up" else "down"))) in
 
   let on_post (d : Types.dweet) =
     Server.broadcast_item broker store ~item_type:"dweet" d.id in
@@ -346,7 +343,7 @@ let () = Eio_main.run @@ fun env ->
 
 
   let ctx = Server.{
-    store = server_store; broker; filter_cache; status_cache; ctl; boosts_state;
+    store = server_store; broker; filter_cache; status_cache; ctl;
     get_logs; post_now; serve_mode = !serve_ref;
     web_dir = !web_dir_ref; admin_password = cfg.Types.admin_password;
     api_tokens = read_api_tokens !api_tokens_file_ref;

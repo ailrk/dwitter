@@ -74,7 +74,6 @@ type ctx = {
   filter_cache   : (float * string list * string list) option ref;
   status_cache   : status_cache;
   ctl            : Types.pipeline_control;
-  boosts_state   : (int * string) list ref;
   get_logs       : unit -> log_entry list;
   post_now       : unit -> bool;
   serve_mode     : bool;
@@ -344,7 +343,7 @@ let handle_dweets ~store flow (req : Http_server.request) =
   in
   Http_server.write_json flow 200 json
 
-let doc_status_to_json ~boost ~llm_active (r : Store.doc_status_row) =
+let doc_status_to_json ~llm_active (r : Store.doc_status_row) =
   `Assoc [
     ("doc_id",         `Int    r.doc_id);
     ("file_name",      `String r.file_name);
@@ -358,7 +357,7 @@ let doc_status_to_json ~boost ~llm_active (r : Store.doc_status_row) =
     ("poi_count",      `Int    r.poi_count);
     ("dweet_count",    `Int    r.dweet_count);
     ("queue_priority", `Int    r.queue_priority);
-    ("boost",          `String boost);
+    ("boost",          `String (Boost.to_string r.boost));
     ("llm_active",     `Bool   llm_active);
     ("pending_kinds",  `List (List.map (fun (k, n) ->
        `Assoc [("k", `String k); ("n", `Int n)]) r.pending_kinds));
@@ -411,18 +410,13 @@ let handle_stats ~status_cache ~llm_status ~source_status flow =
   ] |> Yojson.Basic.to_string in
   Http_server.write_json flow 200 json
 
-let handle_jobs ~status_cache ~boosts_state ~llm_active_docs ~serve_mode flow =
+let handle_jobs ~status_cache ~llm_active_docs ~serve_mode flow =
   let rows = status_cache.jobs in
-  let done_ids = List.filter_map (fun (r : Store.doc_status_row) ->
-    if List.mem r.doc_status Doc_status.[Done; Failed; Removed] then Some r.doc_id else None) rows in
-  boosts_state := List.filter (fun (id, _) -> not (List.mem id done_ids)) !boosts_state;
   let active = !llm_active_docs in
   let jobs =
     `List (List.map (fun r ->
-      let boost = match List.assoc_opt r.Store.doc_id !boosts_state with
-        | Some b -> b | None -> "none" in
       let llm_active = List.mem r.Store.doc_id active in
-      Yojson.Basic.from_string (doc_status_to_json ~boost ~llm_active r)) rows)
+      Yojson.Basic.from_string (doc_status_to_json ~llm_active r)) rows)
   in
   let json = `Assoc [("serve_mode", `Bool serve_mode); ("jobs", jobs)]
              |> Yojson.Basic.to_string in
@@ -520,15 +514,19 @@ let doc_id_param (req : Http_server.request) =
   | Some s -> (match int_of_string_opt s with Some n when n > 0 -> Some n | _ -> None)
   | None   -> None
 
-(* bump / drop / reset-boost: [boosts_state] is what the admin UI shows *)
-let handle_boost (c : ctx) flow req ~mk ~badge =
+(* bump / drop / reset-boost.  docs.boost is the one record of it: stored
+   here, mirrored into the cached job rows so the UI sees it before the next
+   refresh, and sent to the pipeline for its queue. *)
+let handle_boost (c : ctx) flow req (b : Boost.t) =
   match doc_id_param req with
   | None -> Http_server.write_json flow 400 {|{"error":"missing id"}|}
+  | Some _ when c.serve_mode ->
+    Http_server.write_json flow 409 {|{"error":"pipeline not running (serve mode)"}|}
   | Some doc_id ->
-    c.boosts_state := (match badge with
-      | Some b -> (doc_id, b) :: List.remove_assoc doc_id !(c.boosts_state)
-      | None   -> List.remove_assoc doc_id !(c.boosts_state));
-    send_command c flow (mk doc_id)
+    Store.set_doc_boost c.store doc_id b;
+    c.status_cache.jobs <- List.map (fun (r : Store.doc_status_row) ->
+      if r.doc_id = doc_id then { r with boost = b } else r) c.status_cache.jobs;
+    send_command c flow (Types.Set_boost (doc_id, b))
 
 (* POST /api/retry?id=<doc_id> requeues that doc's dead-lettered tasks;
    without id, every failed task is requeued. *)
@@ -705,16 +703,16 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "GET",  "/api/stats"        -> guard_api (fun () -> handle_stats        ~status_cache:c.status_cache ~llm_status:c.ctl.llm_status ~source_status:c.ctl.source_status flow)
   | "GET",  "/api/dweets"       -> guard_api (fun () -> handle_dweets       ~store:c.store flow req)
   | "GET",  "/api/syntheses"    -> guard_api (fun () -> handle_syntheses    ~store:c.store flow req)
-  | "GET",  "/api/jobs"         -> guard_api (fun () -> handle_jobs         ~status_cache:c.status_cache ~boosts_state:c.boosts_state ~llm_active_docs:c.ctl.llm_active_docs ~serve_mode:c.serve_mode flow)
+  | "GET",  "/api/jobs"         -> guard_api (fun () -> handle_jobs         ~status_cache:c.status_cache ~llm_active_docs:c.ctl.llm_active_docs ~serve_mode:c.serve_mode flow)
   | "GET",  "/api/logs"         -> guard_api (fun () -> handle_logs         ~get_logs:c.get_logs flow)
   | "GET",  "/api/leaderboard"  -> guard_api (fun () -> handle_leaderboard  ~status_cache:c.status_cache flow)
   | "GET",  "/api/paused"       -> guard_api (fun () -> handle_paused       ~paused:c.ctl.paused flow)
   | "POST", "/api/post"         -> guard_api (fun () -> handle_post_now     ~post_now:c.post_now flow)
   | "POST", "/api/pause"        -> guard_api (fun () -> handle_pause        ~paused:c.ctl.paused flow)
   | "POST", "/api/resume"       -> guard_api (fun () -> handle_resume       ~paused:c.ctl.paused flow)
-  | "POST", "/api/bump"         -> guard_api (fun () -> handle_boost c flow req ~mk:(fun id -> Types.Bump id)        ~badge:(Some "up"))
-  | "POST", "/api/drop"         -> guard_api (fun () -> handle_boost c flow req ~mk:(fun id -> Types.Drop id)        ~badge:(Some "down"))
-  | "POST", "/api/reset-boost"  -> guard_api (fun () -> handle_boost c flow req ~mk:(fun id -> Types.Reset_boost id) ~badge:None)
+  | "POST", "/api/bump"         -> guard_api (fun () -> handle_boost c flow req Boost.Up)
+  | "POST", "/api/drop"         -> guard_api (fun () -> handle_boost c flow req Boost.Down)
+  | "POST", "/api/reset-boost"  -> guard_api (fun () -> handle_boost c flow req Boost.Normal)
   | "POST", "/api/retry"        -> guard_api (fun () -> handle_retry c flow req)
   | "POST", "/api/flag"         -> guard_api (fun () -> handle_flag c       ~store:c.store flow req)
   | "POST", "/api/reset-feed"   -> guard_api (fun () -> handle_reset_feed   ~store:c.store flow)

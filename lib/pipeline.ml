@@ -7,7 +7,7 @@ open Util
 module PQueue = struct
   type t = {
     mutable by_doc : (int * Task.t list) list;
-    mutable boosts : (int * int) list;
+    mutable boosts : (int * Boost.t) list;   (* docs that aren't Normal *)
     strategy       : Types.strategy ref;
     mutex          : Eio.Mutex.t;
     pushed         : Eio.Condition.t;   (* broadcast whenever tasks are added *)
@@ -17,9 +17,10 @@ module PQueue = struct
     { by_doc = []; boosts = []; strategy; mutex = Eio.Mutex.create ();
       pushed = Eio.Condition.create () }
 
-  let tier q d =
-    let b = try List.assoc d q.boosts with Not_found -> 0 in
-    if b < 0 then 0 else if b = 0 then 1 else 2
+  let boost q d = Option.value ~default:Boost.Normal (List.assoc_opt d q.boosts)
+
+  (* 0 = Up, 1 = Normal, 2 = Down: lower is served first *)
+  let tier q d = Boost.to_int (boost q d) + 1
 
   let push_many q doc_id items =
     if items <> [] then
@@ -95,15 +96,13 @@ module PQueue = struct
     | Types.Spread -> spread_pop_locked ~accept q
 
     | Types.Focused ->
-      let boost d = try List.assoc d q.boosts with Not_found -> 0 in
+      (* by tier; within Up, the doc nearest to done first; otherwise the
+         doc with the most work first *)
       q.by_doc <- List.stable_sort (fun (da, ta) (db, tb) ->
-        let ba = boost da and bb = boost db in
-        if ba < 0 && bb >= 0 then -1
-        else if ba >= 0 && bb < 0 then 1
-        else if ba > 0 && bb = 0 then 1
-        else if ba = 0 && bb > 0 then -1
-        else if ba > 0 then compare (List.length ta) (List.length tb)
-        else compare (List.length tb) (List.length ta)
+        match compare (tier q da) (tier q db) with
+        | 0 when boost q da = Boost.Up -> compare (List.length ta) (List.length tb)
+        | 0 -> compare (List.length tb) (List.length ta)
+        | c -> c
       ) q.by_doc;
       take_front_locked ~accept q
 
@@ -118,9 +117,8 @@ module PQueue = struct
           (best_first ~accept tasks)
 
     | Types.Synthesis ->
-      let boost d = try List.assoc d q.boosts with Not_found -> 0 in
       q.by_doc <- List.stable_sort (fun (da, _) (db, _) ->
-        compare (boost da) (boost db)) q.by_doc;
+        compare (tier q da) (tier q db)) q.by_doc;
       let is_synth t = accept t && (match t.Task.kind with
         | Task.Synthesize _ | Task.EmbedPoi _ -> true | _ -> false) in
       (match List.find_map (fun (doc_id, tasks) ->
@@ -141,28 +139,24 @@ module PQueue = struct
       in
       loop ())
 
-  let bump_doc q doc_id =
+  (* Up also moves the doc to the front (the latest bumped goes first among
+     the Up docs), Down to the back. *)
+  let set_boost q doc_id (b : Boost.t) =
     with_mutex q.mutex (fun () ->
-      q.boosts <- (doc_id, -1000) :: List.remove_assoc doc_id q.boosts;
-      match List.assoc_opt doc_id q.by_doc with
-      | Some tasks -> q.by_doc <- (doc_id, tasks) :: List.remove_assoc doc_id q.by_doc
-      | None -> ())
-
-  let drop_doc q doc_id =
-    with_mutex q.mutex (fun () ->
-      q.boosts <- (doc_id, 1000) :: List.remove_assoc doc_id q.boosts;
-      match List.assoc_opt doc_id q.by_doc with
-      | Some tasks -> q.by_doc <- List.remove_assoc doc_id q.by_doc @ [(doc_id, tasks)]
-      | None -> ())
+      q.boosts <- List.remove_assoc doc_id q.boosts;
+      if b <> Boost.Normal then q.boosts <- (doc_id, b) :: q.boosts;
+      match List.assoc_opt doc_id q.by_doc, b with
+      | Some tasks, Boost.Up ->
+        q.by_doc <- (doc_id, tasks) :: List.remove_assoc doc_id q.by_doc
+      | Some tasks, Boost.Down ->
+        q.by_doc <- List.remove_assoc doc_id q.by_doc @ [(doc_id, tasks)]
+      | _ -> ())
 
   (* Drop every queued task of a doc (it was removed). *)
   let remove_doc q doc_id =
     with_mutex q.mutex (fun () ->
       q.by_doc <- List.remove_assoc doc_id q.by_doc)
 
-  let reset_boost_doc q doc_id =
-    with_mutex q.mutex (fun () ->
-      q.boosts <- List.remove_assoc doc_id q.boosts)
 
   let bulk_load q items =
     let tbl = Hashtbl.create 128 in
@@ -834,8 +828,8 @@ let check_doc_complete (s : state) (task : Task.t) =
   with_mutex s.fan_in_mutex (fun () ->
     if Store.get_doc_status s.store doc_id <> Some Doc_status.Removed
     && Store.pending_task_count s.store doc_id = 0 then begin
-      PQueue.reset_boost_doc s.queue doc_id;
-      Store.set_doc_boost s.store doc_id 0;
+      PQueue.set_boost s.queue doc_id Boost.Normal;
+      Store.set_doc_boost s.store doc_id Boost.Normal;
       let failed = Store.failed_task_count s.store doc_id in
       if failed > 0 then
         finish Doc_status.Failed (Printf.sprintf "%d dead-lettered tasks; retry to resume" failed)
@@ -1010,9 +1004,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
   Hashtbl.iter (fun name count ->
     log ~log_fn name "resume" (Printf.sprintf "%d tasks" count)
   ) resume_counts;
-  Store.get_all_boosts store |> List.iter (fun (doc_id, boost) ->
-    if boost < 0 then PQueue.bump_doc queue doc_id
-    else PQueue.drop_doc queue doc_id);
+  Store.get_all_boosts store |> List.iter (fun (doc_id, b) -> PQueue.set_boost queue doc_id b);
 
   (* --- Watchers ---
      The content hash is a doc's identity; a source entry (file, S3 key,
@@ -1330,9 +1322,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
      of pause (pausing stops the runners, not bookkeeping). *)
   let handle_command (cmd : Types.command) =
     match cmd with
-    | Types.Bump id        -> PQueue.bump_doc queue id;        Store.set_doc_boost store id (-1000)
-    | Types.Drop id        -> PQueue.drop_doc queue id;        Store.set_doc_boost store id 1000
-    | Types.Reset_boost id -> PQueue.reset_boost_doc queue id; Store.set_doc_boost store id 0
+    | Types.Set_boost (id, b) -> PQueue.set_boost queue id b   (* the server stored it *)
     | Types.Retry_failed doc_id ->
       let rows = Store.requeue_failed store ~doc_id in
       List.iter (fun (row : Store.resume_row) ->

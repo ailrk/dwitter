@@ -885,10 +885,10 @@ let set_needs_recompile store (DocHash h) v =
   ignore (Sqlite3.step stmt);
   Sqlite3.finalize stmt |> ignore
 
-let set_doc_boost store doc_id v =
+let set_doc_boost store doc_id (b : Boost.t) =
   let sql  = "UPDATE docs SET boost = ? WHERE id = ?" in
   let stmt = Sqlite3.prepare store.db sql in
-  Sqlite3.bind_int stmt 1 v      |> ignore;
+  Sqlite3.bind_int stmt 1 (Boost.to_int b) |> ignore;
   Sqlite3.bind_int stmt 2 doc_id |> ignore;
   ignore (Sqlite3.step stmt);
   Sqlite3.finalize stmt |> ignore
@@ -899,7 +899,7 @@ let get_all_boosts store =
   let rows = ref [] in
   while Sqlite3.step stmt = Sqlite3.Rc.ROW do
     let doc_id = Sqlite3.column_int stmt 0 in
-    let boost  = Sqlite3.column_int stmt 1 in
+    let boost  = Boost.of_int (Sqlite3.column_int stmt 1) in
     rows := (doc_id, boost) :: !rows
   done;
   Sqlite3.finalize stmt |> ignore;
@@ -1401,6 +1401,7 @@ type doc_status_row = {
   error          : string;
   updated_at     : float;
   source         : string;   (* the source its location is in *)
+  boost          : Boost.t;
 }
 
 type feed_item = {
@@ -1777,7 +1778,8 @@ let get_pipeline_status store =
       COALESCE(pk.pending_kinds, '[]'),
       COALESCE(ta.error, ''),
       COALESCE(ta.updated_at, d.created_at),
-      d.source
+      d.source,
+      d.boost
     FROM docs d
     LEFT JOIN task_agg     ta ON ta.doc_id    = d.id
     LEFT JOIN active_kind  ak ON ak.doc_id    = d.id
@@ -1820,6 +1822,7 @@ let get_pipeline_status store =
       error          = Sqlite3.column_text   stmt 12;
       updated_at     = Sqlite3.column_double stmt 13;
       source         = Sqlite3.column_text   stmt 14;
+      boost          = Boost.of_int (Sqlite3.column_int stmt 15);
     } :: !rows
   done;
   Sqlite3.finalize stmt |> ignore;

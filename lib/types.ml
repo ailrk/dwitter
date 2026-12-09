@@ -83,12 +83,22 @@ type llm_backend = {
   reasoning_effort : string option;  (* sent as reasoning_effort on chat calls; None = not sent *)
 } [@@deriving show]
 
+(* A doc's standing in the queue, set from the admin UI: [Up] docs are
+   served before [Normal] ones, [Down] docs only when nothing else waits.
+   It lasts until the doc's queued work runs out. *)
+module Boost = struct
+  type t = Up | Normal | Down
+
+  (* serving order; also how it is stored in docs.boost *)
+  let to_int = function Up -> -1 | Normal -> 0 | Down -> 1
+  let of_int n = if n < 0 then Up else if n > 0 then Down else Normal
+  let to_string = function Up -> "up" | Normal -> "normal" | Down -> "down"
+end
+
 (* Admin actions, sent by the server and handled by the pipeline as soon as
    they arrive (also while paused). *)
 type command =
-  | Bump        of int          (* doc id: serve first *)
-  | Drop        of int          (* doc id: serve last *)
-  | Reset_boost of int
+  | Set_boost   of int * Boost.t  (* doc id *)
   | Retry_failed of int option  (* doc id; None = every dead-lettered task *)
   | Recompile_flagged           (* a dweet was flagged: re-pass docs marked needs_recompile *)
 
