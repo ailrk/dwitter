@@ -73,11 +73,23 @@ in {
       default = false;
     };
 
-    s3 = {
-      bucket = lib.mkOption { type = lib.types.str; default = ""; };
-      prefix = lib.mkOption { type = lib.types.str; default = ""; };
-      url    = lib.mkOption { type = lib.types.str; default = ""; description = "Custom S3 endpoint URL (e.g. Cloudflare R2)."; };
-      region = lib.mkOption { type = lib.types.str; default = "us-east-1"; };
+    sources = lib.mkOption {
+      type        = lib.types.listOf lib.types.str;
+      default     = [ "dir:${cfg.dataDir}/_cache/docs" ];
+      defaultText = lib.literalExpression ''[ "dir:''${dataDir}/_cache/docs" ]'';
+      example     = [ "dir:/srv/papers" "s3://papers/inbox?endpoint=https://example.r2.cloudflarestorage.com&region=auto" ];
+      description = ''
+        Document sources, each "<kind>:<target>" (see the README): dir:PATH,
+        s3://BUCKET[/PREFIX][?endpoint=URL&region=REGION&interval=SECONDS].
+        S3 credentials come from AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY,
+        e.g. via environmentFile.
+      '';
+    };
+
+    environmentFile = lib.mkOption {
+      type        = lib.types.nullOr lib.types.path;
+      default     = null;
+      description = "systemd EnvironmentFile for secrets such as AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY.";
     };
 
     extraArgs = lib.mkOption {
@@ -125,22 +137,10 @@ in {
               "--embed-model ${lib.escapeShellArg cfg.embedModel}"
               "--ocr-model ${lib.escapeShellArg cfg.ocrModel}"
               "--local-concurrency ${toString cfg.localConcurrency}"
-              "--watch-dir ${cfg.dataDir}/_cache/docs"
             ]
+            ++ map (src: "--source ${lib.escapeShellArg src}") cfg.sources
             ++ map (b: "--llm-backend ${lib.escapeShellArg b}") cfg.llmBackends
             ++ lib.optional cfg.paused "--paused"
-            ++ lib.optionals (cfg.s3.bucket != "") [
-                 "--s3-bucket ${lib.escapeShellArg cfg.s3.bucket}"
-               ]
-            ++ lib.optionals (cfg.s3.prefix != "") [
-                 "--s3-prefix ${lib.escapeShellArg cfg.s3.prefix}"
-               ]
-            ++ lib.optionals (cfg.s3.url != "") [
-                 "--s3-url ${lib.escapeShellArg cfg.s3.url}"
-               ]
-            ++ lib.optionals (cfg.s3.region != "us-east-1") [
-                 "--s3-region ${lib.escapeShellArg cfg.s3.region}"
-               ]
             ++ cfg.extraArgs
           );
         in
@@ -158,6 +158,9 @@ in {
         WorkingDirectory = cfg.dataDir;
         Restart          = "on-failure";
         RestartSec       = "5s";
+      } // lib.optionalAttrs (cfg.environmentFile != null) {
+        EnvironmentFile  = cfg.environmentFile;
+      } // {
 
         NoNewPrivileges = true;
         PrivateTmp      = true;

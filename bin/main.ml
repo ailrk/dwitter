@@ -11,13 +11,13 @@ let db_ref                 = ref (getenv "DWITTER_DB" "dwitter.db")
 let embed_model_ref        = ref (getenv "DWITTER_EMBED_MODEL" "nomic-embed-text")
 let ocr_model_ref          = ref (getenv "DWITTER_OCR_MODEL" "glm-ocr:latest")
 let local_concurrency_ref  = ref (int_of_string (getenv "DWITTER_LOCAL_CONCURRENCY" "2"))
-let watch_dir_ref          = ref (getenv "DWITTER_WATCH_DIR" "_cache/docs")
-let s3_bucket_ref          = ref (getenv "DWITTER_S3_BUCKET" "")
-let s3_prefix_ref          = ref (getenv "DWITTER_S3_PREFIX" "")
-let s3_url_ref             = ref (getenv "DWITTER_S3_URL"
-                                   (getenv "AWS_ENDPOINT_URL" ""))
-let s3_region_ref          = ref (getenv "DWITTER_S3_REGION"
-                                   (getenv "AWS_DEFAULT_REGION" "us-east-1"))
+(* Document sources, "<kind>:<target>" (see Source).  DWITTER_SOURCES holds
+   several separated by ';'; --source adds one each time it is given. *)
+let source_specs_ref       = ref (getenv "DWITTER_SOURCES" ""
+                                  |> String.split_on_char ';'
+                                  |> List.map String.trim
+                                  |> List.filter (fun s -> s <> ""))
+let default_source         = "dir:_cache/docs"
 let admin_password_ref     = ref (getenv "DWITTER_ADMIN_PASSWORD" "")
 let api_tokens_file_ref    = ref (getenv "DWITTER_API_TOKENS_FILE" "")
 let web_dir_ref            = ref (getenv "DWITTER_WEB_DIR" "js/dist")
@@ -115,7 +115,8 @@ let flag name spec doc = (name, spec, doc)
 let () = Arg.parse [
   flag "--port"             (Arg.Int    (fun v -> port_ref            := v)) " HTTP port [DWITTER_PORT, default 8080]";
   flag "--db"               (Arg.String (fun v -> db_ref              := v)) " SQLite DB path [DWITTER_DB, default _cache/dwitter.db]";
-  flag "--watch-dir"        (Arg.String (fun v -> watch_dir_ref       := v)) " Local PDF directory [DWITTER_WATCH_DIR, default _cache/docs]";
+  flag "--source"           (Arg.String (fun v -> source_specs_ref := !source_specs_ref @ [v]))
+    (" Document source, repeatable [DWITTER_SOURCES, ';'-separated; default " ^ default_source ^ "]");
   flag "--web-dir"          (Arg.String (fun v -> web_dir_ref         := v)) " Static files directory [DWITTER_WEB_DIR, default js/dist]";
   flag "--admin-password"   (Arg.String (fun v -> admin_password_ref  := v)) " Admin password [DWITTER_ADMIN_PASSWORD]";
   flag "--api-tokens-file"  (Arg.String (fun v -> api_tokens_file_ref := v)) " File of bearer tokens for bots, one per line [DWITTER_API_TOKENS_FILE]";
@@ -125,10 +126,6 @@ let () = Arg.parse [
   flag "--llm-backend"      (Arg.String (fun v ->
     llm_backends_ref := !llm_backends_ref @ [parse_llm_backend v]))
     (" LLM backend: " ^ backend_usage ^ " (repeatable) [DWITTER_LLM_BACKENDS]");
-  flag "--s3-bucket"        (Arg.String (fun v -> s3_bucket_ref       := v)) " S3 bucket, enables S3 mode [DWITTER_S3_BUCKET]";
-  flag "--s3-prefix"        (Arg.String (fun v -> s3_prefix_ref       := v)) " S3 key prefix [DWITTER_S3_PREFIX]";
-  flag "--s3-url"           (Arg.String (fun v -> s3_url_ref          := v)) " S3 endpoint URL [DWITTER_S3_URL / AWS_ENDPOINT_URL]";
-  flag "--s3-region"        (Arg.String (fun v -> s3_region_ref       := v)) " AWS region [DWITTER_S3_REGION / AWS_DEFAULT_REGION, default us-east-1]";
   flag "--compile-prompt"   (Arg.String (fun v -> compile_prompt_file   := v)) " Compile prompt file (overrides built-in)";
   flag "--dweet-prompt"     (Arg.String (fun v -> dweet_prompt_file     := v)) " Dweet prompt file (overrides built-in)";
   flag "--synthesize-prompt"(Arg.String (fun v -> synthesize_prompt_file := v)) " Synthesize prompt file (overrides built-in)";
@@ -136,8 +133,8 @@ let () = Arg.parse [
   flag "--serve"            (Arg.Unit   (fun () -> serve_ref          := true)) " Serve-only mode: no pipeline [DWITTER_SERVE]";
   flag "--debug"            (Arg.String (fun v -> debug_path_ref      := v)) " Debug a single PDF and exit";
 ] (fun _ -> ())
-  "dwitter [options]\n\
-   S3 credentials: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_DEFAULT_REGION"
+  ("dwitter [options]\n\
+    Sources (--source / DWITTER_SOURCES):\n" ^ Source.usage ())
 
 (* ---- Debug mode ---- *)
 
@@ -324,24 +321,24 @@ let () = Eio_main.run @@ fun env ->
   let poster = Poster.make ~interval_s:60.0 ~burst:1 () in
 
   if not !serve_ref then begin
-    let backend =
-      if !s3_bucket_ref <> "" then begin
-        let s3_cache = "_cache/s3" in
-        (try Eio.Path.mkdir ~perm:0o755 Eio.Path.(cwd / s3_cache) with _ -> ());
-        Printf.printf "Backend: s3://%s/%s  (cache %s)\n%!"
-          !s3_bucket_ref !s3_prefix_ref s3_cache;
-        Backend.s3 ~env ~s3_url:!s3_url_ref ~bucket:!s3_bucket_ref
-          ~prefix:!s3_prefix_ref ~region:!s3_region_ref ~cache_dir:s3_cache
-      end else begin
-        let watch_dir = !watch_dir_ref in
-        (try Eio.Path.mkdir ~perm:0o755 Eio.Path.(cwd / watch_dir) with _ -> ());
-        Printf.printf "Backend: local  watch_dir=%s\n%!" watch_dir;
-        Backend.local ~watch_dir
-      end
-    in
+    (* A spec that doesn't parse, or two sources with the same name, stop
+       startup: watching less than configured must not go unnoticed. *)
+    let specs = match !source_specs_ref with [] -> [default_source] | l -> l in
+    let sources = List.map (fun spec ->
+      match Source.of_spec ~env:(env :> Eio_unix.Stdenv.base) spec with
+      | Ok src -> src
+      | Error e ->
+        Printf.eprintf "Error: bad source %S: %s\nSources:\n%s\n%!" spec e (Source.usage ());
+        exit 1) specs in
+    List.iter (fun (src : Source.t) ->
+      if List.length (List.filter (fun (o : Source.t) -> o.name = src.name) sources) > 1 then begin
+        Printf.eprintf "Error: source %s is configured twice\n%!" src.name; exit 1 end;
+      Printf.printf "Source: %s  (every %.0fs%s)\n%!" src.name src.poll_interval
+        (if src.on_disappear = Source.Keep then ", keeps items that leave the listing" else ""))
+      sources;
     Eio.Fiber.fork ~sw (fun () ->
       Pipeline.watch ~env ~sw ~cfg ~store ~on_dweet:(fun _ -> ()) ~on_synthesis
-        ~sources:[backend] ~log_fn:push_log ctl)
+        ~sources ~log_fn:push_log ctl)
   end else
     Printf.printf "Serve-only mode: pipeline disabled\n%!";
 

@@ -2,7 +2,7 @@
 
 A twitter for docs. Drop PDFs in, get a feed of interesting posts out.
 
-Dwitter watches a directory (or S3 bucket) for PDF files, extracts their text,
+Dwitter watches any number of sources (directories, S3 buckets) for documents, extracts their text,
 uses an LLM to distill points of interest, and generates short posts from
 them. It talks to any OpenAI-compatible API, so it can run fully locally
 ([Ollama](https://ollama.com), llama.cpp, vLLM, LM Studio) or against a hosted
@@ -71,11 +71,7 @@ checked first, the flag overrides it.
 | `--embed-model` | `DWITTER_EMBED_MODEL` | `nomic-embed-text` | |
 | `--ocr-model` | `DWITTER_OCR_MODEL` | `glm-ocr:latest` | Vision model for scanned PDFs |
 | `--local-concurrency` | `DWITTER_LOCAL_CONCURRENCY` | `2` | Parallel non-LLM tasks (text extraction, page rendering) |
-| `--watch-dir` | `DWITTER_WATCH_DIR` | `_cache/docs` | Local PDF directory |
-| `--s3-bucket` | `DWITTER_S3_BUCKET` | — | Setting this enables S3 mode |
-| `--s3-prefix` | `DWITTER_S3_PREFIX` | — | Key prefix within the bucket |
-| `--s3-url` | `DWITTER_S3_URL` / `AWS_ENDPOINT_URL` | — | Custom S3 endpoint (e.g. Cloudflare R2) |
-| `--s3-region` | `DWITTER_S3_REGION` / `AWS_DEFAULT_REGION` | `us-east-1` | |
+| `--source` | `DWITTER_SOURCES` | `dir:_cache/docs` | Where documents come from — repeatable, see [Sources](#sources) |
 | `--admin-password` | `DWITTER_ADMIN_PASSWORD` | — | See [Authorization](#authorization) |
 | `--api-tokens-file` | `DWITTER_API_TOKENS_FILE` | — | Bearer tokens for bots, see [API tokens](#api-tokens-bots) |
 | `--web-dir` | `DWITTER_WEB_DIR` | `js/dist` | Static file directory |
@@ -83,7 +79,34 @@ checked first, the flag overrides it.
 | `--serve` | `DWITTER_SERVE` | — | Serve-only mode: no pipeline, no LLM required |
 | `--debug <pdf>` | — | — | Run end-to-end on one file and exit |
 
-S3 credentials are read from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`.
+### Sources
+
+Each `--source` is `<kind>:<target>`; repeat the flag to watch several at
+once (`DWITTER_SOURCES` takes the same specs separated by `;`):
+
+```sh
+dune exec bin/main.exe -- --llm-backend ... \
+  --source dir:/srv/papers \
+  --source "s3://papers/inbox?endpoint=https://example.r2.cloudflarestorage.com&region=auto"
+```
+
+| Kind | Spec | Default interval |
+|---|---|---|
+| Directory | `dir:PATH[?interval=SECONDS]` | 5s |
+| S3 / R2 / MinIO | `s3://BUCKET[/PREFIX][?endpoint=URL&region=REGION&interval=SECONDS]` | 60s (LIST requests are billed) |
+
+- `endpoint` defaults to `AWS_ENDPOINT_URL` (AWS when unset), `region` to
+  `AWS_DEFAULT_REGION` or `us-east-1`. Credentials come from
+  `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`, shared by all S3 sources.
+- A doc is its content: the same file in two sources is one doc, and a file
+  moving between sources is a rename (its work and posts carry over). Each doc
+  records the source it currently lives in.
+- Sources are watched independently: one that fails to list (S3 down) is
+  retried without affecting the others, and nothing it held is removed until
+  it lists again. A source dropped from the configuration has its docs marked
+  removed at the next start.
+- An unknown kind or parameter, a bad value, or the same source twice stops
+  dwitter at startup.
 
 ### LLM backends
 

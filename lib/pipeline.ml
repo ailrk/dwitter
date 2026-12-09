@@ -932,7 +932,7 @@ let local_runner ~env ~sw ~cfg (s : state) =
 
 (* --- Main entry point --- *)
 
-let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Backend.t list) ~log_fn (ctl : Types.pipeline_control) =
+let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list) ~log_fn (ctl : Types.pipeline_control) =
   let fan_in_mutex = Eio.Mutex.create () in
   let breaker =
     Breaker.create
@@ -988,14 +988,14 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Backend.t lis
   let module W = struct
     type held = {
       key  : string;          (* source name + entry id: unique across sources *)
-      src  : Backend.t;
+      src  : Source.t;
       name : string;
       fp   : string;
       hash : doc_hash;
       path : string;
     }
   end in
-  let key_of (src : Backend.t) id = src.name ^ "\000" ^ id in
+  let key_of (src : Source.t) id = src.name ^ "\000" ^ id in
   let tracked : (string, W.held) Hashtbl.t = Hashtbl.create 64 in
   let pending : (string, string) Hashtbl.t = Hashtbl.create 16 in   (* key -> fingerprint *)
   (* Holders that disappeared, with their age in their source's scans.  A loss
@@ -1039,7 +1039,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Backend.t lis
            ~file_name:name ~file_path:held.path;
          log ~log_fn name "renamed"
            (if cur.file_name <> name then "from " ^ cur.file_name
-            else "path was " ^ cur.file_path)
+            else "moved, now in " ^ held.src.name)
        | _ -> ());
       if Store.get_doc_status store doc_id = Some Doc_status.Removed then revive doc_id name;
       if not (Store.any_task_exists store doc_id) then begin
@@ -1072,7 +1072,9 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Backend.t lis
       | Some cur, other :: _ when cur.file_path = held.path ->
         Store.set_doc_location store held.hash ~source:other.src.name
           ~file_name:other.name ~file_path:other.path;
-        log ~log_fn other.name "renamed" ("from " ^ cur.file_name)
+        log ~log_fn other.name "renamed"
+          (if cur.file_name <> other.name then "from " ^ cur.file_name
+           else Printf.sprintf "moved from %s to %s" held.src.name other.src.name)
       | Some _, _ -> ()
   in
 
@@ -1095,10 +1097,10 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Backend.t lis
   let reconciled = ref false in
   let reconcile () =
     let held = Hashtbl.fold (fun _ (h : W.held) acc -> h.hash :: acc) tracked [] in
-    let policy name = List.find_map (fun (b : Backend.t) ->
+    let policy name = List.find_map (fun (b : Source.t) ->
       if b.name = name then Some b.on_disappear else None) sources in
     List.iter (fun (doc_id, hash, source) ->
-      if not (List.mem hash held) && policy source <> Some Backend.Keep then
+      if not (List.mem hash held) && policy source <> Some Source.Keep then
         guarded "(startup)" (fun () ->
           match Store.get_doc_by_id store doc_id with
           | Some d -> remove_doc doc_id d.file_name
@@ -1106,14 +1108,14 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Backend.t lis
     reconciled := true
   in
   let maybe_reconcile () =
-    let count (b : Backend.t) = Option.value ~default:0 (Hashtbl.find_opt scans b.name) in
+    let count (b : Source.t) = Option.value ~default:0 (Hashtbl.find_opt scans b.name) in
     if not !reconciled
     && List.for_all (fun b -> count b >= 1) sources
     && (Hashtbl.length pending = 0 || List.for_all (fun b -> count b >= orphan_max_age) sources)
     then reconcile ()
   in
 
-  let scan (src : Backend.t) =
+  let scan (src : Source.t) =
     match src.list_docs () with
     | exception (Eio.Cancel.Cancelled _ as e) -> raise e
     | exception exn ->
@@ -1122,9 +1124,9 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Backend.t lis
     | entries ->
       let mine (h : W.held) = h.src.name = src.name in
       let listed = Hashtbl.create (List.length entries) in
-      List.iter (fun (e : Backend.entry) -> Hashtbl.replace listed (key_of src e.id) ()) entries;
+      List.iter (fun (e : Source.entry) -> Hashtbl.replace listed (key_of src e.id) ()) entries;
       (* entries gone from the listing: lost (Mirror), or simply kept (Keep) *)
-      if src.on_disappear = Backend.Mirror then begin
+      if src.on_disappear = Source.Mirror then begin
         let gone = Hashtbl.fold (fun key h acc ->
           if mine h && not (Hashtbl.mem listed key) then h :: acc else acc) tracked [] in
         List.iter (fun (h : W.held) ->
@@ -1134,7 +1136,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Backend.t lis
       Hashtbl.filter_map_inplace (fun key fp ->
         if String.starts_with ~prefix:(src.name ^ "\000") key && not (Hashtbl.mem listed key)
         then None else Some fp) pending;
-      let ready = List.filter_map (fun (e : Backend.entry) ->
+      let ready = List.filter_map (fun (e : Source.entry) ->
         let key = key_of src e.id in
         match Hashtbl.find_opt tracked key with
         | Some h when h.fp = e.fingerprint ->
@@ -1150,7 +1152,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Backend.t lis
          it is ready, one at a time under [register_mutex] — shared by all
          sources — so [gained]'s look at the other holders of a hash never
          interleaves with another registration. *)
-      Eio.Fiber.List.iter ~max_fibers:fetch_concurrency (fun ((e : Backend.entry), prev) ->
+      Eio.Fiber.List.iter ~max_fibers:fetch_concurrency (fun ((e : Source.entry), prev) ->
         guarded e.name (fun () ->
           let path = src.fetch_doc e in
           let key  = key_of src e.id in
@@ -1180,7 +1182,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Backend.t lis
         maybe_reconcile ())
   in
 
-  let watchers = List.map (fun (src : Backend.t) () ->
+  let watchers = List.map (fun (src : Source.t) () ->
     let rec loop () =
       if not !(ctl.paused) then scan src;
       Eio.Time.sleep clock src.poll_interval;

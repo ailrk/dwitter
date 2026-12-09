@@ -1,0 +1,198 @@
+(* A document source.  [fingerprint] changes whenever the object may have
+   changed (local: size + mtime; S3: ETag); the watcher only re-hashes on a
+   fingerprint change.  [list_docs] raises if the listing can't be produced —
+   an empty list always means "no documents". *)
+type entry = {
+  id          : string;   (* unique within its source *)
+  name        : string;   (* what the doc is called: file name, article title *)
+  fingerprint : string;
+}
+
+(* What an entry vanishing from the listing means.
+   [Mirror]: the listing is the truth (a folder, a bucket) — the entry was
+   deleted.  [Keep]: entries age out of the listing (a feed) — nothing was
+   deleted, the doc stays. *)
+type on_disappear = Mirror | Keep
+
+type t = {
+  name          : string;          (* unique among the configured sources *)
+  poll_interval : float;           (* seconds between listings *)
+  on_disappear  : on_disappear;
+  list_docs     : unit -> entry list;
+  fetch_doc     : entry -> string; (* -> local path; raises on failure *)
+}
+
+let local ~watch_dir ~poll_interval = {
+  name          = "dir:" ^ watch_dir;
+  poll_interval;
+  on_disappear  = Mirror;
+  list_docs = (fun () ->
+    (* readdir failing (dir missing/unmounted) raises; individual entries
+       vanishing mid-listing are simply skipped. *)
+    Sys.readdir watch_dir
+    |> Array.to_list
+    |> List.filter_map (fun f ->
+         let path = Filename.concat watch_dir f in
+         if f.[0] = '.' then None
+         else match Unix.stat path with
+           | { Unix.st_kind = Unix.S_REG; st_size; st_mtime; _ } ->
+             Some { id = path; name = f; fingerprint = Printf.sprintf "%d:%.6f" st_size st_mtime }
+           | _ -> None
+           | exception Unix.Unix_error _ -> None));
+  fetch_doc = (fun e -> e.id);
+}
+
+(* S3 key -> local filename: replace '/' with '_' to avoid collisions *)
+let key_to_filename key =
+  String.map (fun c -> if c = '/' then '_' else c) key
+
+let safe_etag e =
+  String.map (fun c -> match c with 'a'..'z'|'A'..'Z'|'0'..'9'|'-' -> c | _ -> '_') e
+
+(* Cache file name for an S3 object: "dir/a.pdf" + etag -> "dir_a.<etag>.pdf"
+   (extension kept last), shortened if needed to leave room for ".part".
+   Only the cache file is affected; the doc's name comes from the key. *)
+let cache_name ~key ~etag =
+  let name = key_to_filename key in
+  Util.fit_file_name ~reserve:(String.length ".part") ~uniq:key
+    ~stem:(Filename.remove_extension name)
+    ("." ^ safe_etag etag ^ Filename.extension name)
+
+(* S3 backend over plain HTTP — no aws CLI required.
+   Credentials: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_DEFAULT_REGION.
+   ~s3_url: explicit endpoint (e.g. "http://localhost:9000" for MinIO).
+            When omitted, constructs the standard AWS path-style endpoint.
+   The local cache is keyed by key + ETag, so an overwritten object is
+   downloaded again instead of reusing the stale copy. *)
+let s3 ~env ~s3_url ~bucket ~prefix ~region ~cache_dir ~poll_interval =
+  let base_url = if s3_url = "" then None else Some s3_url in
+  let access_key = (try Sys.getenv "AWS_ACCESS_KEY_ID"     with Not_found -> "") in
+  let secret_key = (try Sys.getenv "AWS_SECRET_ACCESS_KEY" with Not_found -> "") in
+  {
+    name          = (if prefix = "" then "s3:" ^ bucket else Printf.sprintf "s3:%s/%s" bucket prefix);
+    poll_interval;
+    on_disappear  = Mirror;
+    list_docs = (fun () ->
+      S3.list_objects ~env ~base_url ~bucket ~prefix ~region ~access_key ~secret_key
+      |> List.map (fun (key, etag) ->
+           { id = key; name = Filename.basename key; fingerprint = etag }));
+    fetch_doc = (fun e ->
+      let local_path = Filename.concat cache_dir
+          (cache_name ~key:e.id ~etag:e.fingerprint) in
+      if not (Sys.file_exists local_path) then
+        S3.get_object ~env ~base_url ~bucket ~key:e.id ~region ~access_key ~secret_key
+          ~dest_path:local_path;
+      local_path);
+  }
+
+(* --- Specs and the registry of source kinds ---
+   A source is configured as "<kind>:<target>", e.g.
+     dir:/srv/papers
+     s3://bucket/prefix?endpoint=https://...&region=auto&interval=120
+   Each kind parses its own target, so a kind whose target is a URL (rss)
+   can keep the URL's own query.  Adding a kind = one entry in [kinds]. *)
+
+type kind = {
+  scheme : string;
+  usage  : string;
+  make   : env:Eio_unix.Stdenv.base -> string -> (t, string) result;
+}
+
+(* "target?k=v&k2=v2" -> target, [k, v; ...] (values taken literally). *)
+let split_params rest =
+  match String.index_opt rest '?' with
+  | None -> Ok (rest, [])
+  | Some i ->
+    let target = String.sub rest 0 i in
+    let q = String.sub rest (i + 1) (String.length rest - i - 1) in
+    let rec go acc = function
+      | [] -> Ok (target, List.rev acc)
+      | "" :: tl -> go acc tl
+      | kv :: tl ->
+        match String.index_opt kv '=' with
+        | Some j when j > 0 ->
+          go ((String.sub kv 0 j, String.sub kv (j + 1) (String.length kv - j - 1)) :: acc) tl
+        | _ -> Error (Printf.sprintf "bad parameter %S (expected key=value)" kv)
+    in
+    go [] (String.split_on_char '&' q)
+
+let ( let* ) = Result.bind
+
+(* Reject parameters the kind doesn't know: a typo must not be ignored. *)
+let check_params ~allowed params =
+  match List.find_opt (fun (k, _) -> not (List.mem k allowed)) params with
+  | Some (k, _) -> Error (Printf.sprintf "unknown parameter %S (known: %s)" k (String.concat ", " allowed))
+  | None -> Ok ()
+
+let interval_param params ~default =
+  match List.assoc_opt "interval" params with
+  | None -> Ok default
+  | Some v ->
+    match float_of_string_opt v with
+    | Some f when f >= 1.0 -> Ok f
+    | _ -> Error (Printf.sprintf "interval must be a number of seconds >= 1, got %S" v)
+
+let rec mkdir_p dir =
+  if dir <> "" && dir <> "." && dir <> "/" && not (Sys.file_exists dir) then begin
+    mkdir_p (Filename.dirname dir);
+    try Sys.mkdir dir 0o755 with Sys_error _ when Sys.file_exists dir -> ()
+  end
+
+let dir_kind = {
+  scheme = "dir";
+  usage  = "dir:PATH[?interval=SECONDS]   (default interval 5)";
+  make   = (fun ~env:_ rest ->
+    let* path, params = split_params rest in
+    let* () = check_params ~allowed:["interval"] params in
+    let* poll_interval = interval_param params ~default:5.0 in
+    if path = "" then Error "missing directory path"
+    else begin
+      mkdir_p path;
+      Ok (local ~watch_dir:path ~poll_interval)
+    end);
+}
+
+let s3_kind = {
+  scheme = "s3";
+  usage  = "s3://BUCKET[/PREFIX][?endpoint=URL&region=REGION&interval=SECONDS]   \
+            (default interval 60; credentials from AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY)";
+  make   = (fun ~env rest ->
+    let* target, params = split_params rest in
+    let* () = check_params ~allowed:["endpoint"; "region"; "interval"] params in
+    let* poll_interval = interval_param params ~default:60.0 in
+    if not (String.starts_with ~prefix:"//" target) then Error "expected s3://BUCKET[/PREFIX]"
+    else
+      let path = String.sub target 2 (String.length target - 2) in
+      let bucket, prefix = match String.index_opt path '/' with
+        | Some i -> String.sub path 0 i, String.sub path (i + 1) (String.length path - i - 1)
+        | None   -> path, "" in
+      if bucket = "" then Error "missing bucket"
+      else
+        let env_or k d = match Sys.getenv_opt k with Some v when v <> "" -> v | _ -> d in
+        let s3_url = Option.value (List.assoc_opt "endpoint" params)
+                       ~default:(env_or "AWS_ENDPOINT_URL" "") in
+        let region = Option.value (List.assoc_opt "region" params)
+                       ~default:(env_or "AWS_DEFAULT_REGION" "us-east-1") in
+        (* one cache dir per source, so equal keys in two buckets never collide *)
+        let cache_dir = Filename.concat "_cache/s3"
+            (String.sub Digestif.SHA256.(to_hex (digest_string (bucket ^ "/" ^ prefix ^ "@" ^ s3_url))) 0 16) in
+        mkdir_p cache_dir;
+        Ok (s3 ~env ~s3_url ~bucket ~prefix ~region ~cache_dir ~poll_interval));
+}
+
+let kinds = [dir_kind; s3_kind]
+
+let usage () = String.concat "\n" (List.map (fun k -> "  " ^ k.usage) kinds)
+
+(* Parse "<kind>:<target>" with the matching kind. *)
+let of_spec ~env spec =
+  let spec = String.trim spec in
+  match String.index_opt spec ':' with
+  | None -> Error "expected KIND:TARGET"
+  | Some i ->
+    let scheme = String.lowercase_ascii (String.sub spec 0 i) in
+    let rest = String.sub spec (i + 1) (String.length spec - i - 1) in
+    match List.find_opt (fun k -> k.scheme = scheme) kinds with
+    | None -> Error (Printf.sprintf "unknown source kind %S (known: %s)" scheme
+                       (String.concat ", " (List.map (fun k -> k.scheme) kinds)))
+    | Some k -> k.make ~env rest
