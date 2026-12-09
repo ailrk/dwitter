@@ -150,7 +150,7 @@ let run_debug ~env ~cfg path =
 
   (* Hash *)
   sep "HASH";
-  let hash = Pipeline.hash_file path in
+  let hash = Watcher.hash_file path in
   let (Types.DocHash h) = hash in
   Printf.printf "%s\n%!" h;
 

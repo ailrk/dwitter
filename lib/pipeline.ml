@@ -337,21 +337,6 @@ let log ~log_fn doc_name kind_tag msg =
 
 (* --- Utility --- *)
 
-(* SHA-256 of the file's bytes, streamed in a systhread so hashing a large
-   PDF doesn't stall the event loop (HTTP server included).
-   Raises Sys_error if the file can't be read. *)
-let hash_file path =
-  Eio_unix.run_in_systhread (fun () ->
-    let ic = open_in_bin path in
-    Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
-      let buf = Bytes.create 65536 in
-      let rec go ctx =
-        match input ic buf 0 (Bytes.length buf) with
-        | 0 -> ctx
-        | n -> go (Digestif.SHA256.feed_bytes ctx ~len:n buf)
-      in
-      DocHash Digestif.SHA256.(to_hex (get (go empty)))))
-
 let enqueue store queue (doc : doc) doc_id kind =
   let id = Store.insert_task store ~doc_id ~kind in
   PQueue.push queue doc_id { Task.id; doc; doc_id; kind }
@@ -473,7 +458,7 @@ let ocr_min_text_share = 0.5
 (* Before reading a doc's source, make sure it still holds the doc's content:
    otherwise another version's text would be stored under this hash. *)
 let verify_source (doc : doc) =
-  match hash_file doc.file_path with
+  match Watcher.hash_file doc.file_path with
   | h when h = doc.hash -> ()
   | _ -> raise (Source_pending (doc.file_path ^ " no longer holds this doc's content"))
   | exception Sys_error e -> raise (Source_pending e)
@@ -929,250 +914,24 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
   ) resume_counts;
   Store.get_all_boosts store |> List.iter (fun (doc_id, b) -> PQueue.set_boost queue doc_id b);
 
-  (* --- Watchers ---
-     The content hash is a doc's identity; a source entry (file, S3 key,
-     article) is just a place currently holding some content.  Every source
-     runs its own loop at its own interval; all of them feed one registry of
-     holders, so the same content found in two sources is one doc, and
-     content moving between sources is a rename, not a delete + add.
+  (* Sources -> docs.  What the watcher decides about a doc, done to the
+     queue and the files here. *)
+  let watcher = Watcher.create ~store ~sources ~status:ctl.source_status ~hooks:{
+      log     = log ~log_fn;
+      queue   = (fun doc doc_id -> enqueue store queue doc doc_id Task.Extract);
+      requeue = (fun doc_id tasks -> PQueue.push_many queue doc_id tasks);
+      drop    = (fun doc_id hash ~also ->
+                   PQueue.remove_doc queue doc_id;
+                   collect_doc ~also s ~doc_id hash);
+    } in
 
-     Per entry we remember the fingerprint (size+mtime / ETag) and hash we
-     last saw.  For sources that [settle] (folders), a new or changed
-     fingerprint is only hashed once it is unchanged across two of its
-     source's scans, so a file still being copied is never read half-written.  Every change then reduces to "hash gained a
-     holder" / "hash lost a holder". *)
-  let module W = struct
-    type held = {
-      key  : string;          (* source name + entry id: unique across sources *)
-      src  : Source.t;
-      eid  : string;          (* entry id within its source *)
-      name : string;
-      fp   : string;
-      hash : doc_hash;
-      path : string;
-    }
-  end in
-  let key_of (src : Source.t) id = src.name ^ "\000" ^ id in
-  let tracked : (string, W.held) Hashtbl.t = Hashtbl.create 64 in
-  (* Every change to [tracked] is mirrored in the source_entries table, and
-     [tracked] starts from it: after a restart an unchanged entry is neither
-     downloaded nor hashed again. *)
-  let track (h : W.held) =
-    Hashtbl.replace tracked h.key h;
-    Store.save_source_entry store ~source:h.src.name
-      { se_id = h.eid; se_name = h.name; se_fingerprint = h.fp; se_hash = h.hash; se_path = h.path } in
-  let untrack (h : W.held) =
-    Hashtbl.remove tracked h.key;
-    Store.delete_source_entry store ~source:h.src.name ~entry_id:h.eid in
-  Store.delete_source_entries_except store ~sources:(List.map (fun (b : Source.t) -> b.name) sources);
-  let pending : (string, string) Hashtbl.t = Hashtbl.create 16 in   (* key -> fingerprint *)
-  (* Holders that disappeared, with their age in their source's scans.  A loss
-     is only acted on once no new entry is still settling (or after a few
-     scans), so a rename — old path gone now, new path hashed a scan later —
-     never looks like a removal. *)
-  let orphans : (string, W.held * int) Hashtbl.t = Hashtbl.create 16 in
-  let orphan_max_age = 3 in
-  (* Downloads + hashes in flight per scan of one source. *)
-  let fetch_concurrency = 4 in
-  let register_mutex = Eio.Mutex.create () in
-  let holders hash =
-    Hashtbl.fold (fun _ (h : W.held) acc -> if h.hash = hash then h :: acc else acc) tracked [] in
-
-  let revive doc_id name =
-    let tasks = Store.revive_doc store doc_id in
-    PQueue.push_many queue doc_id tasks;
-    log ~log_fn name "restored" (Printf.sprintf "source is back, %d tasks requeued" (List.length tasks))
-  in
-
-  (* [held] now holds its hash: register the doc, follow a rename, queue work. *)
-  let gained (held : W.held) =
-    let name = held.name in
-    let doc  = { file_name = name; file_path = held.path; hash = held.hash } in
-    Store.insert_doc store ~source:held.src.name doc;
-    match Store.get_doc_id store held.hash with
-    | None -> ()
-    | Some doc_id ->
-      (* Identical copies keep the first-seen location; only move the doc
-         when its recorded location no longer holds this content. *)
-      (match Store.get_doc_by_id store doc_id with
-       | Some cur when cur.file_path <> held.path
-                    && not (List.exists (fun (h : W.held) -> h.path = cur.file_path)
-                              (holders held.hash)) ->
-         Store.set_doc_location store held.hash ~source:held.src.name
-           ~file_name:name ~file_path:held.path;
-         log ~log_fn name "renamed"
-           (if cur.file_name <> name then "from " ^ cur.file_name
-            else "moved, now in " ^ held.src.name)
-       | _ -> ());
-      if Store.get_doc_status store doc_id = Some Doc_status.Removed then revive doc_id name;
-      if not (Store.any_task_exists store doc_id) then begin
-        let size = (try (Unix.stat held.path).st_size with _ -> 0) in
-        Store.start_pass store held.hash;
-        enqueue store queue doc doc_id Task.Extract;
-        Store.update_doc_status store held.hash Doc_status.Processing;
-        log ~log_fn name "queued" (Printf.sprintf "%s from %s" (fmt_size size) held.src.name)
-      end
-  in
-
-  (* No source holds this content any more: stop working on it.  Posts, POIs
-     and syntheses stay; [revive] undoes this if the content comes back. *)
-  let remove_doc ?also doc_id name =
-    if Store.get_doc_status store doc_id <> Some Doc_status.Removed then begin
-      let n = Store.mark_doc_removed store doc_id in
-      PQueue.remove_doc queue doc_id;
-      (match Store.get_doc_by_id store doc_id with
-       | Some d -> collect_doc ?also s ~doc_id d.hash
-       | None -> ());
-      log ~log_fn name "removed" (Printf.sprintf "source gone, %d tasks cancelled" n)
-    end
-  in
-
-  (* [held] no longer holds its hash (removed, or its content changed). *)
-  let lost (held : W.held) =
-    match Store.get_doc_id store held.hash with
-    | None -> ()
-    | Some doc_id ->
-      match Store.get_doc_by_id store doc_id, holders held.hash with
-      | None, _ -> ()
-      | Some cur, [] -> remove_doc ~also:[held.path] doc_id cur.file_name
-      | Some cur, other :: _ when cur.file_path = held.path ->
-        Store.set_doc_location store held.hash ~source:other.src.name
-          ~file_name:other.name ~file_path:other.path;
-        log ~log_fn other.name "renamed"
-          (if cur.file_name <> other.name then "from " ^ cur.file_name
-           else Printf.sprintf "moved from %s to %s" held.src.name other.src.name)
-      | Some _, _ -> ()
-  in
-
-  (* Errors are per entry: one unreadable / vanished file is logged and
-     retried on the next scan, never fatal to the watcher. *)
+  (* Per item, so one failure is logged and the loop goes on. *)
   let guarded label f =
     match f () with
     | () -> ()
     | exception (Eio.Cancel.Cancelled _ as e) -> raise e
-    | exception exn ->
-      log ~log_fn label "watcher"
-        (Printf.sprintf "skipped, will retry: %s" (Printexc.to_string exn))
+    | exception exn -> log ~log_fn label "error" (Printexc.to_string exn)
   in
-
-  (* Startup: once every source has listed successfully and new entries have
-     settled, a doc whose content nothing holds was removed while we were
-     down — if its source mirrors its listing, or is no longer configured.
-     Docs of [Keep] sources stay (their entries age out of the listing). *)
-  let scans : (string, int) Hashtbl.t = Hashtbl.create 4 in   (* source -> successful scans *)
-  let reconciled = ref false in
-  let reconcile () =
-    let held = Hashtbl.fold (fun _ (h : W.held) acc -> h.hash :: acc) tracked [] in
-    let policy name = List.find_map (fun (b : Source.t) ->
-      if b.name = name then Some b.on_disappear else None) sources in
-    List.iter (fun (doc_id, hash, source) ->
-      if not (List.mem hash held) && policy source <> Some Source.Keep then
-        guarded "(startup)" (fun () ->
-          match Store.get_doc_by_id store doc_id with
-          | Some d -> remove_doc doc_id d.file_name
-          | None -> ())) (Store.live_docs store);
-    reconciled := true
-  in
-  let maybe_reconcile () =
-    let count (b : Source.t) = Option.value ~default:0 (Hashtbl.find_opt scans b.name) in
-    if not !reconciled
-    && List.for_all (fun b -> count b >= 1) sources
-    && (Hashtbl.length pending = 0 || List.for_all (fun b -> count b >= orphan_max_age) sources)
-    then reconcile ()
-  in
-
-  (* each source's last listing, for the admin UI *)
-  ctl.source_status := List.map (fun (src : Source.t) -> {
-      Types.src_name = src.name; src_interval = src.poll_interval;
-      src_keeps = src.on_disappear = Source.Keep;
-      src_entries = 0; src_last_ok = 0.0; src_error = "" }) sources;
-  let set_status (src : Source.t) f =
-    ctl.source_status := List.map (fun (st : Types.source_status) ->
-      if st.src_name = src.name then f st else st) !(ctl.source_status) in
-
-  let scan (src : Source.t) =
-    match src.list_docs () with
-    | exception (Eio.Cancel.Cancelled _ as e) -> raise e
-    | exception exn ->
-      (* A failed listing says nothing about what was deleted: keep state. *)
-      let msg = Printexc.to_string exn in
-      set_status src (fun st -> { st with src_error = msg });
-      log ~log_fn ("(" ^ src.name ^ ")") "list" (Printf.sprintf "ERROR: %s" msg)
-    | entries ->
-      set_status src (fun st -> { st with src_entries = List.length entries;
-                                          src_last_ok = Unix.gettimeofday ();
-                                          src_error = "" });
-      let mine (h : W.held) = h.src.name = src.name in
-      let listed = Hashtbl.create (List.length entries) in
-      List.iter (fun (e : Source.entry) -> Hashtbl.replace listed (key_of src e.id) ()) entries;
-      (* entries gone from the listing: lost (Mirror), or simply kept (Keep) *)
-      if src.on_disappear = Source.Mirror then begin
-        let gone = Hashtbl.fold (fun key h acc ->
-          if mine h && not (Hashtbl.mem listed key) then h :: acc else acc) tracked [] in
-        List.iter (fun (h : W.held) ->
-          untrack h;
-          Hashtbl.replace orphans h.key (h, 0)) gone
-      end;
-      Hashtbl.filter_map_inplace (fun key fp ->
-        if String.starts_with ~prefix:(src.name ^ "\000") key && not (Hashtbl.mem listed key)
-        then None else Some fp) pending;
-      let ready = List.filter_map (fun (e : Source.entry) ->
-        let key = key_of src e.id in
-        match Hashtbl.find_opt tracked key with
-        | Some h when h.fp = e.fingerprint ->
-          (* unchanged at the source.  A missing local copy (collected, or
-             the cache cleared) is fetched again only while the doc still
-             needs it — otherwise a waiting task would never resume, but a
-             finished doc must not be re-downloaded. *)
-          if Sys.file_exists h.path || not (Store.doc_needs_source store h.hash) then None
-          else Some (e, Some h)
-        | _ when src.settle && Hashtbl.find_opt pending key <> Some e.fingerprint ->
-          Hashtbl.replace pending key e.fingerprint;   (* new/changed: settle first *)
-          None
-        | prev -> Some (e, prev)) entries in
-      (* Settled entries are downloaded and hashed [fetch_concurrency] at a
-         time (both run off the event loop).  Each is registered as soon as
-         it is ready, one at a time under [register_mutex] — shared by all
-         sources — so [gained]'s look at the other holders of a hash never
-         interleaves with another registration. *)
-      Eio.Fiber.List.iter ~max_fibers:fetch_concurrency (fun ((e : Source.entry), prev) ->
-        guarded e.name (fun () ->
-          let path = src.fetch_doc e in
-          let key  = key_of src e.id in
-          let held = { W.key; src; eid = e.id; name = e.name; fp = e.fingerprint;
-                       hash = hash_file path; path } in
-          with_mutex register_mutex (fun () ->
-            track held;
-            Hashtbl.remove pending key;
-            gained held;
-            match prev with
-            | Some (old : W.held) when old.hash <> held.hash ->
-              Hashtbl.replace orphans ("~" ^ old.key) (old, 0)
-            | _ -> ()))
-      ) ready;
-      with_mutex register_mutex (fun () ->
-        let settled = Hashtbl.length pending = 0 in
-        let due = Hashtbl.fold (fun k ((h : W.held), age) acc ->
-          if mine h && (settled || age + 1 >= orphan_max_age) then (k, h) :: acc else acc)
-          orphans [] in
-        Hashtbl.filter_map_inplace (fun _ ((h : W.held), age) ->
-          Some (h, if mine h then age + 1 else age)) orphans;
-        List.iter (fun (k, (h : W.held)) ->
-          Hashtbl.remove orphans k;
-          guarded h.name (fun () -> lost h)) due;
-        Hashtbl.replace scans src.name
-          (1 + Option.value ~default:0 (Hashtbl.find_opt scans src.name));
-        maybe_reconcile ())
-  in
-
-  (* start from what we knew at the last run *)
-  List.iter (fun (src : Source.t) ->
-    List.iter (fun (e : Store.source_entry) ->
-      let key = key_of src e.se_id in
-      Hashtbl.replace tracked key
-        { W.key; src; eid = e.se_id; name = e.se_name; fp = e.se_fingerprint;
-          hash = e.se_hash; path = e.se_path })
-      (Store.load_source_entries store ~source:src.name)) sources;
 
   (* Periodic sweep for garbage the immediate collection missed: crashes,
      removals mid-work, stale versions, interrupted downloads, sources no
@@ -1227,14 +986,6 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
     in
     loop ()
   in
-
-  let watchers = List.map (fun (src : Source.t) () ->
-    let rec loop () =
-      if not !(ctl.paused) then scan src;
-      Eio.Time.sleep clock src.poll_interval;
-      loop ()
-    in
-    loop ()) sources in
 
   (* Admin actions, handled as they arrive — independent of the scan tick and
      of pause (pausing stops the runners, not bookkeeping). *)
@@ -1296,4 +1047,5 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
   let llm_runners = List.mapi (fun runner slot () -> llm_runner ~env ~sw ~cfg s ~runner slot)
                       (llm_slots cfg) in
   let local = List.init cfg.local_concurrency (fun _ () -> local_runner ~env ~sw ~cfg s) in
-  Eio.Fiber.all (watchers @ [commander; synth_loop; gc_loop] @ llm_runners @ local)
+  Eio.Fiber.all ((fun () -> Watcher.run watcher ~clock ~paused:ctl.paused)
+                 :: [commander; synth_loop; gc_loop] @ llm_runners @ local)
