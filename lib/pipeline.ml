@@ -991,20 +991,12 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
   Eio.Fiber.yield ();  (* let server start accepting before we do heavy startup work *)
   Store.reset_running_tasks store;
 
-  let resume_rows = Store.load_pending_resume_rows store in
+  let resumed = Store.load_pending_tasks store in
   let resume_counts = Hashtbl.create 64 in
-  let resume_items = List.filter_map (fun (row : Store.resume_row) ->
-    match Task.kind_of_name_payload row.kind_str row.payload with
-    | None ->
-      Printf.eprintf "  resume: unknown task kind '%s'\n%!" row.kind_str;
-      None
-    | Some kind ->
-      let task : Task.t = { id = row.task_id; doc = row.doc; doc_id = row.doc_id; kind } in
-      let n = try Hashtbl.find resume_counts row.doc.file_name with Not_found -> 0 in
-      Hashtbl.replace resume_counts row.doc.file_name (n + 1);
-      Some (row.doc_id, task)
-  ) resume_rows in
-  PQueue.bulk_load queue resume_items;
+  List.iter (fun (t : Task.t) ->
+    let n = Option.value ~default:0 (Hashtbl.find_opt resume_counts t.doc.file_name) in
+    Hashtbl.replace resume_counts t.doc.file_name (n + 1)) resumed;
+  PQueue.bulk_load queue (List.map (fun (t : Task.t) -> (t.doc_id, t)) resumed);
   Eio.Fiber.yield ();  (* let server breathe after O(N) bulk load *)
   Hashtbl.iter (fun name count ->
     log ~log_fn name "resume" (Printf.sprintf "%d tasks" count)
@@ -1061,14 +1053,9 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
     Hashtbl.fold (fun _ (h : W.held) acc -> if h.hash = hash then h :: acc else acc) tracked [] in
 
   let revive doc_id name =
-    let rows = Store.revive_doc store doc_id in
-    List.iter (fun (row : Store.resume_row) ->
-      match Task.kind_of_name_payload row.kind_str row.payload with
-      | None -> ()
-      | Some kind ->
-        PQueue.push queue row.doc_id
-          { Task.id = row.task_id; doc = row.doc; doc_id = row.doc_id; kind }) rows;
-    log ~log_fn name "restored" (Printf.sprintf "source is back, %d tasks requeued" (List.length rows))
+    let tasks = Store.revive_doc store doc_id in
+    PQueue.push_many queue doc_id tasks;
+    log ~log_fn name "restored" (Printf.sprintf "source is back, %d tasks requeued" (List.length tasks))
   in
 
   (* [held] now holds its hash: register the doc, follow a rename, queue work. *)
@@ -1329,18 +1316,11 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
     match cmd with
     | Types.Set_boost (id, b) -> PQueue.set_boost queue id b   (* the server stored it *)
     | Types.Retry_failed doc_id ->
-      let rows = Store.requeue_failed store ~doc_id in
-      List.iter (fun (row : Store.resume_row) ->
-        match Task.kind_of_name_payload row.kind_str row.payload with
-        | None -> Printf.eprintf "  retry: unknown task kind '%s'\n%!" row.kind_str
-        | Some kind ->
-          Store.update_doc_status store row.doc.hash Doc_status.Processing;
-          PQueue.push queue row.doc_id
-            { Task.id = row.task_id; doc = row.doc; doc_id = row.doc_id; kind }
-      ) rows;
-      if rows <> [] then
+      let tasks = Store.requeue_failed store ~doc_id in
+      List.iter (fun (t : Task.t) -> PQueue.push queue t.doc_id t) tasks;
+      if tasks <> [] then
         log ~log_fn "(dead-letter)" "retry"
-          (Printf.sprintf "requeued %d failed tasks" (List.length rows))
+          (Printf.sprintf "requeued %d failed tasks" (List.length tasks))
     | Types.Recompile_flagged ->
       List.iter (fun (doc_id, (doc : doc)) ->
         Store.set_needs_recompile store doc.hash false;

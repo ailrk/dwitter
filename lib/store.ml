@@ -216,6 +216,14 @@ let exec_bind store sql binds =
 
 (* Docs are keyed by content hash; inserting a hash that already exists is a
    no-op.  Name/path changes go through [set_doc_location]. *)
+let exec_int store sql n =
+  let stmt = Sqlite3.prepare store.db sql in
+  Sqlite3.bind_int stmt 1 n |> ignore;
+  let rc = Sqlite3.step stmt in
+  Sqlite3.finalize stmt |> ignore;
+  if rc <> Sqlite3.Rc.DONE then
+    failwith (Printf.sprintf "SQLite %s failed: %s" sql (Sqlite3.errmsg store.db))
+
 let insert_doc store ~source (doc : doc) =
   let (DocHash h) = doc.hash in
   let sql  = "INSERT OR IGNORE INTO docs (file_name, file_path, hash, source, created_at) VALUES (?,?,?,?,?)" in
@@ -405,20 +413,11 @@ let pending_task_count store doc_id =
   Sqlite3.finalize stmt |> ignore;
   n
 
-type resume_row = {
-  task_id  : int;
-  doc_id   : int;
-  kind_str : string;
-  payload  : string;
-  doc      : doc;
-  pass     : int;
-}
-
-let load_resume_rows store ~where ~bind =
+(* Stored tasks matching [where], with their docs, as queue entries.  A row
+   whose kind or payload no longer parses is reported and skipped. *)
+let load_tasks store ~where ~bind =
   let sql = Printf.sprintf {|
-    SELECT t.id, t.doc_id, t.kind, t.payload,
-           d.file_name, d.file_path, d.hash,
-           d.pass_count
+    SELECT t.id, t.doc_id, t.kind, t.payload, d.file_name, d.file_path, d.hash
     FROM tasks t
     JOIN docs d ON d.id = t.doc_id
     WHERE %s
@@ -427,26 +426,26 @@ let load_resume_rows store ~where ~bind =
   bind stmt;
   let rows = ref [] in
   while Sqlite3.step stmt = Sqlite3.Rc.ROW do
-    let task_id   = Sqlite3.column_int  stmt 0 in
-    let doc_id    = Sqlite3.column_int  stmt 1 in
-    let kind_str  = Sqlite3.column_text stmt 2 in
-    let payload   = Sqlite3.column_text stmt 3 in
-    let file_name = Sqlite3.column_text stmt 4 in
-    let file_path = Sqlite3.column_text stmt 5 in
-    let hash      = DocHash (Sqlite3.column_text stmt 6) in
-    let pass      = Sqlite3.column_int  stmt 7 in
-    let doc       = { file_name; file_path; hash } in
-    rows := { task_id; doc_id; kind_str; payload; doc; pass } :: !rows
+    let id     = Sqlite3.column_int  stmt 0 in
+    let doc_id = Sqlite3.column_int  stmt 1 in
+    let name   = Sqlite3.column_text stmt 2 in
+    match Task.kind_of_name_payload name (Sqlite3.column_text stmt 3) with
+    | None -> Printf.eprintf "  task %d: unknown kind or payload '%s', skipped\n%!" id name
+    | Some kind ->
+      let doc = { file_name = Sqlite3.column_text stmt 4;
+                  file_path = Sqlite3.column_text stmt 5;
+                  hash      = DocHash (Sqlite3.column_text stmt 6) } in
+      rows := { Task.id; doc; doc_id; kind } :: !rows
   done;
   Sqlite3.finalize stmt |> ignore;
   List.rev !rows
 
-let load_pending_resume_rows store =
-  load_resume_rows store ~where:"t.status = 'pending'" ~bind:ignore
+let load_pending_tasks store =
+  load_tasks store ~where:"t.status = 'pending'" ~bind:ignore
 
-(* Move dead-lettered tasks back to 'pending' with a fresh attempt budget.
-   [doc_id = None] requeues every failed task.  Returns the requeued rows so the
-   caller can push them onto the in-memory queue. *)
+(* Move dead-lettered tasks back to 'pending' with a fresh attempt budget,
+   and their docs to 'processing'.  [doc_id = None] requeues every failed
+   task.  Returns the requeued tasks, for the in-memory queue. *)
 let requeue_failed store ~doc_id =
   let where, bind = match doc_id with
     | None   -> "t.status = 'failed' AND d.status <> 'removed'", ignore
@@ -454,18 +453,20 @@ let requeue_failed store ~doc_id =
                 (fun stmt -> Sqlite3.bind_int stmt 1 d |> ignore)
   in
   with_transaction store (fun () ->
-    let rows = load_resume_rows store ~where ~bind in
+    let tasks = load_tasks store ~where ~bind in
     let upd  = Sqlite3.prepare store.db
       "UPDATE tasks SET status='pending', attempts=0, error='', updated_at=? WHERE id=?" in
     let now  = Unix.gettimeofday () in
-    List.iter (fun r ->
+    List.iter (fun (t : Task.t) ->
       ignore (Sqlite3.reset upd);
-      Sqlite3.bind_double upd 1 now      |> ignore;
-      Sqlite3.bind_int    upd 2 r.task_id |> ignore;
+      Sqlite3.bind_double upd 1 now  |> ignore;
+      Sqlite3.bind_int    upd 2 t.id |> ignore;
       ignore (Sqlite3.step upd)
-    ) rows;
+    ) tasks;
     Sqlite3.finalize upd |> ignore;
-    rows)
+    List.sort_uniq compare (List.map (fun (t : Task.t) -> t.doc_id) tasks)
+    |> List.iter (fun d -> exec_int store "UPDATE docs SET status = 'processing' WHERE id = ?" d);
+    tasks)
 
 (* --- Source entries --- *)
 
@@ -594,14 +595,6 @@ let get_doc_status store doc_id =
   Sqlite3.finalize stmt |> ignore;
   st
 
-let exec_int store sql n =
-  let stmt = Sqlite3.prepare store.db sql in
-  Sqlite3.bind_int stmt 1 n |> ignore;
-  let rc = Sqlite3.step stmt in
-  Sqlite3.finalize stmt |> ignore;
-  if rc <> Sqlite3.Rc.DONE then
-    failwith (Printf.sprintf "SQLite %s failed: %s" sql (Sqlite3.errmsg store.db))
-
 (* Returns the number of tasks cancelled. *)
 let mark_doc_removed store doc_id =
   with_transaction store (fun () ->
@@ -659,11 +652,11 @@ let mark_task_cancelled store id =
   exec_int store
     "UPDATE tasks SET status = 'cancelled', updated_at = unixepoch() WHERE id = ?" id
 
-(* Undo [mark_doc_removed].  Returns the requeued task rows (push them onto the
+(* Undo [mark_doc_removed].  Returns the requeued tasks (push them onto the
    in-memory queue); the doc's status reflects what is left to do. *)
 let revive_doc store doc_id =
   with_transaction store (fun () ->
-    let rows = load_resume_rows store
+    let tasks = load_tasks store
       ~where:"t.status = 'cancelled' AND t.doc_id = ?"
       ~bind:(fun stmt -> Sqlite3.bind_int stmt 1 doc_id |> ignore) in
     exec_int store
@@ -677,7 +670,7 @@ let revive_doc store doc_id =
             THEN 'failed'
           ELSE 'done' END
         WHERE id = ?1|} doc_id;
-    rows)
+    tasks)
 
 (* (id, hash, source) of every doc not yet marked removed. *)
 let live_docs store =
