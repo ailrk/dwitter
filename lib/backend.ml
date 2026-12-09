@@ -3,16 +3,29 @@
    fingerprint change.  [list_docs] raises if the listing can't be produced —
    an empty list always means "no documents". *)
 type entry = {
-  id          : string;
+  id          : string;   (* unique within its source *)
+  name        : string;   (* what the doc is called: file name, article title *)
   fingerprint : string;
 }
 
+(* What an entry vanishing from the listing means.
+   [Mirror]: the listing is the truth (a folder, a bucket) — the entry was
+   deleted.  [Keep]: entries age out of the listing (a feed) — nothing was
+   deleted, the doc stays. *)
+type on_disappear = Mirror | Keep
+
 type t = {
-  list_docs : unit -> entry list;
-  fetch_doc : entry -> string;   (* -> local path; raises on failure *)
+  name          : string;          (* unique among the configured sources *)
+  poll_interval : float;           (* seconds between listings *)
+  on_disappear  : on_disappear;
+  list_docs     : unit -> entry list;
+  fetch_doc     : entry -> string; (* -> local path; raises on failure *)
 }
 
 let local ~watch_dir = {
+  name          = "dir:" ^ watch_dir;
+  poll_interval = 5.0;
+  on_disappear  = Mirror;
   list_docs = (fun () ->
     (* readdir failing (dir missing/unmounted) raises; individual entries
        vanishing mid-listing are simply skipped. *)
@@ -23,7 +36,7 @@ let local ~watch_dir = {
          if f.[0] = '.' then None
          else match Unix.stat path with
            | { Unix.st_kind = Unix.S_REG; st_size; st_mtime; _ } ->
-             Some { id = path; fingerprint = Printf.sprintf "%d:%.6f" st_size st_mtime }
+             Some { id = path; name = f; fingerprint = Printf.sprintf "%d:%.6f" st_size st_mtime }
            | _ -> None
            | exception Unix.Unix_error _ -> None));
   fetch_doc = (fun e -> e.id);
@@ -56,9 +69,13 @@ let s3 ~env ~s3_url ~bucket ~prefix ~region ~cache_dir =
   let access_key = (try Sys.getenv "AWS_ACCESS_KEY_ID"     with Not_found -> "") in
   let secret_key = (try Sys.getenv "AWS_SECRET_ACCESS_KEY" with Not_found -> "") in
   {
+    name          = Printf.sprintf "s3:%s/%s" bucket prefix;
+    poll_interval = 60.0;   (* LIST requests are billed *)
+    on_disappear  = Mirror;
     list_docs = (fun () ->
       S3.list_objects ~env ~base_url ~bucket ~prefix ~region ~access_key ~secret_key
-      |> List.map (fun (key, etag) -> { id = key; fingerprint = etag }));
+      |> List.map (fun (key, etag) ->
+           { id = key; name = Filename.basename key; fingerprint = etag }));
     fetch_doc = (fun e ->
       let local_path = Filename.concat cache_dir
           (cache_name ~key:e.id ~etag:e.fingerprint) in

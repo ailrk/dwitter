@@ -340,7 +340,8 @@ let () = Eio_main.run @@ fun env ->
       end
     in
     Eio.Fiber.fork ~sw (fun () ->
-      Pipeline.watch ~env ~sw ~cfg ~store ~on_dweet:(fun _ -> ()) ~on_synthesis ~backend ~log_fn:push_log ctl)
+      Pipeline.watch ~env ~sw ~cfg ~store ~on_dweet:(fun _ -> ()) ~on_synthesis
+        ~sources:[backend] ~log_fn:push_log ctl)
   end else
     Printf.printf "Serve-only mode: pipeline disabled\n%!";
 

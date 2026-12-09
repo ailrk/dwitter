@@ -25,6 +25,7 @@ let schema = {|
     file_path       TEXT    NOT NULL,
     hash            TEXT    NOT NULL UNIQUE,
     status          TEXT    NOT NULL DEFAULT 'pending' CHECK (status IN (@DOC_STATUSES@)),
+    source          TEXT    NOT NULL DEFAULT '',  -- name of the source its location is in
     pass_count      INTEGER NOT NULL DEFAULT 0,
     pass_started_at REAL    NOT NULL DEFAULT 0,
     needs_recompile INTEGER NOT NULL DEFAULT 0,
@@ -203,22 +204,23 @@ let exec_bind store sql binds =
 
 (* Docs are keyed by content hash; inserting a hash that already exists is a
    no-op.  Name/path changes go through [set_doc_location]. *)
-let insert_doc store (doc : doc) =
+let insert_doc store ~source (doc : doc) =
   let (DocHash h) = doc.hash in
-  let sql  = "INSERT OR IGNORE INTO docs (file_name, file_path, hash, created_at) VALUES (?,?,?,?)" in
+  let sql  = "INSERT OR IGNORE INTO docs (file_name, file_path, hash, source, created_at) VALUES (?,?,?,?,?)" in
   let stmt = Sqlite3.prepare store.db sql in
   Sqlite3.bind_text   stmt 1 doc.file_name          |> ignore;
   Sqlite3.bind_text   stmt 2 doc.file_path          |> ignore;
   Sqlite3.bind_text   stmt 3 h                      |> ignore;
-  Sqlite3.bind_double stmt 4 (Unix.gettimeofday ()) |> ignore;
+  Sqlite3.bind_text   stmt 4 source                 |> ignore;
+  Sqlite3.bind_double stmt 5 (Unix.gettimeofday ()) |> ignore;
   ignore (Sqlite3.step stmt);
   Sqlite3.finalize stmt |> ignore
 
 (* Point a doc at a new name/path (the source was renamed/moved).
    dweets/syntheses reference docs by id, so they follow automatically. *)
-let set_doc_location store (DocHash h) ~file_name ~file_path =
-  exec_bind store "UPDATE docs SET file_name = ?, file_path = ? WHERE hash = ?"
-    [file_name; file_path; h]
+let set_doc_location store (DocHash h) ~source ~file_name ~file_path =
+  exec_bind store "UPDATE docs SET file_name = ?, file_path = ?, source = ? WHERE hash = ?"
+    [file_name; file_path; source; h]
 
 let get_doc_id store (DocHash h) =
   let sql  = "SELECT id FROM docs WHERE hash = ? LIMIT 1" in
@@ -551,12 +553,13 @@ let revive_doc store doc_id =
         WHERE id = ?1|} doc_id;
     rows)
 
-(* (id, hash) of every doc not yet marked removed. *)
+(* (id, hash, source) of every doc not yet marked removed. *)
 let live_docs store =
-  let stmt = Sqlite3.prepare store.db "SELECT id, hash FROM docs WHERE status <> 'removed'" in
+  let stmt = Sqlite3.prepare store.db "SELECT id, hash, source FROM docs WHERE status <> 'removed'" in
   let rows = ref [] in
   while Sqlite3.step stmt = Sqlite3.Rc.ROW do
-    rows := (Sqlite3.column_int stmt 0, DocHash (Sqlite3.column_text stmt 1)) :: !rows
+    rows := (Sqlite3.column_int stmt 0, DocHash (Sqlite3.column_text stmt 1),
+             Sqlite3.column_text stmt 2) :: !rows
   done;
   Sqlite3.finalize stmt |> ignore;
   !rows
@@ -1274,16 +1277,16 @@ type doc_status_row = {
 }
 
 type feed_item = {
-  fi_type        : string;
-  fi_id          : int;
-  fi_content     : string;
-  fi_tags        : string list;
-  fi_source_doc  : string;
-  fi_source_docs : string list;
-  fi_doc_ids     : int list;      (* dweet: its doc; synthesis: its source docs *)
-  fi_created_at  : float;         (* for posted dweets: when they were posted *)
-  fi_diagram     : string option;
-  fi_doc_position: float option;  (* 0.0–1.0 fraction through the doc; None for syntheses *)
+  fi_type         : string;
+  fi_id           : int;
+  fi_content      : string;
+  fi_tags         : string list;
+  fi_source_doc   : string;
+  fi_source_docs  : string list;
+  fi_doc_ids      : int list;      (* dweet: its doc; synthesis: its source docs *)
+  fi_created_at   : float;         (* for posted dweets: when they were posted *)
+  fi_diagram      : string option;
+  fi_doc_position : float option;  (* 0.0–1.0 fraction through the doc; None for syntheses *)
 }
 
 (* Position of an item in the feed's publishing order: (created_at, type, id).
@@ -1392,7 +1395,7 @@ let get_feed store ?cursor ~limit ~offset ~item_type ~tags ~docs () =
   if parts = [] then []
   else
     let where, order = match cursor with
-      | None            -> "",                                          "DESC"
+      | None             -> "",                                          "DESC"
       | Some (`Before _) -> " WHERE (created_at, type, id) < (?, ?, ?)", "DESC"
       | Some (`After _)  -> " WHERE (created_at, type, id) > (?, ?, ?)", "ASC"
     in
