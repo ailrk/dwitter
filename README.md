@@ -123,6 +123,16 @@ URL keeps its own query string:
   it changes (an update), not when its summary's counters move.
 - The first poll takes in the whole feed as it stands.
 
+**Local files.** S3 objects and feed items are downloaded to `_cache/s3` and
+`_cache/rss`; scanned pages are rendered to `_cache/tmp`. These are deleted as
+soon as nothing will read them: once a doc's text is stored (every later stage
+reads the text from the database), or when the doc is removed. A sweep every
+minute removes whatever that misses — leftovers of crashes, interrupted
+downloads, caches of sources no longer configured. A doc waiting for a retry
+keeps its files. What dwitter learned about each source entry is stored in the
+database, so a restart doesn't download anything again. Files in `dir:`
+sources are yours and are never touched.
+
 ### LLM backends
 
 `--llm-backend` takes `base_url,model[,option...]`, where `base_url` is the

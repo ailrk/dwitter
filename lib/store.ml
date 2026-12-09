@@ -504,17 +504,71 @@ let save_source_entry store ~source (e : source_entry) =
 let delete_source_entry store ~source ~entry_id =
   exec_bind store "DELETE FROM source_entries WHERE source = ? AND entry_id = ?" [source; entry_id]
 
-(* Will anything still read this content's source file?  Only extraction does
-   (and rendering, for scans); once the text is stored every later stage reads
-   it from the DB.  Removed docs need nothing. *)
+(* Will anything still read this content's source file?  Only extraction
+   (and rendering, for scans) does, and only before the text is stored: while
+   an extract/render task is pending, running, or dead-lettered awaiting a
+   retry — or not queued yet.  Every later stage reads the text from the DB;
+   removed docs, and docs whose extraction ran but found too little text,
+   need nothing. *)
+let needs_source_sql = {|
+  d.status <> 'removed'
+  AND NOT EXISTS (SELECT 1 FROM doc_texts t WHERE t.doc_hash = d.hash)
+  AND (NOT EXISTS (SELECT 1 FROM tasks k WHERE k.doc_id = d.id)
+       OR EXISTS (SELECT 1 FROM tasks k WHERE k.doc_id = d.id
+                  AND k.kind IN ('extract', 'render')
+                  AND k.status IN ('pending', 'running', 'failed')))|}
+
 let doc_needs_source store (DocHash h) =
   let stmt = Sqlite3.prepare store.db
-    {|SELECT 1 FROM docs d WHERE d.hash = ?1 AND d.status <> 'removed'
-        AND NOT EXISTS (SELECT 1 FROM doc_texts t WHERE t.doc_hash = ?1)|} in
+    ("SELECT 1 FROM docs d WHERE d.hash = ? AND " ^ needs_source_sql) in
   Sqlite3.bind_text stmt 1 h |> ignore;
   let r = Sqlite3.step stmt = Sqlite3.Rc.ROW in
   Sqlite3.finalize stmt |> ignore;
   r
+
+(* --- Garbage collection --- *)
+
+let column_strings store sql bind =
+  let stmt = Sqlite3.prepare store.db sql in
+  bind stmt;
+  let rows = ref [] in
+  while Sqlite3.step stmt = Sqlite3.Rc.ROW do rows := Sqlite3.column_text stmt 0 :: !rows done;
+  Sqlite3.finalize stmt |> ignore;
+  !rows
+
+(* Local files of the entries holding [hash]. *)
+let entry_paths store (DocHash h) =
+  column_strings store "SELECT path FROM source_entries WHERE hash = ?"
+    (fun st -> Sqlite3.bind_text st 1 h |> ignore)
+
+(* Local files some doc will still read. *)
+let needed_entry_paths store =
+  column_strings store
+    ("SELECT e.path FROM source_entries e JOIN docs d ON d.hash = e.hash WHERE "
+     ^ needs_source_sql) ignore
+
+(* Hashes whose OCR work dir is in use: extraction / rendering / OCR pending
+   or running, or rendering / OCR dead-lettered and waiting for a retry. *)
+let work_dir_hashes store =
+  column_strings store
+    {|SELECT DISTINCT d.hash FROM docs d JOIN tasks k ON k.doc_id = d.id
+      WHERE (k.kind IN ('extract', 'render', 'ocr_page') AND k.status IN ('pending', 'running'))
+         OR (k.kind IN ('render', 'ocr_page') AND k.status = 'failed')|} ignore
+
+let delete_doc_pages store doc_id =
+  let stmt = Sqlite3.prepare store.db "DELETE FROM doc_pages WHERE doc_id = ?" in
+  Sqlite3.bind_int stmt 1 doc_id |> ignore;
+  ignore (Sqlite3.step stmt);
+  Sqlite3.finalize stmt |> ignore
+
+(* Page texts of docs whose full text is stored, or that were removed. *)
+let prune_doc_pages store =
+  ignore (Sqlite3.exec store.db
+    {|DELETE FROM doc_pages WHERE doc_id IN (
+        SELECT d.id FROM docs d
+        WHERE d.status = 'removed'
+           OR EXISTS (SELECT 1 FROM doc_texts t WHERE t.doc_hash = d.hash))|});
+  Sqlite3.changes store.db
 
 (* Forget entries of sources that are no longer configured. *)
 let delete_source_entries_except store ~sources =

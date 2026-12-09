@@ -449,6 +449,7 @@ type state = {
   log_fn          : string -> unit;
   llm_active_docs : int list ref;
   breaker         : Breaker.t;
+  cache_dirs      : string list;   (* sources' cache dirs: their files are ours to delete *)
   clock           : float Eio.Time.clock_ty Eio.Resource.t;
   (* Cached (full_text, chunks) per doc hash — avoids re-fetching full text per chunk task *)
   text_cache      : (string, string * string list) Hashtbl.t;
@@ -525,6 +526,25 @@ let verify_source (doc : doc) =
   | _ -> raise (Source_pending (doc.file_path ^ " no longer holds this doc's content"))
   | exception Sys_error e -> raise (Source_pending e)
 
+(* --- Garbage: files nothing will read again ---
+   A doc's OCR work dir (page images), its OCR page texts and the local
+   copies its sources downloaded are only read until its text is stored.
+   [collect_doc] deletes them as soon as that happens, or when the doc is
+   removed; [sweep] (in [watch]) catches the rest.  Only files under
+   _cache/tmp and the sources' own cache dirs are ever deleted — never a
+   file a dir: source watches. *)
+
+let in_cache_dirs (s : state) path =
+  List.exists (fun d -> String.starts_with ~prefix:(d ^ "/") path) s.cache_dirs
+
+(* [also]: copies no longer listed in source_entries (an entry that just
+   disappeared from its source). *)
+let collect_doc ?(also = []) (s : state) ~doc_id (DocHash h as hash) =
+  ignore (Util.remove_tree (Filename.concat "_cache/tmp" h));
+  Store.delete_doc_pages s.store doc_id;
+  List.iter (fun p -> if in_cache_dirs s p then ignore (Util.remove_tree p))
+    (also @ Store.entry_paths s.store hash)
+
 let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
   let { store; fan_in_mutex; queue;
         on_dweet; on_synthesis; log_fn; _ } = s in
@@ -542,6 +562,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
       let total  = List.length chunks in
       log doc.file_name "extract" (Printf.sprintf "cache hit — %s, %d chunks"
         (fmt_size (String.length text)) total);
+      collect_doc s ~doc_id doc.hash;
       enqueue_many store queue doc doc_id (compile_kinds chunks)
     | None ->
       let cache_and_enqueue text method_label =
@@ -559,16 +580,19 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
         let text = Ocr.read_file_text ~env doc.file_path in
         if Ocr.nonws text >= Ocr.min_nonws then begin
           Store.save_doc_text store doc.hash text "plaintext";
+          collect_doc s ~doc_id doc.hash;
           cache_and_enqueue text "text file"
-        end else
-          log doc.file_name "extract" "text file too short, skipping"
+        end else begin
+          log doc.file_name "extract" "text file too short, skipping";
+          collect_doc s ~doc_id doc.hash     (* nothing will read it again *)
+        end
       end else begin
         log doc.file_name "extract" "reading text...";
         let work_dir = Ocr.make_work_dir ~env doc.hash in
         let text = Ocr.extract_text ~env ~pdf_path:doc.file_path ~out_dir:work_dir in
         if Ocr.nonws text >= Ocr.min_nonws then begin
           Store.save_doc_text store doc.hash text "native";
-          Ocr.rm_rf ~env work_dir;
+          collect_doc s ~doc_id doc.hash;
           cache_and_enqueue text "text PDF"
         end else begin
           log doc.file_name "extract" "scanned PDF — needs vision OCR";
@@ -642,8 +666,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
               |> String.concat "\n\n"
             in
             Store.save_doc_text store doc.hash full_text "vision";
-            let work_dir = Ocr.make_work_dir ~env doc.hash in
-            Ocr.rm_rf ~env work_dir;
+            collect_doc s ~doc_id doc.hash;
             let chunks  = Generate.chunk_text full_text in
             let total_c = List.length chunks in
             log doc.file_name "ocr" (Printf.sprintf "complete — %s, %d chunks"
@@ -946,6 +969,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
             on_dweet; on_synthesis; paused = ctl.paused;
             log_fn; llm_active_docs = ctl.llm_active_docs;
             breaker; clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t);
+            cache_dirs = List.filter_map (fun (b : Source.t) -> b.cache_dir) sources;
             text_cache = Hashtbl.create 16 } in
 
   Eio.Fiber.yield ();  (* let server start accepting before we do heavy startup work *)
@@ -1065,10 +1089,13 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
 
   (* No source holds this content any more: stop working on it.  Posts, POIs
      and syntheses stay; [revive] undoes this if the content comes back. *)
-  let remove_doc doc_id name =
+  let remove_doc ?also doc_id name =
     if Store.get_doc_status store doc_id <> Some Doc_status.Removed then begin
       let n = Store.mark_doc_removed store doc_id in
       PQueue.remove_doc queue doc_id;
+      (match Store.get_doc_by_id store doc_id with
+       | Some d -> collect_doc ?also s ~doc_id d.hash
+       | None -> ());
       log ~log_fn name "removed" (Printf.sprintf "source gone, %d tasks cancelled" n)
     end
   in
@@ -1080,7 +1107,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
     | Some doc_id ->
       match Store.get_doc_by_id store doc_id, holders held.hash with
       | None, _ -> ()
-      | Some cur, [] -> remove_doc doc_id cur.file_name
+      | Some cur, [] -> remove_doc ~also:[held.path] doc_id cur.file_name
       | Some cur, other :: _ when cur.file_path = held.path ->
         Store.set_doc_location store held.hash ~source:other.src.name
           ~file_name:other.name ~file_path:other.path;
@@ -1206,6 +1233,49 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
           hash = e.se_hash; path = e.se_path })
       (Store.load_source_entries store ~source:src.name)) sources;
 
+  (* Periodic sweep for garbage the immediate collection missed: crashes,
+     removals mid-work, stale versions, interrupted downloads, sources no
+     longer configured.  Files younger than [gc_grace] are left alone: one
+     may be a download not registered yet. *)
+  let gc_interval = 60.0 and gc_grace = 120.0 in
+  let sweep () =
+    let now = Unix.gettimeofday () in
+    let old_enough p = match Unix.lstat p with
+      | { Unix.st_mtime; _ } -> now -. st_mtime > gc_grace
+      | exception Unix.Unix_error _ -> false in
+    let ls dir = try Array.to_list (Sys.readdir dir) with Sys_error _ -> [] in
+    let freed = ref 0 and items = ref 0 in
+    let drop p = freed := !freed + Util.remove_tree p; incr items in
+    (* OCR work dirs no extraction / rendering / OCR will use *)
+    let busy = Store.work_dir_hashes store in
+    List.iter (fun h -> if not (List.mem h busy) then drop (Filename.concat "_cache/tmp" h))
+      (ls "_cache/tmp");
+    (* cached copies no doc will read *)
+    let needed = Hashtbl.create 64 in
+    List.iter (fun p -> Hashtbl.replace needed p ()) (Store.needed_entry_paths store);
+    List.iter (fun dir ->
+      List.iter (fun f ->
+        let p = Filename.concat dir f in
+        if not (Hashtbl.mem needed p) && old_enough p then drop p) (ls dir)) s.cache_dirs;
+    (* caches of sources that are no longer configured *)
+    List.iter (fun root ->
+      List.iter (fun sub ->
+        let p = Filename.concat root sub in
+        if not (List.mem p s.cache_dirs) then drop p) (ls root)) Source.cache_roots;
+    let pages = Store.prune_doc_pages store in
+    if !items > 0 || pages > 0 then
+      log ~log_fn "(gc)" "sweep"
+        (Printf.sprintf "removed %d files/dirs (%s), %d OCR page texts" !items (fmt_size !freed) pages)
+  in
+  let gc_loop () =
+    let rec loop () =
+      Eio.Time.sleep clock gc_interval;
+      guarded "(gc)" sweep;
+      loop ()
+    in
+    loop ()
+  in
+
   let watchers = List.map (fun (src : Source.t) () ->
     let rec loop () =
       if not !(ctl.paused) then scan src;
@@ -1283,4 +1353,4 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
   let llm_runners = List.mapi (fun runner slot () -> llm_runner ~env ~sw ~cfg s ~runner slot)
                       (llm_slots cfg) in
   let local = List.init cfg.local_concurrency (fun _ () -> local_runner ~env ~sw ~cfg s) in
-  Eio.Fiber.all (watchers @ [commander; synth_loop] @ llm_runners @ local)
+  Eio.Fiber.all (watchers @ [commander; synth_loop; gc_loop] @ llm_runners @ local)

@@ -39,6 +39,18 @@ let fit_file_name ?(reserve = 0) ~uniq ~stem suffix =
     let tag = "~" ^ String.sub Digestif.SHA256.(to_hex (digest_string uniq)) 0 12 in
     utf8_prefix stem (budget - String.length suffix - String.length tag) ^ tag ^ suffix
 
+(* Delete a file or a directory tree; a missing path is fine.  Returns the
+   number of bytes freed. *)
+let rec remove_tree path =
+  match Unix.lstat path with
+  | exception Unix.Unix_error _ -> 0
+  | { Unix.st_kind = Unix.S_DIR; _ } ->
+    let freed = Array.fold_left (fun n f -> n + remove_tree (Filename.concat path f)) 0
+        (try Sys.readdir path with Sys_error _ -> [||]) in
+    (try Unix.rmdir path with Unix.Unix_error _ -> ());
+    freed
+  | { Unix.st_size; _ } -> (try Sys.remove path; st_size with Sys_error _ -> 0)
+
 (* Does [s] contain [sub]? *)
 let contains s sub =
   let n = String.length s and m = String.length sub in

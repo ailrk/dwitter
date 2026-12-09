@@ -18,6 +18,9 @@ type t = {
   name          : string;          (* unique among the configured sources *)
   poll_interval : float;           (* seconds between listings *)
   on_disappear  : on_disappear;
+  cache_dir     : string option;   (* where it keeps local copies it fetched: files
+                                      there are dwitter's to delete once no doc
+                                      needs them (None: the files are the user's) *)
   settle        : bool;            (* wait until an entry is unchanged across two
                                       listings before fetching it: for files that
                                       may still be being written (a folder).  S3
@@ -30,6 +33,7 @@ let local ~watch_dir ~poll_interval = {
   name          = "dir:" ^ watch_dir;
   poll_interval;
   on_disappear  = Mirror;
+  cache_dir     = None;
   settle        = true;
   list_docs = (fun () ->
     (* readdir failing (dir missing/unmounted) raises; individual entries
@@ -77,6 +81,7 @@ let s3 ~env ~s3_url ~bucket ~prefix ~region ~cache_dir ~poll_interval =
     name          = (if prefix = "" then "s3:" ^ bucket else Printf.sprintf "s3:%s/%s" bucket prefix);
     poll_interval;
     on_disappear  = Mirror;
+    cache_dir     = Some cache_dir;
     settle        = false;   (* an object is visible only once fully uploaded *)
     list_docs = (fun () ->
       S3.list_objects ~env ~base_url ~bucket ~prefix ~region ~access_key ~secret_key
@@ -144,6 +149,7 @@ let rss ~env ~url ~poll_interval ~cache_dir =
     name          = "rss:" ^ url;
     poll_interval;
     on_disappear  = Keep;
+    cache_dir     = Some cache_dir;
     settle        = false;
     list_docs = (fun () ->
       let status, _, body, _ = Http_client.fetch_url ~env url
@@ -290,6 +296,10 @@ let rss_kind = {
 }
 
 let kinds = [dir_kind; s3_kind; rss_kind]
+
+(* Parents of the per-source cache dirs: a dir under them that no configured
+   source uses belongs to a source that was removed. *)
+let cache_roots = ["_cache/s3"; "_cache/rss"]
 
 let usage () = String.concat "\n" (List.map (fun k -> "  " ^ k.usage) kinds)
 
