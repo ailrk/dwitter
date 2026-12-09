@@ -1,0 +1,28 @@
+(* Getting text out of documents: pdftotext for text PDFs, plain text
+   files as they are, and page-by-page vision OCR for scans. *)
+
+val make_work_dir :
+  env:Eio_unix.Stdenv.base ->
+  Types.doc_hash -> string
+val extract_text :
+  env:Eio_unix.Stdenv.base ->
+  pdf_path:string -> out_dir:string -> string
+val nonws : string -> int
+val page_count :
+  env:Eio_unix.Stdenv.base ->
+  pdf_path:string -> int
+val render_page :
+  env:Eio_unix.Stdenv.base ->
+  pdf_path:string -> out_dir:string -> page_n:int -> string
+val ocr_page :
+  env:Eio_unix.Stdenv.base ->
+  cfg:Types.config ->
+  backend:Types.llm_backend ->
+  page_n:int -> string -> (Types.page, string) result
+val looks_like_text : string -> bool
+val read_file_text :
+  env:Eio_unix.Stdenv.base -> string -> string
+val rm_rf :
+  env:Eio_unix.Stdenv.base ->
+  string -> unit
+val min_nonws : int
