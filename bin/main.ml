@@ -113,7 +113,7 @@ let flag name spec doc = (name, spec, doc)
 
 let () = Arg.parse [
   flag "--port"             (Arg.Int    (fun v -> port_ref            := v)) " HTTP port [DWITTER_PORT, default 8080]";
-  flag "--db"               (Arg.String (fun v -> db_ref              := v)) " SQLite DB path [DWITTER_DB, default _cache/dwitter.db]";
+  flag "--db"               (Arg.String (fun v -> db_ref              := v)) " SQLite DB path [DWITTER_DB, default dwitter.db]";
   flag "--source"           (Arg.String (fun v -> source_specs_ref := !source_specs_ref @ [v]))
     (" Document source, repeatable [DWITTER_SOURCES, ';'-separated; default " ^ default_source ^ "]");
   flag "--web-dir"          (Arg.String (fun v -> web_dir_ref         := v)) " Serve the web UI from this directory instead of the copy built in, to work on it without rebuilding (e.g. js/dist) [DWITTER_WEB_DIR]";
