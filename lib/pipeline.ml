@@ -279,16 +279,8 @@ let pad36 s =
   let w = display_width s in
   if w >= 36 then s else s ^ String.make (36 - w) ' '
 
-(* A slot runs requests for one backend (its url, model and options). *)
-type llm_slot = Types.llm_backend
-
-(* [cfg] as seen by work running on [slot]: that backend's url, model and
-   request options. *)
-let slot_cfg (cfg : Types.config) (slot : llm_slot) =
-  { cfg with llm_url = slot.url; llm_model = slot.model;
-             llm_reasoning_effort = slot.reasoning_effort }
-
-(* One slot per unit of backend concurrency; each slot gets its own runner. *)
+(* An LLM slot runs requests for one backend (its url, model and options):
+   one slot per unit of backend concurrency, each with its own runner. *)
 let llm_slots (cfg : Types.config) =
   List.concat_map (fun (b : Types.llm_backend) ->
     List.init b.concurrency (Fun.const b)
@@ -493,7 +485,7 @@ type state = {
 }
 
 (* Run [f] on runner [runner]'s slot and report the outcome to the breaker. *)
-let use_slot (s : state) ~runner (slot : llm_slot) ~doc_id f =
+let use_slot (s : state) ~runner (slot : Types.llm_backend) ~doc_id f =
   s.llm_active_docs := doc_id :: !(s.llm_active_docs);
   Fun.protect
     ~finally:(fun () -> s.llm_active_docs := list_remove_one doc_id !(s.llm_active_docs))
@@ -660,10 +652,9 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
       Fun.protect ~finally:(fun () -> try Sys.remove page_path with Sys_error _ -> ())
         (fun () ->
           with_llm_slot (fun slot ->
-            let cfg = slot_cfg cfg slot in
             (* A failed page raises (-> retry / dead-letter) instead of being
                saved as "" forever. *)
-            match Ocr.ocr_page ~env ~cfg ~page_n page_path with
+            match Ocr.ocr_page ~env ~cfg ~backend:slot ~page_n page_path with
             | Error e -> failwith e
             | Ok p    -> p.content))
     in
@@ -713,13 +704,12 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
         failwith (Printf.sprintf "chunk %d out of range (have %d)" chunk_idx (List.length chunks))
       | Some chunk ->
         with_llm_slot (fun slot ->
-          let cfg = slot_cfg cfg slot in
           let corrections = Store.get_chunk_corrections store doc.hash chunk_idx in
           let lang     = Generate.detect_lang full_text in
           Store.set_doc_lang store doc_id lang;
           let out_lang = resolve_lang cfg lang in
           let pois =
-            match Generate.compile_chunk ~env ~cfg ~corrections ~lang:out_lang chunk with
+            match Generate.compile_chunk ~env ~cfg ~backend:slot ~corrections ~lang:out_lang chunk with
             | Error e -> failwith e
             | Ok pois -> pois
           in
@@ -744,9 +734,8 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
                     else poi.fact in
       log doc.file_name "generate" (Printf.sprintf "poi %d  \"%s\"" poi_id preview);
       with_llm_slot (fun slot ->
-        let cfg = slot_cfg cfg slot in
         let out_lang = resolve_lang cfg (Store.get_doc_lang store task.doc_id) in
-        match Generate.generate_dweet ~env ~cfg
+        match Generate.generate_dweet ~env ~cfg ~backend:slot
                 ~source_doc:doc.file_name ~lang:out_lang poi with
         | Error e -> failwith e
         | Ok d ->
@@ -763,7 +752,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
         log doc.file_name "embed" (Printf.sprintf "poi %d" poi_id);
         with_llm_slot (fun slot ->
           let text = poi.fact ^ " " ^ poi.why in
-          match Llm.embed ~env { Llm.base_url = slot.url; api_key = cfg.llm_api_key }
+          match Llm.embed ~env (Llm.endpoint cfg slot)
                   ~model:cfg.embed_model text with
           | Error e -> failwith (Printf.sprintf "embed: %s" e)
           | Ok vec  -> Store.upsert_poi_vec store poi_id (Generate.floats_to_json vec))
@@ -799,9 +788,8 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
         (Printf.sprintf "poi %d × %d sources / %d docs"
            poi_id (List.length sources) (List.length unique_docs));
       with_llm_slot (fun slot ->
-        let cfg = slot_cfg cfg slot in
         let out_lang = resolve_lang cfg (Store.get_doc_lang store doc_id) in
-        match Generate.generate_synthesis ~env ~cfg ~lang:out_lang sources with
+        match Generate.generate_synthesis ~env ~cfg ~backend:slot ~lang:out_lang sources with
         | Error reason -> failwith reason
         | Ok s ->
           let s' = Store.insert_synthesis store
@@ -948,7 +936,7 @@ let run_task ~env ~sw ~cfg (s : state) ~slot (task : Task.t) =
    the runner waited for work): give it back. *)
 let give_back (s : state) (task : Task.t) = PQueue.push s.queue task.doc_id task
 
-let llm_runner ~env ~sw ~cfg (s : state) ~runner (slot : llm_slot) =
+let llm_runner ~env ~sw ~cfg (s : state) ~runner (slot : Types.llm_backend) =
   let url = slot.url in
   let rec loop () =
     if !(s.paused) then Eio.Time.sleep s.clock 0.5

@@ -153,10 +153,12 @@ let preview s limit =
        ^ Printf.sprintf "\n\027[2m  ... [%d chars omitted] ...\027[0m\n  " (n - limit)
        ^ String.sub s (n - 37) 37
 
+(* Debug runs on the first configured backend. *)
 let run_debug ~env ~cfg path =
+  let backend = List.hd cfg.Types.llm_backends in
   Printf.printf "\n\027[1mDWITTER DEBUG — %s\027[0m\n" (Filename.basename path);
   let size = (try (Unix.stat path).st_size with _ -> 0) in
-  Printf.printf "path   %s\nsize   %s\nmodel  %s\n%!" path (fmt_size size) cfg.Types.llm_model;
+  Printf.printf "path   %s\nsize   %s\nmodel  %s\n%!" path (fmt_size size) backend.Types.model;
 
   (* Hash *)
   sep "HASH";
@@ -194,9 +196,9 @@ let run_debug ~env ~cfg path =
   (match chunks with
   | [] -> Printf.printf "no text to compile\n"
   | chunk :: _ ->
-    Printf.printf "sending to %s  (temperature=0.0)…\n%!" cfg.Types.llm_model;
+    Printf.printf "sending to %s  (temperature=0.0)…\n%!" backend.Types.model;
     let t1 = Unix.gettimeofday () in
-    let pois = match Generate.compile_chunk ~env ~cfg ~corrections:[] ~lang:"English" chunk with
+    let pois = match Generate.compile_chunk ~env ~cfg ~backend ~corrections:[] ~lang:"English" chunk with
       | Ok pois -> pois
       | Error e -> Printf.printf "\nCOMPILE FAILED — %s\n" e; []
     in
@@ -214,10 +216,10 @@ let run_debug ~env ~cfg path =
     | [] -> Printf.printf "no POIs to generate from\n"
     | poi :: _ ->
       Printf.printf "fact: %s\n\nsending to %s  (temperature=0.6)…\n%!"
-        poi.Types.fact cfg.Types.llm_model;
+        poi.Types.fact backend.Types.model;
       let t2    = Unix.gettimeofday () in
       let name  = Filename.basename path in
-      (match Generate.generate_dweet ~env ~cfg ~source_doc:name ~lang:"English" poi with
+      (match Generate.generate_dweet ~env ~cfg ~backend ~source_doc:name ~lang:"English" poi with
       | Error e -> Printf.printf "\nFAILED — %s\n" e
       | Ok d ->
         Printf.printf "\ndone in %.2fs\n\n\027[1m--- dweet ---\027[0m\n%s\n\027[1m--- end ---\027[0m\n\ntags  [%s]\n"
@@ -256,14 +258,10 @@ let () = Eio_main.run @@ fun env ->
     Printf.printf "LLM: %s  model=%s  concurrency=%d%s\n%!" b.url b.model b.concurrency
       (match b.reasoning_effort with Some e -> "  reasoning_effort=" ^ e | None -> ""))
     llm_backends;
-  let first = List.hd llm_backends in
   let cfg = Types.{
-    llm_url           = first.url;
     llm_api_key       = getenv "DWITTER_LLM_API_KEY" "";
     ocr_model         = !ocr_model_ref;
     local_concurrency = max 1 !local_concurrency_ref;
-    llm_model         = first.model;
-    llm_reasoning_effort = first.reasoning_effort;
     embed_model       = !embed_model_ref;
     llm_backends;
     db_path           = !db_ref;

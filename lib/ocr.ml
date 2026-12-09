@@ -73,14 +73,14 @@ let encode_image ~env path =
   let cwd = Eio.Stdenv.cwd env in
   Base64.encode_exn (Eio.Path.load Eio.Path.(cwd / path))
 
-let ocr_page ~env ~cfg ~page_n path =
+let ocr_page ~env ~cfg ~backend ~page_n path =
   ignore page_n;
   match encode_image ~env path with
   | exception (Eio.Cancel.Cancelled _ as e) -> raise e
   | exception exn ->
     Error (Printf.sprintf "encode error page %d: %s" page_n (Printexc.to_string exn))
   | b64 ->
-    (match Llm.vision ~env (Llm.of_config cfg) ~model:cfg.ocr_model
+    (match Llm.vision ~env (Llm.endpoint cfg backend) ~model:cfg.ocr_model
              ~prompt:"Extract all text from this page. Output only the text, no commentary."
              ~image_b64:b64 with
     | Error e -> Error (Printf.sprintf "OCR error page %d: %s" page_n e)

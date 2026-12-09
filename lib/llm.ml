@@ -10,8 +10,8 @@ type endpoint = {
   api_key  : string;   (* "" = no Authorization header *)
 }
 
-let of_config (cfg : Types.config) =
-  { base_url = cfg.llm_url; api_key = cfg.llm_api_key }
+let endpoint (cfg : Types.config) (b : Types.llm_backend) =
+  { base_url = b.url; api_key = cfg.llm_api_key }
 
 let headers ep =
   if ep.api_key = "" then [] else [("Authorization", "Bearer " ^ ep.api_key)]

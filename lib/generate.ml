@@ -564,7 +564,7 @@ let preview s max =
        ^ Printf.sprintf "\n  ...[%d chars]...\n  " (n - max)
        ^ String.sub s (n - 27) 27
 
-let compile_chunk ~env ~cfg ~corrections ~lang chunk =
+let compile_chunk ~env ~cfg ~(backend : llm_backend) ~corrections ~lang chunk =
   let prompt  = with_lang cfg.compile_prompt lang in
   let corr_section =
     if corrections = [] then ""
@@ -582,8 +582,8 @@ let compile_chunk ~env ~cfg ~corrections ~lang chunk =
     else (fun _ -> ())
   in
   let messages = [("system", prompt); ("user", user_msg)] in
-  match Llm.chat_json ~env (Llm.of_config cfg) ?reasoning_effort:cfg.llm_reasoning_effort
-          ~model:cfg.llm_model ~temperature:0.0 ~verbose:cfg.verbose ~on_token messages with
+  match Llm.chat_json ~env (Llm.endpoint cfg backend) ?reasoning_effort:backend.reasoning_effort
+          ~model:backend.model ~temperature:0.0 ~verbose:cfg.verbose ~on_token messages with
   | Error e -> Error (Printf.sprintf "LLM: %s" e)
   | Ok response ->
     if cfg.verbose then
@@ -623,7 +623,7 @@ Output ONLY a JSON object, without diagram:
 or with a diagram (newlines escaped as \n; replace every ... with real content):
 {"content":"...","tags":["..."],"diagram":"flowchart LR\n    A[\"...\"] --> B[\"...\"]\n    B --> C[\"...\"]"}|}
 
-let generate_dweet ~env ~cfg ~source_doc ~lang (p : poi) =
+let generate_dweet ~env ~cfg ~(backend : llm_backend) ~source_doc ~lang (p : poi) =
   let prompt  = with_lang cfg.dweet_prompt lang in
   let user_msg = Printf.sprintf
     "Fact: %s\nWhy it matters: %s\nAngle: %s\nTags: %s"
@@ -638,8 +638,8 @@ let generate_dweet ~env ~cfg ~source_doc ~lang (p : poi) =
     else (fun _ -> ())
   in
   let messages = [("system", prompt); ("user", user_msg)] in
-  match Llm.chat_json ~env (Llm.of_config cfg) ?reasoning_effort:cfg.llm_reasoning_effort
-          ~model:cfg.llm_model ~temperature:0.6 ~verbose:cfg.verbose ~on_token messages with
+  match Llm.chat_json ~env (Llm.endpoint cfg backend) ?reasoning_effort:backend.reasoning_effort
+          ~model:backend.model ~temperature:0.6 ~verbose:cfg.verbose ~on_token messages with
   | Error e -> Error (Printf.sprintf "LLM: %s" e)
   | Ok response ->
     if cfg.verbose then
@@ -722,7 +722,7 @@ Output ONLY a JSON object:
 or with a diagram (newlines escaped as \n; replace every ... with real content):
 {"content":"...","tags":["..."],"diagram":"flowchart LR\n    A[\"...\"] --> B[\"...\"]"}|}
 
-let generate_synthesis ~env ~cfg ~lang (sources : (poi * string * string) list) =
+let generate_synthesis ~env ~cfg ~(backend : llm_backend) ~lang (sources : (poi * string * string) list) =
   let prompt = with_lang cfg.synthesize_prompt lang in
   let user_msg = sources |> List.mapi (fun i (p, chunk, doc_name) ->
     let name   = Filename.remove_extension doc_name in
@@ -742,8 +742,8 @@ let generate_synthesis ~env ~cfg ~lang (sources : (poi * string * string) list) 
     else (fun _ -> ())
   in
   let messages = [("system", prompt); ("user", user_msg)] in
-  match Llm.chat_json ~env (Llm.of_config cfg) ?reasoning_effort:cfg.llm_reasoning_effort
-          ~model:cfg.llm_model ~temperature:0.3 ~verbose:cfg.verbose ~on_token messages with
+  match Llm.chat_json ~env (Llm.endpoint cfg backend) ?reasoning_effort:backend.reasoning_effort
+          ~model:backend.model ~temperature:0.3 ~verbose:cfg.verbose ~on_token messages with
   | Error e -> Error (Printf.sprintf "LLM: %s" e)
   | Ok response ->
     if cfg.verbose then
