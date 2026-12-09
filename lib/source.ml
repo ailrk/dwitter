@@ -91,6 +91,84 @@ let s3 ~env ~s3_url ~bucket ~prefix ~region ~cache_dir ~poll_interval =
       local_path);
   }
 
+(* --- RSS / Atom ---
+   Each feed item is one entry: id = its guid (or link), name = its title,
+   fingerprint = its date — an item counts as changed only when the feed says
+   it was updated, not when a summary's live counters move.  Fetching writes
+   the item as a local file:
+   - the feed's own full text, when it carries enough of it;
+   - otherwise the linked article, as text (a PDF link is saved as the PDF,
+     for the usual extraction / OCR);
+   - otherwise (article unreachable: 403, 404, ...) the feed's summary.
+   Items scrolling off the feed are kept ([Keep]): nothing was deleted. *)
+
+let feed_full_text_chars = 1500
+
+let nonws s = String.fold_left (fun n c ->
+  match c with ' ' | '\t' | '\n' | '\r' -> n | _ -> n + 1) 0 s
+
+(* A file-name stem from a title: '/' and control characters can't be in one. *)
+let slug title =
+  let t = String.map (fun c -> if c = '/' || Char.code c < 32 then '_' else c) (String.trim title) in
+  if t = "" || t.[0] = '.' then "item" ^ t else t
+
+(* Write [data] to [path] via a .part file, so a half-written file never
+   exists under the final name. *)
+let write_atomic path data =
+  let tmp = path ^ ".part" in
+  Out_channel.with_open_bin tmp (fun oc -> Out_channel.output_string oc data);
+  Sys.rename tmp path
+
+let rss ~env ~url ~poll_interval ~cache_dir =
+  let items : (string, Feed.item) Hashtbl.t = Hashtbl.create 64 in
+  (* "# Title", then link and date (when known), then the text *)
+  let item_markdown (it : Feed.item) text =
+    let meta = String.concat "\n" (List.filter (( <> ) "") [it.link; it.date]) in
+    String.concat "\n\n" (List.filter (( <> ) "") ["# " ^ it.title; meta; text]) ^ "\n" in
+  (* (extension, file contents) for an item *)
+  let item_file (it : Feed.item) =
+    let feed_text = Html_text.of_fragment (if it.content <> "" then it.content else it.summary) in
+    if nonws feed_text >= feed_full_text_chars || it.link = "" then (".md", item_markdown it feed_text)
+    else
+      let status, hdrs, body, _ = Http_client.fetch_url ~env it.link in
+      let ctype = String.lowercase_ascii (Option.value (List.assoc_opt "content-type" hdrs) ~default:"") in
+      let is_pdf = Util.contains ctype "pdf"
+                   || (String.length body >= 5 && String.sub body 0 5 = "%PDF-") in
+      if status = 200 && is_pdf then (".pdf", body)
+      else if status = 200 then
+        let page = Html_text.of_html body in
+        (".md", item_markdown it (if nonws page > nonws feed_text then page else feed_text))
+      else (".md", item_markdown it feed_text)
+  in
+  {
+    name          = "rss:" ^ url;
+    poll_interval;
+    on_disappear  = Keep;
+    settle        = false;
+    list_docs = (fun () ->
+      let status, _, body, _ = Http_client.fetch_url ~env url
+          ~headers:["Accept", "application/rss+xml, application/atom+xml, application/xml;q=0.9, */*;q=0.8"] in
+      if status <> 200 then failwith (Printf.sprintf "feed returned HTTP %d" status);
+      Feed.parse body |> List.map (fun (it : Feed.item) ->
+        Hashtbl.replace items it.id it;
+        { id = it.id; name = it.title; fingerprint = it.date }));
+    fetch_doc = (fun e ->
+      match Hashtbl.find_opt items e.id with
+      | None -> failwith "item is no longer in the feed"
+      | Some it ->
+        let tag = String.sub (Digest.to_hex (Digest.string (e.id ^ "\n" ^ e.fingerprint))) 0 10 in
+        let existing ext = Filename.concat cache_dir
+            (Util.fit_file_name ~reserve:(String.length ".part") ~uniq:e.id
+               ~stem:(slug it.title) ("." ^ tag ^ ext)) in
+        match List.find_opt Sys.file_exists [existing ".md"; existing ".pdf"] with
+        | Some path -> path
+        | None ->
+          let ext, data = item_file it in
+          let path = existing ext in
+          write_atomic path data;
+          path);
+  }
+
 (* --- Specs and the registry of source kinds ---
    A source is configured as "<kind>:<target>", e.g.
      dir:/srv/papers
@@ -190,7 +268,28 @@ let s3_kind = {
         Ok (s3 ~env ~s3_url ~bucket ~prefix ~region ~cache_dir ~poll_interval));
 }
 
-let kinds = [dir_kind; s3_kind]
+(* "URL#k=v&k2=v2": dwitter's parameters go after '#' (never sent to the
+   server), so the feed URL keeps its own query string. *)
+let rss_kind = {
+  scheme = "rss";
+  usage  = "rss:URL[#interval=SECONDS]   (RSS or Atom over http(s); default interval 900)";
+  make   = (fun ~env rest ->
+    let url, frag = match String.index_opt rest '#' with
+      | Some i -> String.sub rest 0 i, "?" ^ String.sub rest (i + 1) (String.length rest - i - 1)
+      | None   -> rest, "" in
+    let* _, params = split_params frag in
+    let* () = check_params ~allowed:["interval"] params in
+    let* poll_interval = interval_param params ~default:900.0 in
+    if not (String.starts_with ~prefix:"http://" url || String.starts_with ~prefix:"https://" url)
+    then Error "expected rss:http(s)://..."
+    else
+      let cache_dir = Filename.concat "_cache/rss"
+          (String.sub Digestif.SHA256.(to_hex (digest_string url)) 0 16) in
+      mkdir_p cache_dir;
+      Ok (rss ~env ~url ~poll_interval ~cache_dir));
+}
+
+let kinds = [dir_kind; s3_kind; rss_kind]
 
 let usage () = String.concat "\n" (List.map (fun k -> "  " ^ k.usage) kinds)
 

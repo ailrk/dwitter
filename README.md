@@ -2,7 +2,7 @@
 
 A twitter for docs. Drop PDFs in, get a feed of interesting posts out.
 
-Dwitter watches any number of sources (directories, S3 buckets) for documents, extracts their text,
+Dwitter watches any number of sources (directories, S3 buckets, RSS/Atom feeds) for documents, extracts their text,
 uses an LLM to distill points of interest, and generates short posts from
 them. It talks to any OpenAI-compatible API, so it can run fully locally
 ([Ollama](https://ollama.com), llama.cpp, vLLM, LM Studio) or against a hosted
@@ -94,6 +94,7 @@ dune exec bin/main.exe -- --llm-backend ... \
 |---|---|---|
 | Directory | `dir:PATH[?interval=SECONDS]` | 5s |
 | S3 / R2 / MinIO | `s3://BUCKET[/PREFIX][?endpoint=URL&region=REGION&interval=SECONDS]` | 60s (LIST requests are billed) |
+| RSS / Atom feed | `rss:URL[#interval=SECONDS]` | 15 min |
 
 - `endpoint` defaults to `AWS_ENDPOINT_URL` (AWS when unset), `region` to
   `AWS_DEFAULT_REGION` or `us-east-1`. Credentials come from
@@ -107,6 +108,20 @@ dune exec bin/main.exe -- --llm-backend ... \
   removed at the next start.
 - An unknown kind or parameter, a bad value, or the same source twice stops
   dwitter at startup.
+
+**Feeds.** Each feed item becomes a doc named after its title. Its text is the
+feed's own full content when the feed carries it; otherwise dwitter downloads
+the linked article and keeps its main text (navigation, ads and scripts
+dropped). A link to a PDF (arXiv, for instance) is processed as that PDF; an
+article that can't be fetched (403, paywall) falls back to the feed's summary,
+which is skipped when too short. Feed parameters go after `#`, so the feed
+URL keeps its own query string:
+`rss:https://example.org/feed?format=rss#interval=1800`.
+
+- Items that scroll off the feed are kept — nothing was deleted.
+- An item is processed once; it is fetched again only if the feed's date for
+  it changes (an update), not when its summary's counters move.
+- The first poll takes in the whole feed as it stands.
 
 ### LLM backends
 

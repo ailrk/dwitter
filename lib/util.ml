@@ -38,3 +38,9 @@ let fit_file_name ?(reserve = 0) ~uniq ~stem suffix =
   else
     let tag = "~" ^ String.sub Digestif.SHA256.(to_hex (digest_string uniq)) 0 12 in
     utf8_prefix stem (budget - String.length suffix - String.length tag) ^ tag ^ suffix
+
+(* Does [s] contain [sub]? *)
+let contains s sub =
+  let n = String.length s and m = String.length sub in
+  let rec go i = i + m <= n && (String.sub s i m = sub || go (i + 1)) in
+  m = 0 || go 0

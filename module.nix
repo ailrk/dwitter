@@ -77,10 +77,11 @@ in {
       type        = lib.types.listOf lib.types.str;
       default     = [ "dir:${cfg.dataDir}/_cache/docs" ];
       defaultText = lib.literalExpression ''[ "dir:''${dataDir}/_cache/docs" ]'';
-      example     = [ "dir:/srv/papers" "s3://papers/inbox?endpoint=https://example.r2.cloudflarestorage.com&region=auto" ];
+      example     = [ "dir:/srv/papers" "s3://papers/inbox?endpoint=https://example.r2.cloudflarestorage.com&region=auto" "rss:https://example.org/feed.xml" ];
       description = ''
         Document sources, each "<kind>:<target>" (see the README): dir:PATH,
-        s3://BUCKET[/PREFIX][?endpoint=URL&region=REGION&interval=SECONDS].
+        s3://BUCKET[/PREFIX][?endpoint=URL&region=REGION&interval=SECONDS],
+        rss:URL[#interval=SECONDS].
         S3 credentials come from AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY,
         e.g. via environmentFile.
       '';
