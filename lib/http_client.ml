@@ -187,27 +187,41 @@ let parse_headers reader =
   (!chunked, !length)
 
 (* Decode one chunk.  Returns None on the terminal zero-size chunk. *)
+(* The body ended before it was complete: the connection dropped mid-response.
+   Distinct from other failures so callers can treat it as a bad response
+   rather than an unreachable server. *)
+exception Truncated of string
+
+let () = Printexc.register_printer (function
+  | Truncated m -> Some ("response truncated: " ^ m)
+  | _ -> None)
+
 let read_one_chunk reader =
   let size_line = String.trim (Eio.Buf_read.line reader) in
   let hex = match String.split_on_char ';' size_line with
     | h :: _ -> String.trim h | [] -> size_line in
   match int_of_string_opt ("0x" ^ hex) with
-  | None | Some 0 -> None
+  | Some 0 -> None
+  | None -> raise (Truncated (Printf.sprintf "malformed chunk size %S" size_line))
   | Some size ->
     let data = Eio.Buf_read.take size reader in
     ignore (Eio.Buf_read.line reader);  (* trailing CRLF *)
     Some data
 
 (* Feed the body to [on_data] piece by piece until it ends.  A body that
-   ends before its Content-Length (connection dropped) raises, so a
-   truncated response is never taken for a complete one. *)
+   ends early — before its Content-Length, or before the terminating zero-size
+   chunk — raises [Truncated], so a truncated response is never taken for a
+   complete one. *)
 let iter_body reader ~chunked ~length ~on_data =
   if chunked then begin
+    let received = ref 0 in
     let rec go () = match read_one_chunk reader with
-      | Some d -> on_data d; go ()
+      | Some d -> received := !received + String.length d; on_data d; go ()
       | None   -> ()
     in
-    (try go () with End_of_file -> ())
+    try go () with End_of_file ->
+      raise (Truncated (Printf.sprintf
+        "connection closed after %d bytes, before the final chunk" !received))
   end else begin
     let remaining = ref (Option.value length ~default:max_int) in
     let rec go () =
@@ -221,8 +235,8 @@ let iter_body reader ~chunked ~length ~on_data =
           on_data d; go ()
         | exception End_of_file ->
           (match length with
-           | Some n -> failwith (Printf.sprintf "response truncated: got %d of %d bytes"
-                                   (n - !remaining) n)
+           | Some n -> raise (Truncated (Printf.sprintf "got %d of %d bytes"
+                                           (n - !remaining) n))
            | None -> ())
     in
     go ()

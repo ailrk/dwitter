@@ -41,6 +41,9 @@ let guard f =
   | exception (Eio.Cancel.Cancelled _ as e) -> raise e
   | exception (Http_client.Http_error (status, _) as e) when not (unavailable_status status) ->
     Error (Printexc.to_string e)
+  (* the server answered, then the reply broke off: a bad reply for this
+     request (counted as an attempt), not an unreachable server *)
+  | exception (Http_client.Truncated _ as e) -> Error (Printexc.to_string e)
   | exception exn -> raise (Unavailable (Printexc.to_string exn))
 
 let text_msg (role, content) =
