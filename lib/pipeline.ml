@@ -367,6 +367,7 @@ type state = {
   log_fn          : Types.log_entry -> unit;
   llm_active_docs : int list ref;
   breaker         : Breaker.t;
+  tmp_dir         : string;        (* OCR work dirs, one per doc hash *)
   cache_dirs      : string list;   (* sources' cache dirs: their files are ours to delete *)
   collected       : gc_stats;      (* freed by [collect_doc] since the last sweep's report *)
   clock           : float Eio.Time.clock_ty Eio.Resource.t;
@@ -451,7 +452,7 @@ let verify_source (doc : doc) =
    copies its sources downloaded are only read until its text is stored.
    [collect_doc] deletes them as soon as that happens, or when the doc is
    removed; [sweep] (in [watch]) catches the rest.  Only files under
-   _cache/tmp and the sources' own cache dirs are ever deleted — never a
+   the tmp dir and the sources' own cache dirs are ever deleted — never a
    file a dir: source watches. *)
 
 let in_cache_dirs (s : state) path =
@@ -466,7 +467,7 @@ let collect_doc ?(also = []) (s : state) ~doc_id (DocHash h as hash) =
       c.bytes <- c.bytes + Util.remove_tree p;
       c.files <- c.files + 1
     end in
-  drop (Filename.concat "_cache/tmp" h);
+  drop (Filename.concat s.tmp_dir h);
   c.pages <- c.pages + Store.delete_doc_pages s.store doc_id;
   List.iter (fun p -> if in_cache_dirs s p then drop p)
     (also @ Store.entry_paths s.store hash);
@@ -514,7 +515,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
         end
       end else begin
         log doc.file_name "extract" "reading text...";
-        let work_dir = Ocr.make_work_dir ~env doc.hash in
+        let work_dir = Ocr.make_work_dir ~data_dir:cfg.data_dir doc.hash in
         let text = Ocr.extract_text ~env ~pdf_path:doc.file_path ~out_dir:work_dir in
         if Ocr.nonws text >= Ocr.min_nonws then begin
           Store.save_doc_text store doc.hash text "native";
@@ -544,7 +545,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
        LLM slot is taken, and its image deleted whatever the outcome. *)
     verify_source doc;
     let page_path = Ocr.render_page ~env ~pdf_path:doc.file_path
-        ~out_dir:(Ocr.make_work_dir ~env doc.hash) ~page_n in
+        ~out_dir:(Ocr.make_work_dir ~data_dir:cfg.data_dir doc.hash) ~page_n in
     let page_text =
       Fun.protect ~finally:(fun () -> try Sys.remove page_path with Sys_error _ -> ())
         (fun () ->
@@ -583,7 +584,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
             let reason = Printf.sprintf
               "OCR found text on too few of %d pages; the scans are unreadable \
                to the OCR model — retry OCRs every page again" (List.length pages) in
-            Ocr.rm_rf ~env (Ocr.make_work_dir ~env doc.hash);
+            Ocr.rm_rf ~env (Ocr.make_work_dir ~data_dir:cfg.data_dir doc.hash);
             Store.reset_ocr_as_failed store doc_id ~error:reason;
             raise (Unusable_output reason)
           end;
@@ -880,6 +881,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
             on_dweet; on_synthesis; paused = ctl.paused;
             log_fn; llm_active_docs = ctl.llm_active_docs;
             breaker; clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t);
+            tmp_dir = Ocr.tmp_dir ~data_dir:cfg.data_dir;
             cache_dirs = List.filter_map (fun (b : Source.t) -> b.cache_dir) sources;
             collected = gc_zero () } in
 
@@ -933,8 +935,8 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
     let drop p = swept.bytes <- swept.bytes + Util.remove_tree p; swept.files <- swept.files + 1 in
     (* OCR work dirs no extraction / rendering / OCR will use *)
     let busy = Store.work_dir_hashes store in
-    List.iter (fun h -> if not (List.mem h busy) then drop (Filename.concat "_cache/tmp" h))
-      (ls "_cache/tmp");
+    List.iter (fun h -> if not (List.mem h busy) then drop (Filename.concat s.tmp_dir h))
+      (ls s.tmp_dir);
     (* cached copies no doc will read *)
     let needed = Hashtbl.create 64 in
     List.iter (fun p -> Hashtbl.replace needed p ()) (Store.needed_entry_paths store);
@@ -946,7 +948,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
     List.iter (fun root ->
       List.iter (fun sub ->
         let p = Filename.concat root sub in
-        if not (List.mem p s.cache_dirs) then drop p) (ls root)) Source.cache_roots;
+        if not (List.mem p s.cache_dirs) then drop p) (ls root)) (Source.cache_roots ~data_dir:cfg.data_dir);
     swept.pages <- Store.prune_doc_pages store;
     (* one line per run that removed anything: what [collect_doc] freed
        since the last run, what this sweep freed, and the running total *)

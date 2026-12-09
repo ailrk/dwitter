@@ -50,7 +50,7 @@ nix develop
 dune exec bin/main.exe -- --llm-backend http://localhost:11434/v1,qwen3.5:4b-q4_K_M
 ```
 
-Drop PDFs into `_cache/docs/`. The feed is at `http://localhost:8080`, the
+Drop PDFs into `~/.local/share/dwitter/docs/`. The feed is at `http://localhost:8080`, the
 admin panel at `/admin`; on the first visit it asks you to choose an admin
 password (see [Access](#access)).
 
@@ -69,8 +69,9 @@ Every option can be a flag or an environment variable; the flag wins.
 | Flag | Env var | Default | |
 |---|---|---|---|
 | `--llm-backend` | `DWITTER_LLM_BACKENDS` | **required** | LLM server, repeatable — see [LLM backends](#llm-backends) |
-| `--source` | `DWITTER_SOURCES` | `dir:_cache/docs` | Where documents come from, repeatable — see [Sources](#sources) |
-| `--db` | `DWITTER_DB` | `dwitter.db` | SQLite file |
+| `--data-dir` | `DWITTER_DATA_DIR` | `~/.local/share/dwitter` | Where dwitter keeps its database, documents and caches (`$XDG_DATA_HOME/dwitter` when that is set) |
+| `--source` | `DWITTER_SOURCES` | `dir:DATA_DIR/docs` | Where documents come from, repeatable — see [Sources](#sources) |
+| `--db` | `DWITTER_DB` | `DATA_DIR/dwitter.db` | SQLite file |
 | `--port` | `DWITTER_PORT` | `8080` | |
 | `--ocr-model` | `DWITTER_OCR_MODEL` | `glm-ocr:latest` | Vision model for scanned PDFs |
 | `--local-concurrency` | `DWITTER_LOCAL_CONCURRENCY` | `2` | Parallel non-LLM work (text extraction, page counting) |
@@ -118,8 +119,8 @@ item's full content when the feed includes it, otherwise the linked article
 only when the feed marks it as updated.
 
 dwitter never touches the files in your folders. What it downloads goes to
-`_cache/`, and is deleted once a document's text is stored; a sweep every
-minute removes anything left over.
+the data directory, and is deleted once a document's text is stored; a sweep
+every minute removes anything left over.
 
 ### LLM backends
 
@@ -170,8 +171,8 @@ No admin password yet: open http://localhost:8080/admin and enter setup code 4fc
 ```
 
 The password is kept in the database, hashed (PBKDF2-SHA256). To choose a new
-one, stop dwitter, run `sqlite3 dwitter.db "DELETE FROM settings WHERE key =
-'admin_password'"` and set it again; `--admin-password`, when given, takes
+one, stop dwitter, run `sqlite3 DATA_DIR/dwitter.db "DELETE FROM settings
+WHERE key = 'admin_password'"` and set it again; `--admin-password`, when given, takes
 precedence over the stored one.
 
 Logging in gives the browser a session cookie (`HttpOnly`, `SameSite=Strict`,

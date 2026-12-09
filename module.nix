@@ -132,6 +132,7 @@ in {
           args = lib.concatStringsSep " " (
             [
               "--port ${toString cfg.port}"
+              "--data-dir ${cfg.dataDir}/_cache"
               "--db ${cfg.dataDir}/dwitter.db"
               "--ocr-model ${lib.escapeShellArg cfg.ocrModel}"
               "--local-concurrency ${toString cfg.localConcurrency}"

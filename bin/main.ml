@@ -7,7 +7,17 @@ let getenv key default =
 
 (* Defaults from env vars — evaluated before Arg.parse so CLI overrides them *)
 let port_ref               = ref (int_of_string (getenv "DWITTER_PORT" "8080"))
-let db_ref                 = ref (getenv "DWITTER_DB" "dwitter.db")
+(* Everything dwitter owns lives under the data dir: the database (unless
+   --db says otherwise), docs/ (the default folder source) and the caches
+   tmp/, s3/, rss/.  Not the current directory, so where dwitter is started
+   from doesn't matter. *)
+let default_data_dir =
+  match Sys.getenv_opt "XDG_DATA_HOME", Sys.getenv_opt "HOME" with
+  | Some d, _ when d <> "" -> Filename.concat d "dwitter"
+  | _, Some h when h <> "" -> Filename.concat h ".local/share/dwitter"
+  | _ -> ""
+let data_dir_ref           = ref (getenv "DWITTER_DATA_DIR" default_data_dir)
+let db_ref                 = ref (getenv "DWITTER_DB" "")
 let ocr_model_ref          = ref (getenv "DWITTER_OCR_MODEL" "glm-ocr:latest")
 let local_concurrency_ref  = ref (int_of_string (getenv "DWITTER_LOCAL_CONCURRENCY" "2"))
 (* Document sources, "<kind>:<target>" (see Source).  DWITTER_SOURCES holds
@@ -16,7 +26,6 @@ let source_specs_ref       = ref (getenv "DWITTER_SOURCES" ""
                                   |> String.split_on_char ';'
                                   |> List.map String.trim
                                   |> List.filter (fun s -> s <> ""))
-let default_source         = "dir:_cache/docs"
 let admin_password_ref     = ref (getenv "DWITTER_ADMIN_PASSWORD" "")
 let api_tokens_file_ref    = ref (getenv "DWITTER_API_TOKENS_FILE" "")
 let web_dir_ref            = ref (getenv "DWITTER_WEB_DIR" "")
@@ -113,9 +122,10 @@ let flag name spec doc = (name, spec, doc)
 
 let () = Arg.parse [
   flag "--port"             (Arg.Int    (fun v -> port_ref            := v)) " HTTP port [DWITTER_PORT, default 8080]";
-  flag "--db"               (Arg.String (fun v -> db_ref              := v)) " SQLite DB path [DWITTER_DB, default dwitter.db]";
+  flag "--data-dir"         (Arg.String (fun v -> data_dir_ref        := v)) " Where dwitter keeps its database, docs and caches [DWITTER_DATA_DIR, default $XDG_DATA_HOME/dwitter or ~/.local/share/dwitter]";
+  flag "--db"               (Arg.String (fun v -> db_ref              := v)) " SQLite DB path [DWITTER_DB, default DATA_DIR/dwitter.db]";
   flag "--source"           (Arg.String (fun v -> source_specs_ref := !source_specs_ref @ [v]))
-    (" Document source, repeatable [DWITTER_SOURCES, ';'-separated; default " ^ default_source ^ "]");
+    " Document source, repeatable [DWITTER_SOURCES, ';'-separated; default dir:DATA_DIR/docs]";
   flag "--web-dir"          (Arg.String (fun v -> web_dir_ref         := v)) " Serve the web UI from this directory instead of the copy built in, to work on it without rebuilding (e.g. js/dist) [DWITTER_WEB_DIR]";
   flag "--admin-password"   (Arg.String (fun v -> admin_password_ref  := v)) " Admin password; without one, set it from /admin on first visit [DWITTER_ADMIN_PASSWORD]";
   flag "--api-tokens-file"  (Arg.String (fun v -> api_tokens_file_ref := v)) " File of bearer tokens for bots, one per line [DWITTER_API_TOKENS_FILE]";
@@ -159,7 +169,7 @@ let run_debug ~env ~cfg path =
   let text, source = match Store.get_doc_text store hash with
     | Some t -> t, "doc_texts cache (skipping extraction)"
     | None   ->
-      let dir = Ocr.make_work_dir ~env hash in
+      let dir = Ocr.make_work_dir ~data_dir:cfg.Types.data_dir hash in
       let t   = Ocr.extract_text ~env ~pdf_path:path ~out_dir:dir in
       t, "extracted now"
   in
@@ -235,12 +245,18 @@ let () = Eio_main.run @@ fun env ->
     Printf.printf "LLM: %s  model=%s  concurrency=%d%s\n%!" b.url b.model b.concurrency
       (match b.reasoning_effort with Some e -> "  reasoning_effort=" ^ e | None -> ""))
     llm_backends;
+  let data_dir = match !data_dir_ref with
+    | "" -> Printf.eprintf "Error: no data directory: set --data-dir or DWITTER_DATA_DIR (HOME is unset)\n%!"; exit 1
+    | d  -> d in
+  Util.mkdir_p data_dir;
+  Printf.printf "Data: %s\n%!" data_dir;
   let cfg = Types.{
     llm_api_key       = getenv "DWITTER_LLM_API_KEY" "";
     ocr_model         = !ocr_model_ref;
     local_concurrency = max 1 !local_concurrency_ref;
     llm_backends;
-    db_path           = !db_ref;
+    data_dir;
+    db_path           = (if !db_ref = "" then Filename.concat data_dir "dwitter.db" else !db_ref);
     port              = !port_ref;
     verbose           = is_debug;
     lang_map          = !lang_map_ref;
@@ -248,10 +264,6 @@ let () = Eio_main.run @@ fun env ->
     dweet_prompt      = read_prompt_file !dweet_prompt_file      Generate.default_dweet_prompt;
     synthesize_prompt = read_prompt_file !synthesize_prompt_file Generate.default_synthesize_prompt;
   } in
-
-  let cwd = Eio.Stdenv.cwd env in
-  (try Eio.Path.mkdir ~perm:0o755 Eio.Path.(cwd / "_cache")     with _ -> ());
-  (try Eio.Path.mkdir ~perm:0o755 Eio.Path.(cwd / "_cache/tmp") with _ -> ());
 
   if is_debug then begin
     run_debug ~env ~cfg !debug_path_ref;
@@ -291,9 +303,11 @@ let () = Eio_main.run @@ fun env ->
   if not !serve_ref then begin
     (* A spec that doesn't parse, or two sources with the same name, stop
        startup: watching less than configured must not go unnoticed. *)
-    let specs = match !source_specs_ref with [] -> [default_source] | l -> l in
+    let specs = match !source_specs_ref with
+      | [] -> ["dir:" ^ Filename.concat cfg.data_dir "docs"]
+      | l  -> l in
     let sources = List.map (fun spec ->
-      match Source.of_spec ~env:(env :> Eio_unix.Stdenv.base) spec with
+      match Source.of_spec ~env:(env :> Eio_unix.Stdenv.base) ~data_dir:cfg.data_dir spec with
       | Ok src -> src
       | Error e ->
         Printf.eprintf "Error: bad source %S: %s\nSources:\n%s\n%!" spec e (Source.usage ());

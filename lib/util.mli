@@ -3,6 +3,7 @@
 val to_hex           : string -> string
 val random_hex       : int -> string
 val pbkdf2_sha256    : password:string -> salt:string -> iterations:int -> string
+val mkdir_p          : string -> unit
 val with_mutex       : Eio.Mutex.t -> (unit -> 'a) -> 'a
 val ignore_errors    : default:'a -> (unit -> 'a) -> 'a
 val utf8_prefix      : string -> int -> string

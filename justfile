@@ -1,3 +1,6 @@
+# working in the repo: data (db, docs, caches) stays in ./_cache
+export DWITTER_DATA_DIR := env_var_or_default("DWITTER_DATA_DIR", "_cache")
+
 default:
     @just --list
 

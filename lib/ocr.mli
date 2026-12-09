@@ -3,7 +3,8 @@
 
 open Types
 
-val make_work_dir   : env:Eio_unix.Stdenv.base -> doc_hash -> string
+val tmp_dir         : data_dir:string -> string
+val make_work_dir   : data_dir:string -> doc_hash -> string
 val extract_text    : env:Eio_unix.Stdenv.base -> pdf_path:string -> out_dir:string -> string
 val nonws           : string -> int
 val page_count      : env:Eio_unix.Stdenv.base -> pdf_path:string -> int

@@ -18,6 +18,12 @@ let pbkdf2_sha256 ~password ~salt ~iterations =
   done;
   to_hex (Bytes.to_string acc)
 
+let rec mkdir_p dir =
+  if dir <> "" && dir <> "." && dir <> "/" && not (Sys.file_exists dir) then begin
+    mkdir_p (Filename.dirname dir);
+    try Sys.mkdir dir 0o755 with Sys_error _ when Sys.file_exists dir -> ()
+  end
+
 let with_mutex m f =
   Eio.Mutex.lock m;
   Fun.protect ~finally:(fun () -> Eio.Mutex.unlock m) f

@@ -117,6 +117,7 @@ type config = {
   local_concurrency : int;     (* runners for non-LLM work: hashing, pdftotext, mutool *)
   llm_backends      : llm_backend list;
   db_path           : string;
+  data_dir          : string;   (* everything dwitter owns: db, docs, caches *)
   port              : int;
   verbose           : bool;
   lang_map          : (string * string) list;

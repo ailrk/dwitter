@@ -722,10 +722,7 @@ let handle_static ~env ~web_dir flow path =
      | Some content -> found content safe
      | None         -> not_found ())
   | Some safe, Some dir ->
-    (* An absolute web dir must stay absolute: under [fs] a relative path is
-       resolved against the current directory, not the filesystem root. *)
-    let base = if String.length dir > 0 && dir.[0] = '/' then Eio.Stdenv.fs env else Eio.Stdenv.cwd env in
-    match Eio.Path.load Eio.Path.(base / Filename.concat dir safe) with
+    match Eio.Path.load Eio.Path.(Eio.Stdenv.fs env / Filename.concat dir safe) with
     | content       -> found content safe
     | exception _   -> not_found ()
 

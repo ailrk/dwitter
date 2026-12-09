@@ -3,11 +3,11 @@ open Types
 (* Scratch dir for one doc's extraction / rendered pages, named by its
    content hash: unique per doc, independent of the file name (which may be
    non-ASCII, very long, or change on rename) and of the backend. *)
-let make_work_dir ~env (DocHash h : doc_hash) =
-  let cwd = Eio.Stdenv.cwd env in
-  let dir = Filename.concat "_cache/tmp" h in
-  (try Eio.Path.mkdir ~perm:0o755 Eio.Path.(cwd / "_cache/tmp") with _ -> ());
-  (try Eio.Path.mkdir ~perm:0o755 Eio.Path.(cwd / dir)          with _ -> ());
+let tmp_dir ~data_dir = Filename.concat data_dir "tmp"
+
+let make_work_dir ~data_dir (DocHash h : doc_hash) =
+  let dir = Filename.concat (tmp_dir ~data_dir) h in
+  Util.mkdir_p dir;
   dir
 
 (* --- Text extraction (text-based PDFs) --- *)
@@ -17,7 +17,6 @@ let make_work_dir ~env (DocHash h : doc_hash) =
 let extract_text ~env ~pdf_path ~out_dir =
   Eio.Switch.run @@ fun sw ->
   let mgr      = Eio.Stdenv.process_mgr env in
-  let cwd      = Eio.Stdenv.cwd env in
   let fs       = Eio.Stdenv.fs env in
   let null     = Eio.Path.open_out ~sw ~append:false ~create:`Never
                    Eio.Path.(fs / "/dev/null") in
@@ -27,7 +26,7 @@ let extract_text ~env ~pdf_path ~out_dir =
   Util.ignore_errors ~default:() (fun () ->
     Eio.Process.run mgr ~stdout:null ~stderr:null
       ["pdftotext"; "-nopgbrk"; "-enc"; "UTF-8"; pdf_path; out_file]);
-  Util.ignore_errors ~default:"" (fun () -> Eio.Path.load Eio.Path.(cwd / out_file))
+  Util.ignore_errors ~default:"" (fun () -> Eio.Path.load Eio.Path.(fs / out_file))
 
 let nonws s =
   String.fold_left (fun n c ->
@@ -70,8 +69,7 @@ let render_page ~env ~pdf_path ~out_dir ~page_n =
   path
 
 let encode_image ~env path =
-  let cwd = Eio.Stdenv.cwd env in
-  Base64.encode_exn (Eio.Path.load Eio.Path.(cwd / path))
+  Base64.encode_exn (Eio.Path.load Eio.Path.(Eio.Stdenv.fs env / path))
 
 (* The text on one rendered page, read by the vision model. *)
 let ocr_page ~env ~cfg ~backend ~page_n path =

@@ -34,9 +34,9 @@ type t = {
 type kind = {
   scheme : string;
   usage  : string;
-  make   : env:Eio_unix.Stdenv.base -> string -> (t, string) result;
+  make   : env:Eio_unix.Stdenv.base -> data_dir:string -> string -> (t, string) result;
 }
 
-val cache_roots : string list
+val cache_roots : data_dir:string -> string list
 val usage       : unit -> string
-val of_spec     : env:Eio_unix.Stdenv.base -> string -> (t, string) result
+val of_spec     : env:Eio_unix.Stdenv.base -> data_dir:string -> string -> (t, string) result

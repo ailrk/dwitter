@@ -185,7 +185,7 @@ let rss ~env ~url ~poll_interval ~cache_dir =
 type kind = {
   scheme : string;
   usage  : string;
-  make   : env:Eio_unix.Stdenv.base -> string -> (t, string) result;
+  make   : env:Eio_unix.Stdenv.base -> data_dir:string -> string -> (t, string) result;
 }
 
 (* "target?k=v&k2=v2" -> target, [k, v; ...] (values taken literally). *)
@@ -222,16 +222,10 @@ let interval_param params ~default =
     | Some f when f >= 1.0 -> Ok f
     | _ -> Error (Printf.sprintf "interval must be a number of seconds >= 1, got %S" v)
 
-let rec mkdir_p dir =
-  if dir <> "" && dir <> "." && dir <> "/" && not (Sys.file_exists dir) then begin
-    mkdir_p (Filename.dirname dir);
-    try Sys.mkdir dir 0o755 with Sys_error _ when Sys.file_exists dir -> ()
-  end
-
 let dir_kind = {
   scheme = "dir";
   usage  = "dir:PATH[?interval=SECONDS]   (default interval 5)";
-  make   = (fun ~env:_ rest ->
+  make   = (fun ~env:_ ~data_dir:_ rest ->
     let* path, params = split_params rest in
     let* () = check_params ~allowed:["interval"] params in
     let* poll_interval = interval_param params ~default:5.0 in
@@ -241,7 +235,7 @@ let dir_kind = {
     let path = strip path in
     if path = "" then Error "missing directory path"
     else begin
-      mkdir_p path;
+      Util.mkdir_p path;
       Ok (local ~watch_dir:path ~poll_interval)
     end);
 }
@@ -250,7 +244,7 @@ let s3_kind = {
   scheme = "s3";
   usage  = "s3://BUCKET[/PREFIX][?endpoint=URL&region=REGION&interval=SECONDS]   \
             (default interval 60; credentials from AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY)";
-  make   = (fun ~env rest ->
+  make   = (fun ~env ~data_dir rest ->
     let* target, params = split_params rest in
     let* () = check_params ~allowed:["endpoint"; "region"; "interval"] params in
     let* poll_interval = interval_param params ~default:60.0 in
@@ -268,9 +262,9 @@ let s3_kind = {
         let region = Option.value (List.assoc_opt "region" params)
                        ~default:(env_or "AWS_DEFAULT_REGION" "us-east-1") in
         (* one cache dir per source, so equal keys in two buckets never collide *)
-        let cache_dir = Filename.concat "_cache/s3"
+        let cache_dir = Filename.concat (Filename.concat data_dir "s3")
             (String.sub Digestif.SHA256.(to_hex (digest_string (bucket ^ "/" ^ prefix ^ "@" ^ s3_url))) 0 16) in
-        mkdir_p cache_dir;
+        Util.mkdir_p cache_dir;
         Ok (s3 ~env ~s3_url ~bucket ~prefix ~region ~cache_dir ~poll_interval));
 }
 
@@ -279,7 +273,7 @@ let s3_kind = {
 let rss_kind = {
   scheme = "rss";
   usage  = "rss:URL[#interval=SECONDS]   (RSS or Atom over http(s); default interval 900)";
-  make   = (fun ~env rest ->
+  make   = (fun ~env ~data_dir rest ->
     let url, frag = match String.index_opt rest '#' with
       | Some i -> String.sub rest 0 i, "?" ^ String.sub rest (i + 1) (String.length rest - i - 1)
       | None   -> rest, "" in
@@ -289,9 +283,9 @@ let rss_kind = {
     if not (String.starts_with ~prefix:"http://" url || String.starts_with ~prefix:"https://" url)
     then Error "expected rss:http(s)://..."
     else
-      let cache_dir = Filename.concat "_cache/rss"
+      let cache_dir = Filename.concat (Filename.concat data_dir "rss")
           (String.sub Digestif.SHA256.(to_hex (digest_string url)) 0 16) in
-      mkdir_p cache_dir;
+      Util.mkdir_p cache_dir;
       Ok (rss ~env ~url ~poll_interval ~cache_dir));
 }
 
@@ -299,12 +293,12 @@ let kinds = [dir_kind; s3_kind; rss_kind]
 
 (* Parents of the per-source cache dirs: a dir under them that no configured
    source uses belongs to a source that was removed. *)
-let cache_roots = ["_cache/s3"; "_cache/rss"]
+let cache_roots ~data_dir = List.map (Filename.concat data_dir) ["s3"; "rss"]
 
 let usage () = String.concat "\n" (List.map (fun k -> "  " ^ k.usage) kinds)
 
 (* Parse "<kind>:<target>" with the matching kind. *)
-let of_spec ~env spec =
+let of_spec ~env ~data_dir spec =
   let spec = String.trim spec in
   match String.index_opt spec ':' with
   | None -> Error "expected KIND:TARGET"
@@ -314,4 +308,4 @@ let of_spec ~env spec =
     match List.find_opt (fun k -> k.scheme = scheme) kinds with
     | None -> Error (Printf.sprintf "unknown source kind %S (known: %s)" scheme
                        (String.concat ", " (List.map (fun k -> k.scheme) kinds)))
-    | Some k -> k.make ~env rest
+    | Some k -> k.make ~env ~data_dir rest
