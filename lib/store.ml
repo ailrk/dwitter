@@ -504,6 +504,18 @@ let save_source_entry store ~source (e : source_entry) =
 let delete_source_entry store ~source ~entry_id =
   exec_bind store "DELETE FROM source_entries WHERE source = ? AND entry_id = ?" [source; entry_id]
 
+(* Will anything still read this content's source file?  Only extraction does
+   (and rendering, for scans); once the text is stored every later stage reads
+   it from the DB.  Removed docs need nothing. *)
+let doc_needs_source store (DocHash h) =
+  let stmt = Sqlite3.prepare store.db
+    {|SELECT 1 FROM docs d WHERE d.hash = ?1 AND d.status <> 'removed'
+        AND NOT EXISTS (SELECT 1 FROM doc_texts t WHERE t.doc_hash = ?1)|} in
+  Sqlite3.bind_text stmt 1 h |> ignore;
+  let r = Sqlite3.step stmt = Sqlite3.Rc.ROW in
+  Sqlite3.finalize stmt |> ignore;
+  r
+
 (* Forget entries of sources that are no longer configured. *)
 let delete_source_entries_except store ~sources =
   if sources = [] then ignore (Sqlite3.exec store.db "DELETE FROM source_entries")

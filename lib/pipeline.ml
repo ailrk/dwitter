@@ -1152,9 +1152,12 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
         let key = key_of src e.id in
         match Hashtbl.find_opt tracked key with
         | Some h when h.fp = e.fingerprint ->
-          (* unchanged at the source; fetch again only if the local copy
-             vanished (cache cleared), or tasks waiting on it never resume *)
-          if Sys.file_exists h.path then None else Some (e, Some h)
+          (* unchanged at the source.  A missing local copy (collected, or
+             the cache cleared) is fetched again only while the doc still
+             needs it — otherwise a waiting task would never resume, but a
+             finished doc must not be re-downloaded. *)
+          if Sys.file_exists h.path || not (Store.doc_needs_source store h.hash) then None
+          else Some (e, Some h)
         | _ when src.settle && Hashtbl.find_opt pending key <> Some e.fingerprint ->
           Hashtbl.replace pending key e.fingerprint;   (* new/changed: settle first *)
           None
