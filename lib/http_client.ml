@@ -165,26 +165,28 @@ let read_status reader =
   | _ :: code :: _ -> (try int_of_string (String.trim code) with _ -> 0)
   | _ -> 0
 
-(* Read headers: whether the body is chunked, and its Content-Length. *)
+(* Read headers: whether the body is chunked, its Content-Length, and all
+   headers (names lowercased, values as sent — a Location is case-sensitive). *)
 let parse_headers reader =
   let chunked = ref false in
   let length  = ref None in
+  let all     = ref [] in
   let rec loop () =
     let line = String.trim (Eio.Buf_read.line reader) in
     if line <> "" then begin
       (match String.index_opt line ':' with
        | Some i ->
          let k = String.lowercase_ascii (String.trim (String.sub line 0 i)) in
-         let v = String.lowercase_ascii
-             (String.trim (String.sub line (i + 1) (String.length line - i - 1))) in
-         if k = "transfer-encoding" && v = "chunked" then chunked := true
+         let v = String.trim (String.sub line (i + 1) (String.length line - i - 1)) in
+         all := (k, v) :: !all;
+         if k = "transfer-encoding" && String.lowercase_ascii v = "chunked" then chunked := true
          else if k = "content-length" then length := int_of_string_opt v
        | None -> ());
       loop ()
     end
   in
   loop ();
-  (!chunked, !length)
+  (!chunked, !length, List.rev !all)
 
 (* Decode one chunk.  Returns None on the terminal zero-size chunk. *)
 (* The body ended before it was complete: the connection dropped mid-response.
@@ -281,8 +283,8 @@ let request ~env ?timeout ~meth (u : url) ~path ~headers ~body k =
     Eio.Flow.copy_string req flow;
     let reader = Eio.Buf_read.of_flow flow ~max_size:(256 * 1024 * 1024) in
     let status  = read_status reader in
-    let chunked, length = parse_headers reader in
-    k status (iter_body reader ~chunked ~length)
+    let chunked, length, resp_headers = parse_headers reader in
+    k status resp_headers (iter_body reader ~chunked ~length)
   in
   match timeout with
   | None -> run ()
@@ -301,14 +303,14 @@ let collect iter =
    an HTTP error status (callers like S3 inspect it). *)
 let get ~env ~base_url ~path ~headers =
   request ~env ~meth:"GET" (parse_url base_url) ~path ~headers ~body:""
-    (fun status iter -> (status, collect iter))
+    (fun status _ iter -> (status, collect iter))
 
 (* GET [path] on [base_url]'s host, streaming a 2xx body into the local
    file [dest] without holding it in memory.  On another status
    nothing is written; returns the status and (the start of) the error body. *)
 let get_to_file ~env ~base_url ~path ~headers ~dest =
   request ~env ~meth:"GET" (parse_url base_url) ~path ~headers ~body:""
-    (fun status iter ->
+    (fun status _ iter ->
       if status < 200 || status >= 300 then (status, truncate 300 (collect iter))
       else begin
         Eio.Path.with_open_out ~create:(`Or_truncate 0o644)
@@ -316,6 +318,53 @@ let get_to_file ~env ~base_url ~path ~headers ~dest =
           (fun out -> iter ~on_data:(fun d -> Eio.Flow.copy_string d out));
         (status, "")
       end)
+
+(* --- Fetching arbitrary URLs (feeds, articles) --- *)
+
+let user_agent = "dwitter/0.1 (feed reader)"
+let max_redirects = 5
+
+(* "https://host:port/a/b?q" -> ("https://host:port", "/a/b?q"): the path is
+   kept exactly as given (trailing slash and query included). *)
+let url_parts url =
+  let after_scheme = match String.index_opt url ':' with
+    | Some i when i + 2 < String.length url && String.sub url i 3 = "://" -> i + 3
+    | _ -> 0 in
+  match String.index_from_opt url after_scheme '/' with
+  | Some j -> String.sub url 0 j, String.sub url j (String.length url - j)
+  | None   -> url, "/"
+
+(* A Location header resolved against the URL that returned it. *)
+let resolve_location ~base loc =
+  if String.starts_with ~prefix:"http://" loc || String.starts_with ~prefix:"https://" loc then loc
+  else
+    let origin, path = url_parts base in
+    if String.starts_with ~prefix:"//" loc then
+      (if String.starts_with ~prefix:"https:" base then "https:" else "http:") ^ loc
+    else if String.starts_with ~prefix:"/" loc then origin ^ loc
+    else
+      let path = match String.index_opt path '?' with Some i -> String.sub path 0 i | None -> path in
+      let dir = match String.rindex_opt path '/' with Some i -> String.sub path 0 (i + 1) | None -> "/" in
+      origin ^ dir ^ loc
+
+(* GET [url], following up to [max_redirects] redirects.  Returns the final
+   status, response headers, body and the URL that produced them (relative
+   links in the body resolve against it).  Raises on network errors, a
+   timeout, or a redirect loop; an HTTP error status is returned, not raised. *)
+let fetch_url ~env ?(headers = []) ?(timeout = 60.0) url =
+  let rec go url n =
+    let origin, path = url_parts url in
+    let status, hdrs, body =
+      request ~env ~timeout ~meth:"GET" (parse_url origin) ~path
+        ~headers:(("User-Agent", user_agent) :: headers) ~body:""
+        (fun status hdrs iter -> (status, hdrs, collect iter)) in
+    match status, List.assoc_opt "location" hdrs with
+    | (301 | 302 | 303 | 307 | 308), Some loc ->
+      if n >= max_redirects then failwith ("too many redirects: " ^ url)
+      else go (resolve_location ~base:url (String.trim loc)) (n + 1)
+    | _ -> (status, hdrs, body, url)
+  in
+  go url 0
 
 let llm_timeout = 600.0
 
@@ -325,7 +374,7 @@ let post ~env ~base_url ~path ~headers ~body =
   let u = parse_url base_url in
   request ~env ~timeout:llm_timeout ~meth:"POST" u ~path:(u.prefix ^ path)
     ~headers:(("Content-Type", "application/json") :: headers) ~body
-    (fun status iter ->
+    (fun status _ iter ->
       let b = collect iter in
       if status < 200 || status >= 300 then raise (Http_error (status, truncate 300 (String.trim b)));
       b)
@@ -335,7 +384,7 @@ let post_stream ~env ~base_url ~path ~headers ~body ~on_line =
   let u = parse_url base_url in
   request ~env ~timeout:llm_timeout ~meth:"POST" u ~path:(u.prefix ^ path)
     ~headers:(("Content-Type", "application/json") :: headers) ~body
-    (fun status iter ->
+    (fun status _ iter ->
       if status < 200 || status >= 300 then
         raise (Http_error (status, truncate 300 (String.trim (collect iter))));
       let feed, finish = line_splitter ~on_line in
