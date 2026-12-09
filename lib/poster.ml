@@ -1,41 +1,23 @@
-type t = {
-  interval_s : float;
-  burst      : int;
-}
+(* Publishes queued dweets to the feed: [burst] of them every [interval]
+   seconds, each from the doc that was posted from least recently, so the
+   feed mixes documents.  [on_post] announces a published dweet;
+   [log name tag msg] records it. *)
 
-let make ?(burst = 1) ~interval_s () =
-  { interval_s; burst }
-
-let post_one ~store ~on_post _poster =
+(* Publish the next queued dweet, if any. *)
+let post_next ~store ~on_post ~log ~tag =
   match Store.dequeue_spread store with
   | None -> false
-  | Some d ->
+  | Some (d : Types.dweet) ->
     Store.mark_posted store d.id;
-    Printf.printf "[poster] force-post from '%s'\n%!" d.source_doc;
+    log d.source_doc tag (Printf.sprintf "dweet %d" d.id);
     on_post d;
     true
 
-let run ~env ~store ~on_post poster =
-  let clock = Eio.Stdenv.clock env in
+let run ~clock ~store ~on_post ~log ~interval ~burst =
   let rec loop () =
-    Eio.Time.sleep clock poster.interval_s;
-    let queued = Store.queued_count store in
-    if queued = 0 then
-      Printf.printf "[poster] queue empty\n%!"
-    else begin
-      let posted = ref 0 in
-      for _ = 1 to poster.burst do
-        match Store.dequeue_spread store with
-        | None -> ()
-        | Some d ->
-          Store.mark_posted store d.id;
-          incr posted;
-          Printf.printf "[poster] posting from '%s'\n%!" d.source_doc;
-          on_post d
-      done;
-      Printf.printf "[poster] posted %d, %d remaining\n%!"
-        !posted (queued - !posted)
-    end;
+    Eio.Time.sleep clock interval;
+    let rec post n = n > 0 && post_next ~store ~on_post ~log ~tag:"posted" && post (n - 1) in
+    ignore (post burst);
     loop ()
   in
   loop ()

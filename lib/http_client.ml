@@ -40,7 +40,6 @@ let parse_url url =
 (* (host, port) of a base URL; the path component is ignored. *)
 let parse_base_url url = let u = parse_url url in u.host, u.port
 
-let is_https url = (parse_url url).https
 
 exception Http_error of int * string
 

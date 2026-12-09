@@ -2,5 +2,4 @@
  (name main)
  (public_name dwitter)
  (package dwitter)
- (libraries dwitter eio eio.unix eio_main)
- (preprocess (pps ppx_deriving_yojson)))
+ (libraries dwitter eio eio.unix eio_main))

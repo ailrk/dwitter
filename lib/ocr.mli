@@ -18,7 +18,7 @@ val ocr_page :
   env:Eio_unix.Stdenv.base ->
   cfg:Types.config ->
   backend:Types.llm_backend ->
-  page_n:int -> string -> (Types.page, string) result
+  page_n:int -> string -> (string, string) result
 val looks_like_text : string -> bool
 val read_file_text :
   env:Eio_unix.Stdenv.base -> string -> string

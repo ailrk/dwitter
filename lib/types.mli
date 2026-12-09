@@ -12,7 +12,6 @@ module Doc_status :
     val of_string : string -> t
   end
 type doc = { file_name : string; file_path : string; hash : doc_hash; }
-type page = { page_n : int; file_path : string; content : string; }
 type poi = {
   fact : string;
   why : string;

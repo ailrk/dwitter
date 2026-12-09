@@ -5,8 +5,8 @@ in
 pkgs.mkShell {
   buildInputs = with op; [
     ocaml dune_3 findlib utop ocaml-lsp ocamlformat
-    eio eio_main yojson ppx_deriving_yojson
-    base64 digestif ssl ocaml_sqlite3 ppx_deriving cstruct alcotest
+    eio eio_main yojson
+    base64 digestif ssl ocaml_sqlite3 cstruct alcotest
   ] ++ [
     pkgs.pkg-config pkgs.openssl pkgs.sqlite pkgs.mupdf pkgs.poppler-utils pkgs.just
     pkgs.sqlite-vec

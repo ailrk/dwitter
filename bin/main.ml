@@ -301,8 +301,6 @@ let () = Eio_main.run @@ fun env ->
     strategy = strategy_ref; llm_active_docs; llm_status = ref []; source_status = ref [];
   } in
 
-  let poster = Poster.make ~interval_s:60.0 ~burst:1 () in
-
   if not !serve_ref then begin
     (* A spec that doesn't parse, or two sources with the same name, stop
        startup: watching less than configured must not go unnoticed. *)
@@ -325,8 +323,8 @@ let () = Eio_main.run @@ fun env ->
   end else
     Printf.printf "Serve-only mode: pipeline disabled\n%!";
 
-  let post_now () = Poster.post_one ~store ~on_post poster in
-
+  let log = Pipeline.log ~log_fn:push_log in
+  let post_now () = Poster.post_next ~store ~on_post ~log ~tag:"posted now" in
 
   let ctx = Server.{
     store = server_store; broker; filter_cache; status_cache; ctl;
@@ -337,5 +335,5 @@ let () = Eio_main.run @@ fun env ->
   } in
 
   Eio.Fiber.fork ~sw (fun () ->
-    Poster.run ~env ~store ~on_post poster);
+    Poster.run ~clock:(Eio.Stdenv.clock env) ~store ~on_post ~log ~interval:60.0 ~burst:1);
   Server.start ~env ~sw ~cfg ctx

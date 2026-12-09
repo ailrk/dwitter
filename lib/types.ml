@@ -13,7 +13,7 @@ let strategy_of_string = function
   | "synthesis" -> Some Synthesis
   | _           -> None
 
-type doc_hash = DocHash of string [@@deriving show, eq]
+type doc_hash = DocHash of string
 
 (* Lifecycle of a doc, stored in docs.status. *)
 module Doc_status = struct
@@ -40,20 +40,14 @@ type doc = {
   file_name : string;
   file_path : string;
   hash      : doc_hash;
-} [@@deriving show]
-
-type page = {
-  page_n    : int;
-  file_path : string;
-  content   : string;
-} [@@deriving show]
+}
 
 type poi = {
   fact : string;
   why  : string;
   hook : string;
   tags : string list;
-} [@@deriving show]
+}
 
 type synthesis = {
   id          : int;
@@ -63,7 +57,7 @@ type synthesis = {
   source_docs : string list;
   created_at  : float;
   diagram     : string option;
-} [@@deriving show]
+}
 
 type dweet = {
   id           : int;
@@ -73,7 +67,7 @@ type dweet = {
   created_at   : float;
   diagram      : string option;
   doc_position : float option;
-} [@@deriving show]
+}
 
 (* One entry in the LLM pool.  concurrency = number of parallel slots. *)
 type llm_backend = {
@@ -81,7 +75,7 @@ type llm_backend = {
   model            : string;
   concurrency      : int;
   reasoning_effort : string option;  (* sent as reasoning_effort on chat calls; None = not sent *)
-} [@@deriving show]
+}
 
 (* A doc's standing in the queue, set from the admin UI: [Up] docs are
    served before [Normal] ones, [Down] docs only when nothing else waits.
@@ -102,8 +96,6 @@ type command =
   | Retry_failed of int option  (* doc id; None = every dead-lettered task *)
   | Recompile_flagged           (* a dweet was flagged: re-pass docs marked needs_recompile *)
 
-(* Shared mutable state between the pipeline and server.
-   Created once in main and passed to both. *)
 (* One pipeline log line, as fields: the terminal pads them into columns,
    the admin UI lays them out itself (a browser's CJK glyphs are not exactly
    two monospace cells wide, so padding with spaces can't align there). *)
@@ -123,6 +115,8 @@ type source_status = {
   src_error    : string;         (* "" when the last listing succeeded *)
 }
 
+(* Shared mutable state between the pipeline and server.
+   Created once in main and passed to both. *)
 type pipeline_control = {
   paused           : bool ref;
   commands         : command Eio.Stream.t;
@@ -133,7 +127,7 @@ type pipeline_control = {
 }
 
 type config = {
-  llm_api_key          : string [@opaque];  (* "" = none; from DWITTER_LLM_API_KEY; sent to every backend *)
+  llm_api_key          : string;  (* "" = none; from DWITTER_LLM_API_KEY; sent to every backend *)
   ocr_model            : string;
   local_concurrency    : int;     (* runners for non-LLM work: hashing, pdftotext, mutool *)
   embed_model          : string;
@@ -146,4 +140,4 @@ type config = {
   dweet_prompt         : string;
   synthesize_prompt    : string;
   admin_password       : string;  (* empty = no auth required *)
-} [@@deriving show]
+}

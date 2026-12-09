@@ -130,9 +130,6 @@ module PQueue = struct
        | Some (doc_id, (item, remaining)) -> set_tasks_locked q doc_id remaining; Some item
        | None -> spread_pop_locked ~accept q)
 
-  let try_pop ?(accept = fun _ -> true) q =
-    with_mutex q.mutex (fun () -> try_pop_locked ~accept q)
-
   (* Block until an accepted task is available (woken by pushes). *)
   let pop ?(accept = fun _ -> true) q =
     with_mutex q.mutex (fun () ->
@@ -445,13 +442,13 @@ let () = Printexc.register_printer (function
   | Unusable_output m -> Some ("unusable output: " ^ m)
   | _ -> None)
 
-(* OCR guard: a page "has text" with at least this many non-whitespace
-   characters, and at least this share of a doc's pages must have text.
-   Real blank, title and picture pages stay well under half of a book. *)
 (* A new synthesis sharing this share of its POIs (or more) with an existing
    one would mostly repeat it: the attempt is discarded. *)
 let synthesis_max_overlap = 0.6
 
+(* OCR guard: a page "has text" with at least this many non-whitespace
+   characters, and at least this share of a doc's pages must have text.
+   Real blank, title and picture pages stay well under half of a book. *)
 let ocr_min_page_chars = 20
 let ocr_min_text_share = 0.5
 
@@ -569,7 +566,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
                saved as "" forever. *)
             match Ocr.ocr_page ~env ~cfg ~backend:slot ~page_n page_path with
             | Error e -> failwith e
-            | Ok p    -> p.content))
+            | Ok text -> text))
     in
       ignore (Store.save_page_text store doc_id page_n page_text);
       (* Checked on every run, not only when this page was new: a retried

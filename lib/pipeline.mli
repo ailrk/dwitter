@@ -2,6 +2,10 @@
    as tasks (extract, render, OCR, compile, dweet, synthesize) by LLM and
    local runners, and the garbage they leave collected. *)
 
+(* Record a log line: printed to stdout in columns, and passed to
+   [log_fn] (the admin UI's log). *)
+val log : log_fn:(Types.log_entry -> unit) -> string -> string -> string -> unit
+
 (* Run the pipeline until cancelled: watch [sources], resume the stored
    queue, run tasks, handle admin commands from [ctl]. *)
 val watch :

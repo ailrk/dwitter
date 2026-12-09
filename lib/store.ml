@@ -958,36 +958,6 @@ let upsert_poi_vec store poi_id json_vec =
   ignore (Sqlite3.step ins);
   Sqlite3.finalize ins |> ignore
 
-let get_poi_embedding store poi_id =
-  let sql  = "SELECT embedding FROM poi_vecs WHERE rowid = ?" in
-  let stmt = Sqlite3.prepare store.db sql in
-  Sqlite3.bind_int stmt 1 poi_id |> ignore;
-  let result =
-    if Sqlite3.step stmt = Sqlite3.Rc.ROW then
-      match Sqlite3.column stmt 0 with
-      | Sqlite3.Data.BLOB b -> Some b
-      | _ -> None
-    else None
-  in
-  Sqlite3.finalize stmt |> ignore;
-  result
-
-(* KNN search: returns (poi_id, distance) list, excluding exclude_id. *)
-let find_similar_pois store ~exclude_id ~limit emb_blob =
-  let sql = {|SELECT rowid, distance FROM poi_vecs
-              WHERE embedding MATCH ? ORDER BY distance LIMIT ?|} in
-  let stmt = Sqlite3.prepare store.db sql in
-  Sqlite3.bind stmt 1 (Sqlite3.Data.BLOB emb_blob) |> ignore;
-  Sqlite3.bind_int stmt 2 (limit + 1) |> ignore;
-  let rows = ref [] in
-  while Sqlite3.step stmt = Sqlite3.Rc.ROW do
-    let id   = Sqlite3.column_int stmt 0 in
-    let dist = Sqlite3.column_double stmt 1 in
-    if id <> exclude_id then rows := (id, dist) :: !rows
-  done;
-  Sqlite3.finalize stmt |> ignore;
-  List.rev !rows |> List.filteri (fun i _ -> i < limit)
-
 (* Return poi_id + doc_id pairs ready for synthesis:
    unsynth'd, doc has >= 2 POIs, no pending/running task already queued.
    Random order so each loop tick covers different seeds. *)
@@ -1016,8 +986,6 @@ let find_synthesis_seeds store ~limit =
   Sqlite3.finalize stmt |> ignore;
   List.rev !rows
 
-(* Same-doc companions for a seed POI: prefer nearby chunks (adjacent sections
-   are more thematically related), include already-synthesised POIs as context. *)
 (* POIs of the same doc to synthesize with [poi_id]: ones not yet used in a
    synthesis first, then by distance in the doc. *)
 let find_same_doc_companions store poi_id ~limit =
@@ -1036,20 +1004,6 @@ let find_same_doc_companions store poi_id ~limit =
   done;
   Sqlite3.finalize stmt |> ignore;
   List.rev !rows
-
-let embedded_doc_count store =
-  let sql = "SELECT COUNT(DISTINCT doc_hash) FROM pois WHERE EXISTS (SELECT 1 FROM poi_vecs WHERE rowid = pois.id)" in
-  let stmt = Sqlite3.prepare store.db sql in
-  let n = if Sqlite3.step stmt = Sqlite3.Rc.ROW then Sqlite3.column_int stmt 0 else 0 in
-  Sqlite3.finalize stmt |> ignore;
-  n
-
-let embedded_poi_count store =
-  let sql = "SELECT COUNT(*) FROM poi_vecs" in
-  let stmt = Sqlite3.prepare store.db sql in
-  let n = if Sqlite3.step stmt = Sqlite3.Rc.ROW then Sqlite3.column_int stmt 0 else 0 in
-  Sqlite3.finalize stmt |> ignore;
-  n
 
 (* --- Syntheses --- *)
 

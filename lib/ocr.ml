@@ -73,8 +73,8 @@ let encode_image ~env path =
   let cwd = Eio.Stdenv.cwd env in
   Base64.encode_exn (Eio.Path.load Eio.Path.(cwd / path))
 
+(* The text on one rendered page, read by the vision model. *)
 let ocr_page ~env ~cfg ~backend ~page_n path =
-  ignore page_n;
   match encode_image ~env path with
   | exception (Eio.Cancel.Cancelled _ as e) -> raise e
   | exception exn ->
@@ -84,7 +84,7 @@ let ocr_page ~env ~cfg ~backend ~page_n path =
              ~prompt:"Extract all text from this page. Output only the text, no commentary."
              ~image_b64:b64 with
     | Error e -> Error (Printf.sprintf "OCR error page %d: %s" page_n e)
-    | Ok content -> Ok { page_n; file_path = path; content })
+    | Ok text -> Ok text)
 
 (* --- Plain text reading --- *)
 

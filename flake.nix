@@ -27,12 +27,10 @@
             eio
             eio_main
             yojson
-            ppx_deriving_yojson
             base64
             digestif
             ssl
             ocaml_sqlite3
-            ppx_deriving
             cstruct
             alcotest
           ] ++ [
@@ -51,8 +49,8 @@
           src     = ./.;
           buildInputs = with ocamlPkgs; [
             eio eio_main
-            yojson ppx_deriving_yojson base64 digestif ssl
-            ocaml_sqlite3 ppx_deriving cstruct
+            yojson base64 digestif ssl
+            ocaml_sqlite3 cstruct
           ];
           postInstall = ''
             mkdir -p $out/share/dwitter/js

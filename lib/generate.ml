@@ -113,7 +113,6 @@ let extract_string_field field s =
     in
     scan start
 
-(* Strip qwen3 <think>...</think> blocks in case they leak through /no_think *)
 (* Reasoning models may prefix replies with <think>…</think> (braces in the
    reasoning would otherwise confuse [extract_json]); drop everything up to the
    last closing tag. *)
