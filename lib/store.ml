@@ -1274,6 +1274,7 @@ type doc_status_row = {
   pending_kinds  : (string * int) list;
   error          : string;
   updated_at     : float;
+  source         : string;   (* the source its location is in *)
 }
 
 type feed_item = {
@@ -1642,7 +1643,8 @@ let get_pipeline_status store =
       COALESCE(pa.queue_priority, 999),
       COALESCE(pk.pending_kinds, '[]'),
       COALESCE(ta.error, ''),
-      COALESCE(ta.updated_at, d.created_at)
+      COALESCE(ta.updated_at, d.created_at),
+      d.source
     FROM docs d
     LEFT JOIN task_agg     ta ON ta.doc_id    = d.id
     LEFT JOIN active_kind  ak ON ak.doc_id    = d.id
@@ -1684,6 +1686,7 @@ let get_pipeline_status store =
          with _ -> []));
       error          = Sqlite3.column_text   stmt 12;
       updated_at     = Sqlite3.column_double stmt 13;
+      source         = Sqlite3.column_text   stmt 14;
     } :: !rows
   done;
   Sqlite3.finalize stmt |> ignore;

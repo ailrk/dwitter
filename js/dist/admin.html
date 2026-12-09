@@ -407,6 +407,19 @@ header h1 {
   50%       { opacity: 0.35; }
 }
 
+.source-badge {
+  font-size: 11px;
+  color: #888;
+  border: 1px solid #ddd6cc;
+  border-radius: 8px;
+  padding: 1px 7px;
+  flex-shrink: 0;
+  max-width: 14em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .job-name {
   flex: 1 1 calc(100% - 24px);
   font-size: 15px;
@@ -1532,6 +1545,14 @@ function renderBar(j) {
   return `<div class="progress-track">${segs.join('')}</div>`;
 }
 
+// "dir:/srv/papers" -> "dir papers", "s3:bucket/inbox" -> "s3 bucket/inbox"
+function sourceLabel(src) {
+  const i = src.indexOf(':');
+  if (i < 0) return src;
+  const kind = src.slice(0, i), target = src.slice(i + 1);
+  return kind + ' ' + (kind === 'dir' ? target.replace(/\/+$/, '').split('/').pop() : target);
+}
+
 function renderJobCard(j, rank) {
   const style   = cardStyle(j);
   const label   = j.doc_status === 'processing' ? kindLabel(j.active_kind) : j.doc_status;
@@ -1551,6 +1572,7 @@ function renderJobCard(j, rank) {
       <div class="job-top">
         <div class="job-dot ${dotClass(j)}"></div>
         <div class="job-name" title="${esc(name)}">${esc(name)}</div>
+        ${j.source ? `<span class="source-badge" title="${esc(j.source)}">${esc(sourceLabel(j.source))}</span>` : ''}
         ${rankStr}
         ${prioStr}
         ${boostStr}

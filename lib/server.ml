@@ -348,6 +348,7 @@ let doc_status_to_json ~boost ~llm_active (r : Store.doc_status_row) =
   `Assoc [
     ("doc_id",         `Int    r.doc_id);
     ("file_name",      `String r.file_name);
+    ("source",         `String r.source);
     ("doc_status",     `String (Doc_status.to_string r.doc_status));
     ("active_kind",    `String r.active_kind);
     ("pending",        `Int    r.pending);
