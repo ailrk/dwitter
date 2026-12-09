@@ -4,7 +4,7 @@ type kind =
   | Extract
   | Render
   | OcrPage       of { page_n : int }   (* 1-based page of the doc's PDF *)
-  | CompileChunk  of { chunk_idx : int; total : int }
+  | CompileChunk  of { chunk_idx : int }
   | GenerateDweet of { poi_id : int }
   | EmbedPoi      of { poi_id : int }
   | Synthesize    of { poi_id : int }
@@ -51,14 +51,14 @@ let kind_name = function
 let all_kinds = [
   Extract; Render;
   OcrPage { page_n = 0 };
-  CompileChunk { chunk_idx = 0; total = 0 };
+  CompileChunk { chunk_idx = 0 };
   GenerateDweet { poi_id = 0 }; EmbedPoi { poi_id = 0 }; Synthesize { poi_id = 0 };
 ]
 
 (* Stored kind names, for SQL that filters on one kind. *)
 module Name = struct
   let ocr_page      = kind_name (OcrPage { page_n = 0 })
-  let compile_chunk = kind_name (CompileChunk { chunk_idx = 0; total = 0 })
+  let compile_chunk = kind_name (CompileChunk { chunk_idx = 0 })
   let synthesize    = kind_name (Synthesize { poi_id = 0 })
 end
 
@@ -91,8 +91,8 @@ let payload_of_kind = function
   | OcrPage { page_n } ->
     `Assoc [("page_n", `Int page_n)]
     |> Yojson.Basic.to_string
-  | CompileChunk { chunk_idx; total } ->
-    `Assoc [("chunk_idx", `Int chunk_idx); ("total", `Int total)]
+  | CompileChunk { chunk_idx } ->
+    `Assoc [("chunk_idx", `Int chunk_idx)]
     |> Yojson.Basic.to_string
   | GenerateDweet { poi_id } | EmbedPoi { poi_id } | Synthesize { poi_id } ->
     `Assoc [("poi_id", `Int poi_id)]
@@ -110,7 +110,7 @@ let kind_of_name_payload name payload =
       | Extract         -> Extract
       | Render          -> Render
       | OcrPage _       -> OcrPage { page_n = int "page_n" }
-      | CompileChunk _  -> CompileChunk { chunk_idx = int "chunk_idx"; total = int "total" }
+      | CompileChunk _  -> CompileChunk { chunk_idx = int "chunk_idx" }
       | GenerateDweet _ -> GenerateDweet { poi_id = int "poi_id" }
       | EmbedPoi _      -> EmbedPoi      { poi_id = int "poi_id" }
       | Synthesize _    -> Synthesize    { poi_id = int "poi_id" })

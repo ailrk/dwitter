@@ -363,9 +363,16 @@ let record_task_failure store id msg =
 let reset_running_tasks store =
   exec store "UPDATE tasks SET status='pending', updated_at=unixepoch() WHERE status='running'"
 
-let task_kind_exists store doc_id kind_name =
-  exists store "SELECT 1 FROM tasks WHERE doc_id = ? AND kind = ? LIMIT 1"
+let count_kind_tasks store doc_id kind_name =
+  count store "SELECT COUNT(*) FROM tasks WHERE doc_id = ? AND kind = ?"
     ~args:[Int doc_id; Text kind_name]
+
+(* One past the highest chunk index queued for the doc, in any pass. *)
+let next_chunk_idx store doc_id =
+  count store
+    {|SELECT COALESCE(MAX(CAST(json_extract(payload, '$.chunk_idx') AS INTEGER)), -1) + 1
+      FROM tasks WHERE doc_id = ? AND kind = ?|}
+    ~args:[Int doc_id; Text Task.Name.compile_chunk]
 
 let any_task_exists store doc_id =
   exists store "SELECT 1 FROM tasks WHERE doc_id = ? LIMIT 1" ~args:[Int doc_id]
@@ -676,20 +683,6 @@ let get_doc_lang store doc_id =
     (query_one store "SELECT lang FROM docs WHERE id = ? LIMIT 1" ~args:[Int doc_id]
        (fun s -> text_col s 0))
 
-(* Returns the POI along with its source chunk text, document filename and id. *)
-let get_poi_chunk store poi_id =
-  query_one store
-    {|SELECT p.fact, p.why, p.hook, p.tags, p.chunk_idx, dt.text, d.file_name, d.id
-      FROM pois p
-      JOIN doc_texts dt ON dt.doc_hash = p.doc_hash
-      JOIN docs d       ON d.hash       = p.doc_hash
-      WHERE p.id = ? LIMIT 1|} ~args:[Int poi_id]
-    (fun s ->
-       let doc_text = text_col s 5 in
-       let chunk = Option.value ~default:doc_text
-           (List.nth_opt (Generate.chunk_text doc_text) (int_col s 4)) in
-       (poi_of_cols s 0, chunk, text_col s 6, int_col s 7))
-
 (* --- Vector store (requires sqlite-vec) --- *)
 
 let upsert_poi_vec store poi_id json_vec =
@@ -909,6 +902,9 @@ let get_doc_text store (DocHash h) =
   query_one store "SELECT text FROM doc_texts WHERE doc_hash = ? LIMIT 1" ~args:[Text h]
     (fun s -> text_col s 0)
 
+let has_doc_text store (DocHash h) =
+  exists store "SELECT 1 FROM doc_texts WHERE doc_hash = ?" ~args:[Text h]
+
 (* --- OCR page accumulation (for fan-in coordination) --- *)
 
 (* Returns true if the row was inserted (i.e. this page is new). *)
@@ -917,16 +913,48 @@ let save_page_text store doc_id page_n text =
     ~args:[Int doc_id; Int page_n; Text text];
   changes store = 1
 
-let count_ocr_tasks store doc_id =
-  count store "SELECT COUNT(*) FROM tasks WHERE doc_id = ? AND kind = ?"
-    ~args:[Int doc_id; Text Task.Name.ocr_page]
-
-let count_saved_pages store doc_id =
-  count store "SELECT COUNT(*) FROM doc_pages WHERE doc_id = ?" ~args:[Int doc_id]
-
 let get_page_texts store doc_id =
   query store "SELECT page_n, text FROM doc_pages WHERE doc_id = ? ORDER BY page_n"
     ~args:[Int doc_id] (fun s -> (int_col s 0, text_col s 1))
+
+(* The texts of a doc's OCR'd pages from page 1 up to the first page not
+   done yet.  A saved page never changes, so this only grows. *)
+let leading_pages store doc_id =
+  let rec take k = function
+    | (n, t) :: rest when n = k -> t :: take (k + 1) rest
+    | _ -> []
+  in
+  take 1 (get_page_texts store doc_id)
+
+let join_pages = String.concat "\n\n"
+
+(* A doc's text, and whether it is complete: what extraction stored, or for
+   a scan still being OCR'd, its leading pages.  Every reader of a doc's
+   text goes through here, so a scan's POIs have their source while it is
+   still being read. *)
+let doc_text_so_far store ~doc_id hash =
+  match get_doc_text store hash with
+  | Some text -> Some (text, true)
+  | None ->
+    match leading_pages store doc_id with
+    | []    -> None
+    | pages -> Some (join_pages pages, false)
+
+(* The POI with its source chunk, document name and id.  A POI's chunk lies
+   in the text so far (see [Generate.settled_chunks]). *)
+let get_poi_chunk store poi_id =
+  match query_one store
+    {|SELECT p.fact, p.why, p.hook, p.tags, p.chunk_idx, d.file_name, d.id, d.hash
+      FROM pois p JOIN docs d ON d.hash = p.doc_hash
+      WHERE p.id = ? LIMIT 1|} ~args:[Int poi_id]
+    (fun s -> (poi_of_cols s 0, int_col s 4, text_col s 5, int_col s 6, DocHash (text_col s 7)))
+  with
+  | None -> None
+  | Some (poi, chunk_idx, name, doc_id, hash) ->
+    Option.map (fun (text, _) ->
+      let chunk = Option.value ~default:text (List.nth_opt (Generate.chunk_text text) chunk_idx) in
+      (poi, chunk, name, doc_id))
+      (doc_text_so_far store ~doc_id hash)
 
 (* --- Pipeline status (for UI) --- *)
 

@@ -29,7 +29,8 @@ val mark_task_running   : t -> int -> unit
 val mark_task_done      : t -> int -> unit
 val record_task_failure : t -> int -> string -> [> `Dead | `Retry of int ]
 val reset_running_tasks : t -> unit
-val task_kind_exists    : t -> int -> string -> bool
+val count_kind_tasks    : t -> int -> string -> int
+val next_chunk_idx      : t -> int -> int
 val any_task_exists     : t -> int -> bool
 val failed_task_count   : t -> int -> int
 val pending_task_count  : t -> int -> int
@@ -82,7 +83,6 @@ val set_doc_boost          : t -> int -> Boost.t -> unit
 val get_all_boosts         : t -> (int * Boost.t) list
 val set_doc_lang           : t -> int -> string -> unit
 val get_doc_lang           : t -> int -> string
-val get_poi_chunk          : t -> int -> (poi * string * string * int) option
 
 (* --- Vector store (requires sqlite-vec) --- *)
 val upsert_poi_vec           : t -> int -> string -> unit
@@ -119,12 +119,15 @@ val reset_feed     : t -> unit
 (* --- OCR text cache --- *)
 val save_doc_text : t -> doc_hash -> string -> string -> unit
 val get_doc_text  : t -> doc_hash -> string option
+val has_doc_text  : t -> doc_hash -> bool
 
 (* --- OCR page accumulation (for fan-in coordination) --- *)
-val save_page_text    : t -> int -> int -> string -> bool
-val count_ocr_tasks   : t -> int -> int
-val count_saved_pages : t -> int -> int
-val get_page_texts    : t -> int -> (int * string) list
+val save_page_text  : t -> int -> int -> string -> bool
+val get_page_texts  : t -> int -> (int * string) list
+val leading_pages   : t -> int -> string list
+val join_pages      : string list -> string
+val doc_text_so_far : t -> doc_id:int -> doc_hash -> (string * bool) option
+val get_poi_chunk   : t -> int -> (poi * string * string * int) option
 
 (* --- Pipeline status (for UI) --- *)
 type doc_status_row = {

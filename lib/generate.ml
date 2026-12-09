@@ -60,6 +60,7 @@ Fields:
 - "tags":  2-4 lowercase topic tags|}
 
 let max_chars = 12000
+let step      = max_chars - max_chars / 10
 
 (* Chunks of at most [max_chars] bytes, each starting [step] bytes after the
    previous one (10% overlap).  Both ends are moved back to the start of a
@@ -70,7 +71,6 @@ let chunk_text s =
   let n = String.length s in
   if n <= max_chars then [s]
   else
-    let step = max_chars - (max_chars / 10) in
     let rec char_start k =
       if k <= 0 || k >= n then k
       else if Char.code s.[k] land 0xC0 = 0x80 then char_start (k - 1) else k in
@@ -82,6 +82,13 @@ let chunk_text s =
         loop (i + step) (String.sub s a (b - a) :: acc)
     in
     loop 0 []
+
+(* The leading chunks of [s] that end before its end.  Any text that starts
+   with [s] has these same chunks at the same indices: both ends of chunk i
+   depend only on bytes before i * step + max_chars. *)
+let settled_chunks s =
+  let n = String.length s in
+  List.filteri (fun i _ -> i * step + max_chars < n) (chunk_text s)
 
 let extract_string_field field s =
   let marker = Printf.sprintf {|"%s"|} field in
