@@ -4,7 +4,7 @@
 
 (authors "Ailrk")
 (maintainers "jimmy123good@gmail.com")
-(license "BSD-3-Clause")
+(license "GPL-3.0-only")
 
 (package
  (name dwitter)
