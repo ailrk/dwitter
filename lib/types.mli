@@ -1,6 +1,6 @@
 (* Types shared across the pipeline, store and server. *)
 
-type strategy = Spread | Focused | Random | Synthesis
+type strategy = Spread | Random | Synthesis
 
 val strategy_name      : strategy -> string
 val strategy_of_string : string -> strategy option

@@ -1,14 +1,12 @@
-type strategy = Spread | Focused | Random | Synthesis
+type strategy = Spread | Random | Synthesis
 
 let strategy_name = function
   | Spread    -> "spread"
-  | Focused   -> "focused"
   | Random    -> "random"
   | Synthesis -> "synthesis"
 
 let strategy_of_string = function
   | "spread"    -> Some Spread
-  | "focused"   -> Some Focused
   | "random"    -> Some Random
   | "synthesis" -> Some Synthesis
   | _           -> None

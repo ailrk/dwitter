@@ -10,10 +10,20 @@ web UI. Any OpenAI-compatible server works, local or hosted.
 
 ## How it works
 
+```
+            text PDF / plain text
+  Extract ─────────────────────────────────────┐
+     │ scan                                    ▼
+     └─▶ count pages ─▶ OCR each page ─▶ text so far ─▶ Compile chunks ─┬─▶ Generate posts
+                                                        (find POIs)     └─▶ Synthesize
+```
+
 1. **Extract** — get the text: `pdftotext` for PDFs with a text layer, a vision
    model page by page for scans, plain text as is.
 2. **Compile** — the LLM reads the text in ~12,000-character chunks and pulls
-   out points of interest: a fact, why it matters, a question it raises.
+   out points of interest: a fact, why it matters, a question it raises. A
+   scan doesn't wait for its last page: each chunk is compiled as soon as
+   the pages it covers are read.
 3. **Generate** — each point becomes a post, sometimes with a diagram.
 4. **Synthesize** — now and then, several points from one document are woven
    into a longer piece.
@@ -166,7 +176,6 @@ bad post with a correction (its document is compiled again with it), and choose
 how work is scheduled:
 
 - **Spread** — take turns across documents
-- **Focused** — finish the document with the most work first
 - **Synthesis** — syntheses first, then spread
 - **Random** — any document
 

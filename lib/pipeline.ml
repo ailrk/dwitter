@@ -63,14 +63,6 @@ module PQueue = struct
     q.by_doc <- if remaining = [] then List.remove_assoc doc_id q.by_doc
                 else List.map (fun (d, ts) -> if d = doc_id then (d, remaining) else (d, ts)) q.by_doc
 
-  (* For Focused: first doc in order with an accepted task; it keeps its place *)
-  let take_front_locked ~accept q =
-    match List.find_opt (fun (_, ts) -> has ~accept ts) q.by_doc with
-    | None -> None
-    | Some (doc_id, tasks) ->
-      Option.map (fun (item, remaining) -> set_tasks_locked q doc_id remaining; item)
-        (best_first ~accept tasks)
-
   (* For Spread: tier-aware round-robin — cycle within the best tier before lower
      tiers; the served doc moves to the back *)
   let spread_pop_locked ~accept q =
@@ -95,20 +87,6 @@ module PQueue = struct
     match !(q.strategy) with
 
     | Types.Spread -> spread_pop_locked ~accept q
-
-    | Types.Focused ->
-      (* by tier; within Up, the doc nearest to done first; otherwise the
-         doc with the most work first *)
-      (* tier and task count computed once per doc, not per comparison *)
-      q.by_doc <- q.by_doc
-        |> List.map (fun ((d, ts) as e) -> (tier q d, List.length ts, e))
-        |> List.stable_sort (fun (tia, na, _) (tib, nb, _) ->
-             match compare tia tib with
-             | 0 when tia = 0 -> compare na nb
-             | 0 -> compare nb na
-             | c -> c)
-        |> List.map (fun (_, _, e) -> e);
-      take_front_locked ~accept q
 
     | Types.Random ->
       let min_t = List.fold_left
@@ -345,9 +323,9 @@ let enqueue_many store queue (doc : doc) doc_id kinds =
   PQueue.push_many queue doc_id
     (List.map2 (fun id kind -> { Task.id; doc; doc_id; kind }) ids kinds)
 
-let compile_kinds chunks =
-  let total = List.length chunks in
-  List.mapi (fun i _ -> Task.CompileChunk { chunk_idx = i; total }) chunks
+(* Compile tasks for chunks [from] .. (length chunks - 1). *)
+let compile_kinds ?(from = 0) chunks =
+  List.init (max 0 (List.length chunks - from)) (fun i -> Task.CompileChunk { chunk_idx = from + i })
 
 let script_lang = function
   | "ja" -> "Japanese"
@@ -412,12 +390,16 @@ let use_slot (s : state) ~runner (slot : Types.llm_backend) ~doc_id f =
 
 (* --- Execute one task; enqueues children directly --- *)
 
-(* A doc's stored text and its chunks.  Read per task, not cached: a read
+(* A doc's text so far, the chunks that can be compiled from it (all of
+   them once it is complete, the settled ones while a scan is still being
+   read) and whether it is complete.  Read per task, not cached: a read
    costs a few ms (20 ms for the largest, 6.5 MB, text) against an LLM call
    of many seconds, and with the scheduler rotating over hundreds of docs a
    cache would hold every text in memory while rarely being hit. *)
-let doc_text_chunks (s : state) hash =
-  Option.map (fun text -> (text, Generate.chunk_text text)) (Store.get_doc_text s.store hash)
+let doc_text_chunks (s : state) ~doc_id hash =
+  Option.map (fun (text, complete) ->
+      (text, (if complete then Generate.chunk_text else Generate.settled_chunks) text, complete))
+    (Store.doc_text_so_far s.store ~doc_id hash)
 
 (* The doc's source file can't be used right now: missing (still being
    downloaded) or holding other content (renamed or changed).  That's the
@@ -451,6 +433,10 @@ let synthesis_max_overlap = 0.6
    Real blank, title and picture pages stay well under half of a book. *)
 let ocr_min_page_chars = 20
 let ocr_min_text_share = 0.5
+
+let ocr_readable texts =
+  let with_text = List.length (List.filter (fun t -> Ocr.nonws t >= ocr_min_page_chars) texts) in
+  float with_text >= ocr_min_text_share *. float (List.length texts)
 
 (* Before reading a doc's source, make sure it still holds the doc's content:
    otherwise another version's text would be stored under this hash. *)
@@ -498,7 +484,8 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
   match task.kind with
 
   | Task.Extract ->
-    (match doc_text_chunks s doc.hash with
+    (* only a complete text: a scan partly read goes on with its pages *)
+    (match Option.map (fun t -> (t, Generate.chunk_text t)) (Store.get_doc_text store doc.hash) with
     | Some (text, chunks) ->
       let total  = List.length chunks in
       log doc.file_name "extract" (Printf.sprintf "cache hit — %s, %d chunks"
@@ -550,8 +537,8 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
       (List.init n (fun i -> Task.OcrPage { page_n = i + 1 }))
 
   | Task.OcrPage { page_n } ->
-    let total = Store.count_ocr_tasks store doc_id in
-    log doc.file_name "ocr" (Printf.sprintf "page %d/%d" page_n total);
+    let ocr_total () = Store.count_kind_tasks store doc_id Task.Name.ocr_page in
+    log doc.file_name "ocr" (Printf.sprintf "page %d/%d" page_n (ocr_total ()));
     (* The page is rendered from the doc's PDF (checked to still hold this
        doc's content: hashing costs far less than the OCR call) before an
        LLM slot is taken, and its image deleted whatever the outcome. *)
@@ -568,71 +555,78 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
             | Error e -> failwith e
             | Ok text -> text))
     in
-      ignore (Store.save_page_text store doc_id page_n page_text);
-      (* Checked on every run, not only when this page was new: a retried
-         last page must reach the guard below again. *)
-      with_mutex fan_in_mutex (fun () ->
-          let saved     = Store.count_saved_pages store doc_id in
-          let ocr_total = Store.count_ocr_tasks  store doc_id in
-          if saved = ocr_total
-          && not (Store.task_kind_exists store doc_id Task.Name.compile_chunk) then begin
-            let page_texts = Store.get_page_texts store doc_id in
-            let with_text = List.length (List.filter (fun (_, t) ->
-                Ocr.nonws t >= ocr_min_page_chars) page_texts) in
-            let n = List.length page_texts in
-            if float with_text < ocr_min_text_share *. float n then begin
-              let reason = Printf.sprintf
-                "OCR found text on only %d of %d pages; the scans are unreadable \
-                 to the OCR model — retry OCRs every page again" with_text n in
-              Ocr.rm_rf ~env (Ocr.make_work_dir ~env doc.hash);
-              Store.reset_ocr_as_failed store doc_id ~error:reason;
-              raise (Unusable_output reason)
-            end;
-            let full_text =
-              page_texts
-              |> List.sort (fun (a, _) (b, _) -> compare a b)
-              |> List.map snd
-              |> String.concat "\n\n"
-            in
-            Store.save_doc_text store doc.hash full_text "vision";
-            collect_doc s ~doc_id doc.hash;
-            let chunks  = Generate.chunk_text full_text in
-            let total_c = List.length chunks in
-            log doc.file_name "ocr" (Printf.sprintf "complete — %s, %d chunks"
-              (fmt_size (String.length full_text)) total_c);
-            enqueue_many store queue doc doc_id (compile_kinds chunks)
-          end)
+    ignore (Store.save_page_text store doc_id page_n page_text);
+    (* Compiling doesn't wait for the whole doc: a chunk is queued as soon as
+       the pages read from page 1 on settle it, so a long scan yields posts
+       while it is still being read.  When the last page is in, the text is
+       stored and the remaining chunks queued.  Checked on every run, not
+       only when this page was new: a retried last page must reach the end
+       again. *)
+    with_mutex fan_in_mutex (fun () ->
+      if not (Store.has_doc_text store doc.hash) then begin
+        let pages = Store.leading_pages store doc_id in
+        let text  = Store.join_pages pages in
+        let next  = Store.next_chunk_idx store doc_id in
+        let enqueue_chunks chunks =
+          if List.length chunks > next then begin
+            log doc.file_name "ocr" (Printf.sprintf "pages 1-%d read: chunks %d-%d queued"
+              (List.length pages) (next + 1) (List.length chunks));
+            enqueue_many store queue doc doc_id (compile_kinds ~from:next chunks)
+          end
+        in
+        (* Whether the OCR model can read the scans is judged once, on the
+           pages read when the first chunk is due.  After that the doc's
+           POIs come from these pages, so they are never thrown away. *)
+        let readable = next > 0 || ocr_readable pages in
+        if List.length pages = ocr_total () then begin
+          if not readable then begin
+            let reason = Printf.sprintf
+              "OCR found text on too few of %d pages; the scans are unreadable \
+               to the OCR model — retry OCRs every page again" (List.length pages) in
+            Ocr.rm_rf ~env (Ocr.make_work_dir ~env doc.hash);
+            Store.reset_ocr_as_failed store doc_id ~error:reason;
+            raise (Unusable_output reason)
+          end;
+          Store.save_doc_text store doc.hash text "vision";
+          collect_doc s ~doc_id doc.hash;
+          let chunks = Generate.chunk_text text in
+          log doc.file_name "ocr" (Printf.sprintf "complete — %s, %d chunks"
+            (fmt_size (String.length text)) (List.length chunks));
+          enqueue_chunks chunks
+        end
+        else if readable then enqueue_chunks (Generate.settled_chunks text)
+      end)
 
-  | Task.CompileChunk { chunk_idx; total } ->
-    log doc.file_name "compile" (Printf.sprintf "chunk %d/%d" (chunk_idx + 1) total);
-    (match doc_text_chunks s doc.hash with
+  | Task.CompileChunk { chunk_idx } ->
+    (match doc_text_chunks s ~doc_id doc.hash with
+    | None -> failwith (Printf.sprintf "no text for doc %s" doc.file_name)
+    | Some (full_text, chunks, complete) ->
+    let label = Printf.sprintf "chunk %d/%d%s" (chunk_idx + 1) (List.length chunks)
+        (if complete then "" else " so far") in
+    log doc.file_name "compile" label;
+    (match List.nth_opt chunks chunk_idx with
     | None ->
-      failwith (Printf.sprintf "no text for doc %s" doc.file_name)
-    | Some (full_text, chunks) ->
-      (match List.nth_opt chunks chunk_idx with
-      | None ->
-        failwith (Printf.sprintf "chunk %d out of range (have %d)" chunk_idx (List.length chunks))
-      | Some chunk ->
-        with_llm_slot (fun slot ->
-          let corrections = Store.get_chunk_corrections store doc.hash chunk_idx in
-          let lang     = Generate.detect_lang full_text in
-          Store.set_doc_lang store doc_id lang;
-          let out_lang = resolve_lang cfg lang in
-          let pois =
-            match Generate.compile_chunk ~env ~cfg ~backend:slot ~corrections ~lang:out_lang chunk with
-            | Error e -> failwith e
-            | Ok pois -> pois
-          in
-          log doc.file_name "compile" (Printf.sprintf "chunk %d/%d → %d POIs"
-            (chunk_idx + 1) total (List.length pois));
-          List.iter (fun (p : poi) ->
-            match Store.insert_poi_merge store doc.hash chunk_idx p with
-            | None        -> ()
-            | Some poi_id ->
-              enqueue store queue doc doc_id (Task.GenerateDweet { poi_id });
-              if store.has_vec then
-                enqueue store queue doc doc_id (Task.EmbedPoi { poi_id })
-          ) pois)))
+      failwith (Printf.sprintf "chunk %d out of range (have %d)" chunk_idx (List.length chunks))
+    | Some chunk ->
+      with_llm_slot (fun slot ->
+        let corrections = Store.get_chunk_corrections store doc.hash chunk_idx in
+        let lang     = Generate.detect_lang full_text in
+        Store.set_doc_lang store doc_id lang;
+        let out_lang = resolve_lang cfg lang in
+        let pois =
+          match Generate.compile_chunk ~env ~cfg ~backend:slot ~corrections ~lang:out_lang chunk with
+          | Error e -> failwith e
+          | Ok pois -> pois
+        in
+        log doc.file_name "compile" (Printf.sprintf "%s → %d POIs" label (List.length pois));
+        List.iter (fun (p : poi) ->
+          match Store.insert_poi_merge store doc.hash chunk_idx p with
+          | None        -> ()
+          | Some poi_id ->
+            enqueue store queue doc doc_id (Task.GenerateDweet { poi_id });
+            if store.has_vec then
+              enqueue store queue doc doc_id (Task.EmbedPoi { poi_id })
+        ) pois)))
 
   | Task.GenerateDweet { poi_id } ->
     (match Store.get_poi_by_id store poi_id with
@@ -714,9 +708,9 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
 
 (* Returns false when there is no text to re-pass over. *)
 let enqueue_repass (s : state) doc doc_id =
-  match doc_text_chunks s doc.Types.hash with
+  match doc_text_chunks s ~doc_id doc.Types.hash with
   | None -> false
-  | Some (_, chunks) ->
+  | Some (_, chunks, _) ->
     let total = List.length chunks in
     let pass  = Store.get_pass_count s.store doc.Types.hash in
     Store.increment_pass_count s.store doc.Types.hash;
