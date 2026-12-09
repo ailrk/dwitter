@@ -145,6 +145,10 @@ let dir_kind = {
     let* path, params = split_params rest in
     let* () = check_params ~allowed:["interval"] params in
     let* poll_interval = interval_param params ~default:5.0 in
+    (* "papers/" and "papers" are the same source: the name must not differ *)
+    let rec strip p = if String.length p > 1 && p.[String.length p - 1] = '/'
+      then strip (String.sub p 0 (String.length p - 1)) else p in
+    let path = strip path in
     if path = "" then Error "missing directory path"
     else begin
       mkdir_p path;
