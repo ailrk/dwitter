@@ -627,10 +627,13 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
                 Ocr.nonws t >= ocr_min_page_chars) page_texts) in
             let n = List.length page_texts in
             if float with_text < ocr_min_text_share *. float n then begin
-              Ocr.rm_rf ~env (Ocr.make_work_dir ~env doc.hash);
-              raise (Unusable_output (Printf.sprintf
+              let reason = Printf.sprintf
                 "OCR found text on only %d of %d pages; the scans are unreadable \
-                 to the OCR model, or the page images were missing" with_text n))
+                 to the OCR model, or the page images were missing — retry re-renders \
+                 and OCRs every page" with_text n in
+              Ocr.rm_rf ~env (Ocr.make_work_dir ~env doc.hash);
+              Store.reset_ocr_as_failed store doc_id ~error:reason;
+              raise (Unusable_output reason)
             end;
             let full_text =
               page_texts
@@ -863,6 +866,8 @@ let run_task ~env ~sw ~cfg (s : state) ~slot (task : Task.t) =
     Store.mark_task_pending s.store task.id;
     PQueue.push s.queue task.doc_id task
   | exception Unusable_output reason ->
+    (* a no-op when the result's owner already recorded the failure (the OCR
+       guard replaces its doc's page tasks with one failed Render task) *)
     Store.mark_task_dead s.store task.id reason;
     log ~log_fn:s.log_fn task.doc.file_name (Task.kind_name task.kind) ("FAILED: " ^ reason);
     check_doc_complete s task

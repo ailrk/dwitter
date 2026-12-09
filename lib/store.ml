@@ -500,6 +500,33 @@ let mark_task_dead store id msg =
   ignore (Sqlite3.step stmt);
   Sqlite3.finalize stmt |> ignore
 
+(* A doc's OCR produced nothing usable.  Forget the pages and their tasks and
+   record a dead-lettered Render task carrying [error], in one step: the doc
+   shows as failed, and retrying it re-renders the pages and OCRs them all
+   again (e.g. after switching the OCR model) instead of re-running one page
+   whose image is gone. *)
+let reset_ocr_as_failed store doc_id ~error =
+  with_transaction store (fun () ->
+    exec_int store "DELETE FROM doc_pages WHERE doc_id = ?" doc_id;
+    let del = Sqlite3.prepare store.db "DELETE FROM tasks WHERE doc_id = ? AND kind = ?" in
+    Sqlite3.bind_int  del 1 doc_id |> ignore;
+    Sqlite3.bind_text del 2 Task.Name.ocr_page |> ignore;
+    ignore (Sqlite3.step del);
+    Sqlite3.finalize del |> ignore;
+    let ins = Sqlite3.prepare store.db
+      {|INSERT INTO tasks (doc_id, kind, payload, status, error, attempts, created_at, updated_at)
+        VALUES (?, ?, ?, 'failed', ?, ?, ?, ?)|} in
+    let now = Unix.gettimeofday () in
+    Sqlite3.bind_int    ins 1 doc_id |> ignore;
+    Sqlite3.bind_text   ins 2 (Task.kind_name Task.Render) |> ignore;
+    Sqlite3.bind_text   ins 3 (Task.payload_of_kind Task.Render) |> ignore;
+    Sqlite3.bind_text   ins 4 error |> ignore;
+    Sqlite3.bind_int    ins 5 max_task_attempts |> ignore;
+    Sqlite3.bind_double ins 6 now |> ignore;
+    Sqlite3.bind_double ins 7 now |> ignore;
+    ignore (Sqlite3.step ins);
+    Sqlite3.finalize ins |> ignore)
+
 let mark_task_cancelled store id =
   exec_int store
     "UPDATE tasks SET status = 'cancelled', updated_at = unixepoch() WHERE id = ?" id
