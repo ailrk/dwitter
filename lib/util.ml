@@ -1,10 +1,22 @@
+let to_hex s = String.concat "" (List.map (fun c -> Printf.sprintf "%02x" (Char.code c)) (List.of_seq (String.to_seq s)))
+
 (* [n] cryptographically random bytes from the kernel, hex-encoded. *)
 let random_hex n =
   In_channel.with_open_bin "/dev/urandom" (fun ic ->
     match In_channel.really_input_string ic n with
-    | Some s -> String.concat "" (List.map (fun c -> Printf.sprintf "%02x" (Char.code c))
-                                    (List.of_seq (String.to_seq s)))
+    | Some s -> to_hex s
     | None -> failwith "short read from /dev/urandom")
+
+(* PBKDF2-HMAC-SHA256 (RFC 8018), one 32-byte block, as hex. *)
+let pbkdf2_sha256 ~password ~salt ~iterations =
+  let mac s = Digestif.SHA256.(to_raw_string (hmac_string ~key:password s)) in
+  let acc = Bytes.of_string (mac (salt ^ "\000\000\000\001")) in
+  let u   = ref (Bytes.to_string acc) in
+  for _ = 2 to iterations do
+    u := mac !u;
+    Bytes.iteri (fun i c -> Bytes.set acc i (Char.chr (Char.code c lxor Char.code !u.[i]))) acc
+  done;
+  to_hex (Bytes.to_string acc)
 
 let with_mutex m f =
   Eio.Mutex.lock m;

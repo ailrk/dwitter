@@ -79,6 +79,11 @@ let schema = {|
     PRIMARY KEY (source, entry_id)
   );
   CREATE INDEX IF NOT EXISTS source_entries_hash ON source_entries(hash);
+  -- Instance settings set from the web UI (the admin password hash).
+  CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS doc_pages (
     doc_id  INTEGER NOT NULL,
     page_n  INTEGER NOT NULL,
@@ -419,6 +424,15 @@ let requeue_failed store ~doc_id =
     List.sort_uniq compare (List.map (fun (t : Task.t) -> t.doc_id) tasks)
     |> List.iter (fun d -> exec store "UPDATE docs SET status = 'processing' WHERE id = ?" ~args:[Int d]);
     tasks)
+
+(* --- Settings --- *)
+
+let get_setting store key =
+  query_one store "SELECT value FROM settings WHERE key = ?" ~args:[Text key] (fun s -> text_col s 0)
+
+let set_setting store key value =
+  exec store "INSERT INTO settings (key, value) VALUES (?, ?)
+              ON CONFLICT(key) DO UPDATE SET value = excluded.value" ~args:[Text key; Text value]
 
 (* --- Source entries --- *)
 

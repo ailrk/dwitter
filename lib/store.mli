@@ -37,6 +37,10 @@ val pending_task_count  : t -> int -> int
 val load_pending_tasks  : t -> Task.t list
 val requeue_failed      : t -> doc_id:int option -> Task.t list
 
+(* --- Settings --- *)
+val get_setting : t -> string -> string option
+val set_setting : t -> string -> string -> unit
+
 (* --- Source entries --- *)
 type source_entry = {
   se_id          : string;

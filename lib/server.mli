@@ -16,25 +16,24 @@ val make_broker : unit -> broker
    "synthesis") to stream subscribers. *)
 val broadcast_item : broker -> Store.t -> item_type:string -> int -> unit
 
-(* Admin login sessions. *)
-module Sessions : sig
+(* Admin access: password (from [password], or else set once from the web
+   UI and kept in [store]), bot tokens and login sessions. *)
+module Auth : sig
   type t
-  val create : unit -> t
+  val create : store:Store.t -> password:string -> api_tokens:string list -> t
 end
 
 type ctx = {
-  store          : Store.t;
-  broker         : broker;
-  filter_cache   : (float * string list * string list) option ref;
-  status_cache   : status_cache;
-  ctl            : pipeline_control;
-  get_logs       : unit -> log_entry list;
-  post_now       : unit -> bool;
-  serve_mode     : bool;
-  web_dir        : string option;   (* None: the copy built into the binary *)
-  admin_password : string;
-  api_tokens     : string list;   (* bearer tokens for bots; admin rights *)
-  sessions       : Sessions.t;
+  store        : Store.t;
+  broker       : broker;
+  filter_cache : (float * string list * string list) option ref;
+  status_cache : status_cache;
+  ctl          : pipeline_control;
+  get_logs     : unit -> log_entry list;
+  post_now     : unit -> bool;
+  serve_mode   : bool;
+  web_dir      : string option;   (* None: the copy built into the binary *)
+  auth         : Auth.t;
 }
 
 (* Serve the UI and API on [cfg.port] until cancelled. *)

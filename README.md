@@ -51,7 +51,8 @@ dune exec bin/main.exe -- --llm-backend http://localhost:11434/v1,qwen3.5:4b-q4_
 ```
 
 Drop PDFs into `_cache/docs/`. The feed is at `http://localhost:8080`, the
-admin panel at `/admin`.
+admin panel at `/admin`; on the first visit it asks you to choose an admin
+password (see [Access](#access)).
 
 The web UI is built into the binary, so `dwitter` is all you need to deploy.
 
@@ -158,8 +159,21 @@ silently. On Ollama set `OLLAMA_CONTEXT_LENGTH=8192` (or `PARAMETER num_ctx
 
 ## Access
 
-The feed is always public. The admin panel and admin API are open too until
-you set `--admin-password` or give API tokens.
+The feed is always public. The admin panel and admin API need a login or an
+API token; nothing is open by default.
+
+The admin password comes from `--admin-password`, or else you choose it on
+your first visit to `/admin`. To prove you run the server, that page asks for
+a setup code printed in dwitter's log at startup:
+
+```
+No admin password yet: open http://localhost:8080/admin and enter setup code 4fc09c1893c9
+```
+
+The password is kept in the database, hashed (PBKDF2-SHA256). To choose a new
+one, stop dwitter, run `sqlite3 dwitter.db "DELETE FROM settings WHERE key =
+'admin_password'"` and set it again; `--admin-password`, when given, takes
+precedence over the stored one.
 
 Logging in gives the browser a session cookie (`HttpOnly`, `SameSite=Strict`,
 and `Secure` behind an HTTPS proxy) that expires after 24 hours. Failed logins

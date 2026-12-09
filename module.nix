@@ -65,7 +65,11 @@ in {
     adminPasswordFile = lib.mkOption {
       type        = lib.types.nullOr lib.types.path;
       default     = null;
-      description = "File containing the admin password (plain text, one line).";
+      description = ''
+        File containing the admin password (plain text, one line).  Without
+        it, the password is set from /admin on first visit, with the setup
+        code from the service's log (journalctl -u dwitter).
+      '';
     };
 
     paused = lib.mkOption {

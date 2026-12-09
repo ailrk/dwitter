@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Dwitter — Set up</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  background: #f7f4ef;
+  color: #1a1a1a;
+  font-family: Georgia, "Times New Roman", serif;
+  min-height: 100vh;
+}
+
+header {
+  position: sticky;
+  top: 0;
+  background: rgba(247, 244, 239, 0.94);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-bottom: 1px solid #ddd8d0;
+  padding: 14px 24px;
+  z-index: 10;
+}
+
+.header-inner {
+  max-width: 680px;
+  margin: 0 auto;
+}
+
+header h1 {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.5px;
+  color: #1a1a1a;
+}
+
+.page {
+  max-width: 680px;
+  margin: 0 auto;
+  padding: 48px 24px;
+}
+
+label {
+  display: block;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: #aaa;
+  margin-bottom: 10px;
+}
+
+.input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+input[type=password], input[type=text], button[type=submit] {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 13px;
+  padding: 5px 14px;
+  border: 1px solid #ccc8c0;
+  border-radius: 20px;
+  background: transparent;
+  outline: none;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+input[type=password], input[type=text] {
+  flex: 1;
+  color: #333;
+  cursor: text;
+}
+input:focus { border-color: #aaa; }
+input::placeholder { color: #bbb; }
+
+.intro {
+  font-size: 15px;
+  line-height: 1.55;
+  color: #444;
+  margin-bottom: 28px;
+}
+.intro code { font-size: 13px; }
+.field { margin-bottom: 20px; }
+
+button[type=submit] {
+  border-color: #1a1a1a;
+  background: #1a1a1a;
+  color: #f7f4ef;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+button[type=submit]:hover { opacity: 0.8; }
+
+.error {
+  margin-top: 14px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 13px;
+  color: #bf3a3a;
+}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="header-inner">
+    <h1>Dwitter</h1>
+  </div>
+</header>
+
+<div class="page">
+  <p class="intro">This instance has no admin password yet. Choose one to open the
+  admin panel. To prove you run this server, enter the setup code printed in
+  dwitter's log when it started (<code>No admin password yet: … setup code …</code>).</p>
+  <form method="POST" action="/api/setup">
+    <div class="field">
+      <label for="code">Setup code</label>
+      <div class="input-row">
+        <input id="code" type="text" name="code" autofocus autocomplete="off" spellcheck="false">
+      </div>
+    </div>
+    <div class="field">
+      <label for="pw">New admin password</label>
+      <div class="input-row">
+        <input id="pw" type="password" name="password" autocomplete="new-password" minlength="8"
+               placeholder="at least 8 characters">
+      </div>
+    </div>
+    <div class="field">
+      <label for="pw2">Repeat it</label>
+      <div class="input-row">
+        <input id="pw2" type="password" name="confirm" autocomplete="new-password">
+        <button type="submit">Set password</button>
+      </div>
+    </div>
+  </form>
+  <div id="err" class="error"></div>
+</div>
+
+<script>
+const messages = {
+  code:     'Wrong setup code. It is in the log printed when dwitter started.',
+  short:    'The password needs at least 8 characters.',
+  mismatch: 'The two passwords differ.',
+};
+const err = new URLSearchParams(window.location.search).get('error');
+if (err) document.getElementById('err').textContent = messages[err] || 'Setup failed.';
+</script>
+</body>
+</html>

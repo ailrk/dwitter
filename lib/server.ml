@@ -37,52 +37,6 @@ type broker = {
 
 let subscriber_capacity = 64
 
-(* Admin login sessions: one random token per login, expiring after [ttl]
-   and revoked on logout.  Login attempts are serialised and each failure
-   costs a second, capping password guessing at ~1/s. *)
-module Sessions = struct
-  type t = {
-    tokens     : (string, float) Hashtbl.t;   (* token -> expiry (unix time) *)
-    login_lock : Eio.Mutex.t;
-  }
-
-  let ttl = 24. *. 3600.
-
-  let create () = { tokens = Hashtbl.create 8; login_lock = Eio.Mutex.create () }
-
-  let prune t =
-    let now = Unix.gettimeofday () in
-    Hashtbl.filter_map_inplace (fun _ exp -> if exp > now then Some exp else None) t.tokens
-
-  let start t =
-    prune t;
-    let token = Util.random_hex 32 in
-    Hashtbl.replace t.tokens token (Unix.gettimeofday () +. ttl);
-    token
-
-  let valid t token =
-    match Hashtbl.find_opt t.tokens token with
-    | Some exp -> exp > Unix.gettimeofday ()
-    | None     -> false
-
-  let revoke t token = Hashtbl.remove t.tokens token
-end
-
-type ctx = {
-  store          : Store.t;
-  broker         : broker;
-  filter_cache   : (float * string list * string list) option ref;
-  status_cache   : status_cache;
-  ctl            : Types.pipeline_control;
-  get_logs       : unit -> log_entry list;
-  post_now       : unit -> bool;
-  serve_mode     : bool;
-  web_dir        : string option;   (* None: the copy built into the binary *)
-  admin_password : string;
-  api_tokens     : string list;   (* bearer tokens for bots; admin rights *)
-  sessions       : Sessions.t;
-}
-
 let make_broker () = { subs = []; mutex = Eio.Mutex.create () }
 
 let subscribe broker sub =
@@ -158,18 +112,6 @@ let bearer_token (req : Http_server.request) =
     Some (String.trim (String.sub v 7 (String.length v - 7)))
   | _ -> None
 
-(* Admin access: a login session (cookie, the web UI) or an API token
-   (Authorization: Bearer, for bots).  Open to everyone only when neither a
-   password nor any token is configured. *)
-let is_authed ~admin_password ~api_tokens ~sessions (req : Http_server.request) =
-  (admin_password = "" && api_tokens = []) ||
-  (match get_cookie req "authId" with
-   | Some token -> Sessions.valid sessions token
-   | None       -> false) ||
-  (match bearer_token req with
-   | Some token -> List.exists (ct_equal token) api_tokens
-   | None       -> false)
-
 (* Behind a TLS-terminating proxy the cookie must be Secure. *)
 let cookie_attrs (req : Http_server.request) =
   "HttpOnly; Path=/; SameSite=Strict"
@@ -177,44 +119,149 @@ let cookie_attrs (req : Http_server.request) =
      | Some p when String.lowercase_ascii (String.trim p) = "https" -> "; Secure"
      | _ -> "")
 
-let check_password ~stored_hash submitted =
-  (* stored_hash is "<hex_salt>:<hex_sha256>" produced at startup *)
-  match String.index_opt stored_hash ':' with
-  | None -> false
-  | Some i ->
-    let salt = String.sub stored_hash 0 i in
-    let expected = String.sub stored_hash (i+1) (String.length stored_hash - i - 1) in
-    let actual = Digestif.SHA256.(to_hex (digest_string (salt ^ submitted))) in
-    ct_equal actual expected
+(* Admin access.  The admin page and API need a login session (a cookie, for
+   the web UI) or an API token (Authorization: Bearer, for bots); nothing is
+   open by default.
 
-let handle_login ~env ~admin_password ~sessions flow (req : Http_server.request) =
-  if admin_password = "" then
-    Http_server.write_redirect flow "/admin"
-  else
-    let pairs =
-      String.split_on_char '&' req.body
-      |> List.filter_map (fun s ->
-         match String.index_opt s '=' with
-         | None -> None
-         | Some i ->
-           Some (Http_server.url_decode (String.sub s 0 i),
-                 Http_server.url_decode (String.sub s (i+1) (String.length s - i - 1))))
-    in
-    let submitted = List.assoc_opt "password" pairs |> Option.value ~default:"" in
-    let ok = with_mutex sessions.Sessions.login_lock (fun () ->
-      let ok = check_password ~stored_hash:admin_password submitted in
-      if not ok then Eio.Time.sleep (Eio.Stdenv.clock env) 1.0;
-      ok) in
-    if ok then
-      Http_server.write_response flow 302 ""
-        ~headers:[ "Location",   "/admin"
-                 ; "Set-Cookie", Printf.sprintf "authId=%s; %s"
-                     (Sessions.start sessions) (cookie_attrs req) ]
-    else
-      Http_server.write_redirect flow "/login?error=1"
+   The password is given with --admin-password, or else set once from the
+   web UI and kept, hashed, in the database.  Until it is set, /admin asks
+   for one together with a setup code printed in the server's log, so only
+   someone who can read the log can claim the instance.  Login and setup
+   attempts are serialised and each failure costs a second, capping
+   guessing at ~1/s.  Sessions expire after [ttl] and end on logout. *)
+module Auth = struct
+  type t = {
+    store              : Store.t;
+    mutable hash       : string option;   (* None: no password yet *)
+    setup_code         : string;
+    api_tokens         : string list;
+    sessions           : (string, float) Hashtbl.t;   (* token -> expiry (unix time) *)
+    lock               : Eio.Mutex.t;
+  }
 
-let handle_logout ~sessions flow (req : Http_server.request) =
-  Option.iter (Sessions.revoke sessions) (get_cookie req "authId");
+  let ttl           = 24. *. 3600.
+  let iterations    = 200_000
+  let setting       = "admin_password"
+  let min_length    = 8
+
+  (* "pbkdf2-sha256$<iterations>$<salt>$<hash>" *)
+  let hash_password password =
+    let salt = Util.random_hex 16 in
+    Printf.sprintf "pbkdf2-sha256$%d$%s$%s" iterations salt
+      (Util.pbkdf2_sha256 ~password ~salt ~iterations)
+
+  let matches stored password =
+    match String.split_on_char '$' stored with
+    | ["pbkdf2-sha256"; n; salt; hash] ->
+      (match int_of_string_opt n with
+       | Some iterations -> ct_equal hash (Util.pbkdf2_sha256 ~password ~salt ~iterations)
+       | None -> false)
+    | _ -> false
+
+  let create ~store ~password ~api_tokens =
+    { store; api_tokens;
+      hash = (if password <> "" then Some (hash_password password)
+              else Store.get_setting store setting);
+      setup_code = Util.random_hex 6;
+      sessions = Hashtbl.create 8; lock = Eio.Mutex.create () }
+
+  let has_password t = t.hash <> None
+
+  let start_session t =
+    let now = Unix.gettimeofday () in
+    Hashtbl.filter_map_inplace (fun _ exp -> if exp > now then Some exp else None) t.sessions;
+    let token = Util.random_hex 32 in
+    Hashtbl.replace t.sessions token (now +. ttl);
+    token
+
+  let end_session t token = Hashtbl.remove t.sessions token
+
+  let authed t (req : Http_server.request) =
+    (match get_cookie req "authId" with
+     | Some token ->
+       (match Hashtbl.find_opt t.sessions token with
+        | Some exp -> exp > Unix.gettimeofday ()
+        | None     -> false)
+     | None -> false) ||
+    (match bearer_token req with
+     | Some token -> List.exists (ct_equal token) t.api_tokens
+     | None       -> false)
+
+  (* Run [attempt] under the lock, then [commit] its result, still under
+     the lock; a failure costs a second.  Hashing runs in a system thread,
+     so other requests are served meanwhile. *)
+  let guarded ~clock ?(commit = ignore) t attempt =
+    with_mutex t.lock (fun () ->
+      let r = Eio_unix.run_in_systhread attempt in
+      (match r with Ok v -> commit v | Error _ -> Eio.Time.sleep clock 1.0);
+      r)
+
+  let login ~clock t password =
+    match t.hash with
+    | None -> Error `No_password
+    | Some stored ->
+      guarded ~clock t (fun () -> if matches stored password then Ok () else Error `Wrong)
+
+  let setup ~clock t ~code ~password ~confirm =
+    guarded ~clock t
+      ~commit:(fun hash -> Store.set_setting t.store setting hash; t.hash <- Some hash)
+      (fun () ->
+        if t.hash <> None then Error `Already_set
+        else if not (ct_equal code t.setup_code) then Error `Code
+        else if String.length password < min_length then Error `Short
+        else if password <> confirm then Error `Mismatch
+        else Ok (hash_password password))
+    |> Result.map ignore
+end
+
+type ctx = {
+  store        : Store.t;
+  broker       : broker;
+  filter_cache : (float * string list * string list) option ref;
+  status_cache : status_cache;
+  ctl          : Types.pipeline_control;
+  get_logs     : unit -> log_entry list;
+  post_now     : unit -> bool;
+  serve_mode   : bool;
+  web_dir      : string option;   (* None: the copy built into the binary *)
+  auth         : Auth.t;
+}
+
+let form_fields (req : Http_server.request) =
+  String.split_on_char '&' req.body
+  |> List.filter_map (fun s ->
+     match String.index_opt s '=' with
+     | None -> None
+     | Some i ->
+       Some (Http_server.url_decode (String.sub s 0 i),
+             Http_server.url_decode (String.sub s (i+1) (String.length s - i - 1))))
+
+let field fields k = Option.value ~default:"" (List.assoc_opt k fields)
+
+let with_session (auth : Auth.t) flow req =
+  Http_server.write_response flow 302 ""
+    ~headers:[ "Location",   "/admin"
+             ; "Set-Cookie", Printf.sprintf "authId=%s; %s" (Auth.start_session auth) (cookie_attrs req) ]
+
+let handle_login ~env (auth : Auth.t) flow (req : Http_server.request) =
+  let password = field (form_fields req) "password" in
+  match Auth.login ~clock:(Eio.Stdenv.clock env) auth password with
+  | Ok ()               -> with_session auth flow req
+  | Error `No_password  -> Http_server.write_redirect flow "/setup"
+  | Error `Wrong        -> Http_server.write_redirect flow "/login?error=1"
+
+let handle_setup ~env (auth : Auth.t) flow (req : Http_server.request) =
+  let f = form_fields req in
+  match Auth.setup ~clock:(Eio.Stdenv.clock env) auth
+          ~code:(String.trim (field f "code")) ~password:(field f "password") ~confirm:(field f "confirm") with
+  | Ok ()               -> with_session auth flow req
+  | Error `Already_set  -> Http_server.write_redirect flow "/login"
+  | Error `Code         -> Http_server.write_redirect flow "/setup?error=code"
+  | Error `Short        -> Http_server.write_redirect flow "/setup?error=short"
+  | Error `Mismatch     -> Http_server.write_redirect flow "/setup?error=mismatch"
+
+let handle_logout (auth : Auth.t) flow (req : Http_server.request) =
+  Option.iter (Auth.end_session auth) (get_cookie req "authId");
   Http_server.write_response flow 302 ""
     ~headers:[ "Location",   "/"
              ; "Set-Cookie", "authId=; HttpOnly; Path=/; Max-Age=0" ]
@@ -683,10 +730,11 @@ let handle_static ~env ~web_dir flow path =
     | exception _   -> not_found ()
 
 let route ~env (c : ctx) flow (req : Http_server.request) =
-  let authed      = is_authed ~admin_password:c.admin_password ~api_tokens:c.api_tokens
-                      ~sessions:c.sessions req in
-  let deny_api  () = Http_server.write_json     flow 401 {|{"error":"unauthorized"}|} in
-  let deny_page () = Http_server.write_redirect flow "/login" in
+  let authed = Auth.authed c.auth req in
+  let deny_api () =
+    if Auth.has_password c.auth then Http_server.write_json flow 401 {|{"error":"unauthorized"}|}
+    else Http_server.write_json flow 403 {|{"error":"no admin password yet: open /admin to set one"}|} in
+  let deny_page () = Http_server.write_redirect flow (if Auth.has_password c.auth then "/login" else "/setup") in
   let guard_api  f = if authed then f () else deny_api  () in
   let guard_page f = if authed then f () else deny_page () in
   match req.meth, req.path with
@@ -697,9 +745,13 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "GET",  "/api/item"          -> handle_item          ~store:c.store flow req
   | "GET",  "/api/filter-search" -> handle_filter_search ~store:c.store ~filter_cache:c.filter_cache flow req
   (* Auth *)
+  | "GET",  "/login" when not (Auth.has_password c.auth) -> Http_server.write_redirect flow "/setup"
   | "GET",  "/login"            -> handle_static       ~env ~web_dir:c.web_dir flow "/login.html"
-  | "POST", "/api/login"        -> handle_login        ~env ~admin_password:c.admin_password ~sessions:c.sessions flow req
-  | "POST", "/api/logout"       -> handle_logout       ~sessions:c.sessions flow req
+  | "GET",  "/setup" when Auth.has_password c.auth -> Http_server.write_redirect flow "/login"
+  | "GET",  "/setup"            -> handle_static       ~env ~web_dir:c.web_dir flow "/setup.html"
+  | "POST", "/api/login"        -> handle_login        ~env c.auth flow req
+  | "POST", "/api/setup"        -> handle_setup        ~env c.auth flow req
+  | "POST", "/api/logout"       -> handle_logout       c.auth flow req
   (* Admin page *)
   | "GET",  "/admin"            -> guard_page (fun () -> handle_static ~env ~web_dir:c.web_dir flow "/admin.html")
   | "GET",  "/admin.html"       -> guard_page (fun () -> handle_static ~env ~web_dir:c.web_dir flow "/admin.html")
@@ -746,9 +798,8 @@ let start ~env ~sw ~cfg (c : ctx) =
   let refresh_store = Store.open_db cfg.Types.db_path in
   Eio.Fiber.fork ~sw (fun () ->
     run_status_refresh ~env ~store:refresh_store ~status_cache:c.status_cache ~broker:c.broker);
-  if c.admin_password <> "" then
-    Printf.printf "Admin auth enabled\n%!"
-  else
-    Printf.printf "Admin auth disabled (set DWITTER_ADMIN_PASSWORD to enable)\n%!";
+  if not (Auth.has_password c.auth) then
+    Printf.printf "No admin password yet: open http://localhost:%d/admin and enter setup code %s\n%!"
+      cfg.port c.auth.setup_code;
   Printf.printf "Listening on http://localhost:%d\n%!" cfg.port;
   Http_server.run ~env ~sw ~port:cfg.port (make_handler ~env c)

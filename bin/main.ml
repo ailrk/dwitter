@@ -118,7 +118,7 @@ let () = Arg.parse [
   flag "--source"           (Arg.String (fun v -> source_specs_ref := !source_specs_ref @ [v]))
     (" Document source, repeatable [DWITTER_SOURCES, ';'-separated; default " ^ default_source ^ "]");
   flag "--web-dir"          (Arg.String (fun v -> web_dir_ref         := v)) " Serve the web UI from this directory instead of the copy built in, to work on it without rebuilding (e.g. js/dist) [DWITTER_WEB_DIR]";
-  flag "--admin-password"   (Arg.String (fun v -> admin_password_ref  := v)) " Admin password [DWITTER_ADMIN_PASSWORD]";
+  flag "--admin-password"   (Arg.String (fun v -> admin_password_ref  := v)) " Admin password; without one, set it from /admin on first visit [DWITTER_ADMIN_PASSWORD]";
   flag "--api-tokens-file"  (Arg.String (fun v -> api_tokens_file_ref := v)) " File of bearer tokens for bots, one per line [DWITTER_API_TOKENS_FILE]";
   flag "--embed-model"      (Arg.String (fun v -> embed_model_ref     := v)) " Embed model [DWITTER_EMBED_MODEL, default nomic-embed-text]";
   flag "--ocr-model"        (Arg.String (fun v -> ocr_model_ref       := v)) " Vision model for scanned PDFs [DWITTER_OCR_MODEL, default glm-ocr:latest]";
@@ -224,16 +224,6 @@ let () = Eio_main.run @@ fun env ->
   Random.self_init ();   (* for the Random scheduling strategy; secrets use /dev/urandom *)
   Eio.Switch.run @@ fun sw ->
   let is_debug = !debug_path_ref <> "" in
-  (* Hash the password immediately; store only salt:hash *)
-  let hash_password plaintext =
-    if plaintext = "" then "" else begin
-      let salt = Util.random_hex 16 in
-      let hash = Digestif.SHA256.(to_hex (digest_string (salt ^ plaintext))) in
-      salt ^ ":" ^ hash
-    end
-  in
-  let admin_password_hash = hash_password !admin_password_ref in
-  admin_password_ref := "";
 
   let llm_backends =
     let from_env = parse_llm_backends (getenv "DWITTER_LLM_BACKENDS" "") in
@@ -260,7 +250,6 @@ let () = Eio_main.run @@ fun env ->
     compile_prompt    = read_prompt_file !compile_prompt_file    Generate.default_compile_prompt;
     dweet_prompt      = read_prompt_file !dweet_prompt_file      Generate.default_dweet_prompt;
     synthesize_prompt = read_prompt_file !synthesize_prompt_file Generate.default_synthesize_prompt;
-    admin_password    = admin_password_hash;
   } in
 
   let cwd = Eio.Stdenv.cwd env in
@@ -330,10 +319,11 @@ let () = Eio_main.run @@ fun env ->
   let ctx = Server.{
     store = server_store; broker; filter_cache; status_cache; ctl;
     get_logs; post_now; serve_mode = !serve_ref;
-    web_dir = (if !web_dir_ref = "" then None else Some !web_dir_ref); admin_password = cfg.Types.admin_password;
-    api_tokens = read_api_tokens !api_tokens_file_ref;
-    sessions = Server.Sessions.create ();
+    web_dir = (if !web_dir_ref = "" then None else Some !web_dir_ref);
+    auth = Server.Auth.create ~store:server_store ~password:!admin_password_ref
+             ~api_tokens:(read_api_tokens !api_tokens_file_ref);
   } in
+  admin_password_ref := "";
 
   Eio.Fiber.fork ~sw (fun () ->
     Poster.run ~clock:(Eio.Stdenv.clock env) ~store ~on_post ~log ~interval:60.0 ~burst:1);

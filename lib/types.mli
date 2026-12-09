@@ -124,5 +124,4 @@ type config = {
   compile_prompt    : string;
   dweet_prompt      : string;
   synthesize_prompt : string;
-  admin_password    : string;  (* empty = no auth required *)
 }
