@@ -3,7 +3,7 @@ open Types
 type kind =
   | Extract
   | Render
-  | OcrPage       of { page_n : int; page_path : string }
+  | OcrPage       of { page_n : int }   (* 1-based page of the doc's PDF *)
   | CompileChunk  of { chunk_idx : int; total : int }
   | GenerateDweet of { poi_id : int }
   | EmbedPoi      of { poi_id : int }
@@ -50,14 +50,14 @@ let kind_name = function
 (* One representative of each kind, for anything that iterates over kinds. *)
 let all_kinds = [
   Extract; Render;
-  OcrPage { page_n = 0; page_path = "" };
+  OcrPage { page_n = 0 };
   CompileChunk { chunk_idx = 0; total = 0 };
   GenerateDweet { poi_id = 0 }; EmbedPoi { poi_id = 0 }; Synthesize { poi_id = 0 };
 ]
 
 (* Stored kind names, for SQL that filters on one kind. *)
 module Name = struct
-  let ocr_page      = kind_name (OcrPage { page_n = 0; page_path = "" })
+  let ocr_page      = kind_name (OcrPage { page_n = 0 })
   let compile_chunk = kind_name (CompileChunk { chunk_idx = 0; total = 0 })
   let synthesize    = kind_name (Synthesize { poi_id = 0 })
 end
@@ -88,8 +88,8 @@ let sql_case ~column ~default f =
     default
 
 let payload_of_kind = function
-  | OcrPage { page_n; page_path } ->
-    `Assoc [("page_n", `Int page_n); ("page_path", `String page_path)]
+  | OcrPage { page_n } ->
+    `Assoc [("page_n", `Int page_n)]
     |> Yojson.Basic.to_string
   | CompileChunk { chunk_idx; total } ->
     `Assoc [("chunk_idx", `Int chunk_idx); ("total", `Int total)]
@@ -109,8 +109,7 @@ let kind_of_name_payload name payload =
     try Some (match sample with
       | Extract         -> Extract
       | Render          -> Render
-      | OcrPage _       -> OcrPage { page_n = int "page_n";
-                                     page_path = j |> member "page_path" |> to_string }
+      | OcrPage _       -> OcrPage { page_n = int "page_n" }
       | CompileChunk _  -> CompileChunk { chunk_idx = int "chunk_idx"; total = int "total" }
       | GenerateDweet _ -> GenerateDweet { poi_id = int "poi_id" }
       | EmbedPoi _      -> EmbedPoi      { poi_id = int "poi_id" }

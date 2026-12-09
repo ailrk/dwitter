@@ -505,9 +505,9 @@ let delete_source_entry store ~source ~entry_id =
   exec_bind store "DELETE FROM source_entries WHERE source = ? AND entry_id = ?" [source; entry_id]
 
 (* Will anything still read this content's source file?  Only extraction
-   (and rendering, for scans) does, and only before the text is stored: while
-   an extract/render task is pending, running, or dead-lettered awaiting a
-   retry — or not queued yet.  Every later stage reads the text from the DB;
+   (and, for scans, page counting and per-page OCR, which renders each page
+   from the PDF) does, and only before the text is stored: while such a task
+   is pending, running, or dead-lettered awaiting a retry — or not queued yet.  Every later stage reads the text from the DB;
    removed docs, and docs whose extraction ran but found too little text,
    need nothing. *)
 let needs_source_sql = {|
@@ -515,7 +515,7 @@ let needs_source_sql = {|
   AND NOT EXISTS (SELECT 1 FROM doc_texts t WHERE t.doc_hash = d.hash)
   AND (NOT EXISTS (SELECT 1 FROM tasks k WHERE k.doc_id = d.id)
        OR EXISTS (SELECT 1 FROM tasks k WHERE k.doc_id = d.id
-                  AND k.kind IN ('extract', 'render')
+                  AND k.kind IN ('extract', 'render', 'ocr_page')
                   AND k.status IN ('pending', 'running', 'failed')))|}
 
 let doc_needs_source store (DocHash h) =

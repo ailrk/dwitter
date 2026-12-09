@@ -4,9 +4,7 @@ A twitter for documents. Drop PDFs in, get a feed of interesting posts out.
 
 Dwitter watches any number of sources (directories, S3 buckets, RSS/Atom feeds) for documents, extracts their text,
 uses an LLM to distill points of interest, and generates short posts from
-them. It talks to any OpenAI-compatible API, so it can run fully locally
-([Ollama](https://ollama.com), llama.cpp, vLLM, LM Studio) or against a hosted
-provider.
+them. Works with OpenAI-compatible API.
 
 ## How it works
 

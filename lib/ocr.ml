@@ -35,21 +35,39 @@ let nonws s =
 
 (* --- Vision OCR (scanned PDFs) --- *)
 
-let render_pages ~env ~pdf_path ~out_dir =
+(* Pages are rendered one at a time, by the OCR task that reads it, and
+   deleted after: a book waiting for OCR holds no images, only its PDF. *)
+
+(* Number of pages, from the PDF's page tree ("Pages: N" in pdfinfo's
+   output): nothing is drawn. *)
+let page_count ~env ~pdf_path =
   Eio.Switch.run @@ fun sw ->
   let mgr  = Eio.Stdenv.process_mgr env in
-  let cwd  = Eio.Stdenv.cwd env in
   let fs   = Eio.Stdenv.fs env in
   let null = Eio.Path.open_out ~sw ~append:false ~create:`Never
                Eio.Path.(fs / "/dev/null") in
-  let tmpl = Filename.concat out_dir "page-%d.png" in
+  let out = Eio.Process.parse_out mgr ~stderr:null Eio.Buf_read.take_all
+      ["pdfinfo"; pdf_path] in
+  let pages = List.find_map (fun line ->
+      match String.index_opt line ':' with
+      | Some i when String.trim (String.sub line 0 i) = "Pages" ->
+        int_of_string_opt (String.trim (String.sub line (i + 1) (String.length line - i - 1)))
+      | _ -> None) (String.split_on_char '\n' out) in
+  match pages with
+  | Some n when n > 0 -> n
+  | _ -> failwith "pdfinfo reported no pages"
+
+(* Render page [page_n] (1-based) at 150 dpi -> out_dir/page-<n>.png *)
+let render_page ~env ~pdf_path ~out_dir ~page_n =
+  Eio.Switch.run @@ fun sw ->
+  let mgr  = Eio.Stdenv.process_mgr env in
+  let fs   = Eio.Stdenv.fs env in
+  let null = Eio.Path.open_out ~sw ~append:false ~create:`Never
+               Eio.Path.(fs / "/dev/null") in
+  let path = Filename.concat out_dir (Printf.sprintf "page-%d.png" page_n) in
   Eio.Process.run mgr ~stdout:null ~stderr:null
-    ["mutool"; "draw"; "-o"; tmpl; "-r"; "150"; pdf_path];
-  let entries = Eio.Path.read_dir Eio.Path.(cwd / out_dir) in
-  entries
-  |> List.filter (fun f -> Filename.check_suffix f ".png")
-  |> List.sort String.compare
-  |> List.map (Filename.concat out_dir)
+    ["mutool"; "draw"; "-r"; "150"; "-o"; path; pdf_path; string_of_int page_n];
+  path
 
 let encode_image ~env path =
   let cwd = Eio.Stdenv.cwd env in

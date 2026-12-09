@@ -626,43 +626,35 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
       end)
 
   | Task.Render ->
+    (* Only counts the pages: each OcrPage task renders its own page right
+       before OCR and deletes the image after, so a book waiting for OCR
+       holds no page images, only its PDF. *)
     verify_source doc;
-    (let cwd      = Eio.Stdenv.cwd env in
-      let work_dir = Ocr.make_work_dir ~env doc.hash in
-      let existing =
-        (try Eio.Path.read_dir Eio.Path.(cwd / work_dir)
-             |> List.filter (fun f -> Filename.check_suffix f ".png")
-             |> List.sort String.compare
-             |> List.map (Filename.concat work_dir)
-         with _ -> [])
-      in
-      let pages =
-        if existing <> [] then begin
-          log doc.file_name "render"
-            (Printf.sprintf "reusing %d existing pages" (List.length existing));
-          existing
-        end else begin
-          log doc.file_name "render" "running mutool...";
-          let ps = Ocr.render_pages ~env ~pdf_path:doc.file_path ~out_dir:work_dir in
-          log doc.file_name "render" (Printf.sprintf "%d pages rendered" (List.length ps));
-          ps
-        end
-      in
-      enqueue_many store queue doc doc_id
-        (List.mapi (fun i page_path -> Task.OcrPage { page_n = i + 1; page_path }) pages))
+    let n = Ocr.page_count ~env ~pdf_path:doc.file_path in
+    log doc.file_name "render" (Printf.sprintf "%d pages to OCR" n);
+    enqueue_many store queue doc doc_id
+      (List.init n (fun i -> Task.OcrPage { page_n = i + 1 }))
 
-  | Task.OcrPage { page_n; page_path } ->
+  | Task.OcrPage { page_n } ->
     let total = Store.count_ocr_tasks store doc_id in
     log doc.file_name "ocr" (Printf.sprintf "page %d/%d" page_n total);
-    with_llm_slot (fun slot ->
-      let cfg = slot_cfg cfg slot in
-      (* A failed page raises (-> retry / dead-letter) instead of being
-         saved as "" forever. *)
-      let page_text =
-        match Ocr.ocr_page ~env ~cfg ~page_n page_path with
-        | Error e -> failwith e
-        | Ok p    -> p.content
-      in
+    (* The page is rendered from the doc's PDF (checked to still hold this
+       doc's content: hashing costs far less than the OCR call) before an
+       LLM slot is taken, and its image deleted whatever the outcome. *)
+    verify_source doc;
+    let page_path = Ocr.render_page ~env ~pdf_path:doc.file_path
+        ~out_dir:(Ocr.make_work_dir ~env doc.hash) ~page_n in
+    let page_text =
+      Fun.protect ~finally:(fun () -> try Sys.remove page_path with Sys_error _ -> ())
+        (fun () ->
+          with_llm_slot (fun slot ->
+            let cfg = slot_cfg cfg slot in
+            (* A failed page raises (-> retry / dead-letter) instead of being
+               saved as "" forever. *)
+            match Ocr.ocr_page ~env ~cfg ~page_n page_path with
+            | Error e -> failwith e
+            | Ok p    -> p.content))
+    in
       ignore (Store.save_page_text store doc_id page_n page_text);
       (* Checked on every run, not only when this page was new: a retried
          last page must reach the guard below again. *)
@@ -678,8 +670,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
             if float with_text < ocr_min_text_share *. float n then begin
               let reason = Printf.sprintf
                 "OCR found text on only %d of %d pages; the scans are unreadable \
-                 to the OCR model, or the page images were missing — retry re-renders \
-                 and OCRs every page" with_text n in
+                 to the OCR model — retry OCRs every page again" with_text n in
               Ocr.rm_rf ~env (Ocr.make_work_dir ~env doc.hash);
               Store.reset_ocr_as_failed store doc_id ~error:reason;
               raise (Unusable_output reason)
@@ -697,7 +688,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
             log doc.file_name "ocr" (Printf.sprintf "complete — %s, %d chunks"
               (fmt_size (String.length full_text)) total_c);
             enqueue_many store queue doc doc_id (compile_kinds chunks)
-          end))
+          end)
 
   | Task.CompileChunk { chunk_idx; total } ->
     log doc.file_name "compile" (Printf.sprintf "chunk %d/%d" (chunk_idx + 1) total);
