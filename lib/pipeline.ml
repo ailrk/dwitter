@@ -833,6 +833,18 @@ let run_task ~env ~sw ~cfg (s : state) ~slot (task : Task.t) =
        Printf.eprintf "  failure handling error for task %d: %s\n%!"
          task.id (Printexc.to_string exn2))
 
+(* [run_task], for the runners: a store write that fails while recording
+   the outcome (the DB locked past its timeout, a full disk) is logged and
+   the runner goes on.  The task stays 'running' in the DB and is resumed
+   at the next start. *)
+let run_task_guarded ~env ~sw ~cfg (s : state) ~slot (task : Task.t) =
+  try run_task ~env ~sw ~cfg s ~slot task with
+  | Eio.Cancel.Cancelled _ as e -> raise e
+  | exn ->
+    log ~log_fn:s.log_fn task.doc.file_name (Task.kind_name task.kind)
+      (Printf.sprintf "ERROR recording the outcome, resumes after a restart: %s"
+         (Printexc.to_string exn))
+
 (* --- Runners ---
    Concurrency follows resources, not a worker count: one runner per LLM
    slot, plus [cfg.local_concurrency] runners for work that needs no LLM
@@ -857,7 +869,7 @@ let llm_runner ~env ~sw ~cfg (s : state) ~runner (slot : Types.llm_backend) =
           give_back s task;
           Breaker.abort s.breaker url ~runner
         end else
-          run_task ~env ~sw ~cfg s ~slot:(Some (runner, slot)) task
+          run_task_guarded ~env ~sw ~cfg s ~slot:(Some (runner, slot)) task
     end;
     Eio.Fiber.yield ();
     loop ()
@@ -870,7 +882,7 @@ let local_runner ~env ~sw ~cfg (s : state) =
     else begin
       let task = PQueue.pop s.queue ~accept:(fun t -> not (Task.needs_llm t.Task.kind)) in
       if !(s.paused) then give_back s task
-      else run_task ~env ~sw ~cfg s ~slot:None task
+      else run_task_guarded ~env ~sw ~cfg s ~slot:None task
     end;
     Eio.Fiber.yield ();
     loop ()
@@ -1023,7 +1035,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
     let interval = 300.0 in
     let rec loop () =
       Eio.Time.sleep clock interval;
-      if not !(ctl.paused) then begin
+      if not !(ctl.paused) then guarded "(synthesis)" (fun () ->
         let seeds = Store.find_synthesis_seeds store ~limit:5 in
         if seeds <> [] then
           log ~log_fn "(synthesis)" "synth-loop"
@@ -1034,8 +1046,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
           | Some seed_doc ->
             enqueue store queue seed_doc seed_doc_id
               (Task.Synthesize { poi_id = seed_poi_id })
-        ) seeds
-      end;
+        ) seeds);
       loop ()
     in
     loop ()

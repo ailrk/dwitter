@@ -288,7 +288,7 @@ let scan t (src : Source.t) =
 let run t ~clock ~paused =
   Eio.Fiber.all (List.map (fun (src : Source.t) () ->
     let rec loop () =
-      if not !paused then scan t src;
+      if not !paused then guarded t ("(" ^ src.name ^ ")") (fun () -> scan t src);
       Eio.Time.sleep clock src.poll_interval;
       loop ()
     in
