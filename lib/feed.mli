@@ -1,11 +1,12 @@
 (* RSS and Atom parsing. *)
 
 type item = {
-  id : string;
-  title : string;
-  link : string;
-  date : string;
-  summary : string;
-  content : string;
+  id      : string;   (* guid / atom:id, else the link, else title + date *)
+  title   : string;   (* plain text *)
+  link    : string;
+  date    : string;   (* as written in the feed; "" if none *)
+  summary : string;   (* HTML (description / summary) *)
+  content : string;   (* HTML (content:encoded / atom content); "" if none *)
 }
+
 val parse : string -> item list

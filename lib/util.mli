@@ -1,16 +1,15 @@
 (* Small helpers shared by every module: strings, files, Eio. *)
 
-val random_hex : int -> string
-val with_mutex : Eio.Mutex.t -> (unit -> 'a) -> 'a
-val ignore_errors : default:'a -> (unit -> 'a) -> 'a
-val utf8_prefix : string -> int -> string
-val fit_file_name :
-  ?reserve:int -> uniq:String.t -> stem:string -> string -> string
-val remove_tree : string -> int
-val contains : string -> string -> bool
-val clip : int -> string -> string
-val elide : string -> int -> string
-val fmt_size : int -> string
-val utf8_decode : string -> int -> int * int
-val display_width : string -> int
+val random_hex       : int -> string
+val with_mutex       : Eio.Mutex.t -> (unit -> 'a) -> 'a
+val ignore_errors    : default:'a -> (unit -> 'a) -> 'a
+val utf8_prefix      : string -> int -> string
+val fit_file_name    : ?reserve:int -> uniq:String.t -> stem:string -> string -> string
+val remove_tree      : string -> int
+val contains         : string -> string -> bool
+val clip             : int -> string -> string
+val elide            : string -> int -> string
+val fmt_size         : int -> string
+val utf8_decode      : string -> int -> int * int
+val display_width    : string -> int
 val truncate_display : string -> int -> string -> string

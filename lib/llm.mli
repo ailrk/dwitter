@@ -1,16 +1,17 @@
 (* Client for OpenAI-compatible APIs (chat, vision, embeddings). *)
 
 type endpoint = { base_url : string; api_key : string; }
-val endpoint : Types.config -> Types.llm_backend -> endpoint
 exception Unavailable of string
-val embed :
-  env:Eio_unix.Stdenv.base ->
-  endpoint -> model:string -> string -> (float list, string) result
+
+val endpoint : Types.config -> Types.llm_backend -> endpoint
+val embed    : env:Eio_unix.Stdenv.base -> endpoint -> model:string -> string -> (float list, string) result
 val vision :
   env:Eio_unix.Stdenv.base ->
   endpoint ->
   model:string ->
-  prompt:string -> image_b64:string -> (string, string) result
+  prompt:string ->
+  image_b64:string ->
+  (string, string) result
 val chat_json :
   env:Eio_unix.Stdenv.base ->
   endpoint ->
@@ -19,4 +20,5 @@ val chat_json :
   temperature:float ->
   verbose:bool ->
   on_token:(string -> unit) ->
-  (string * string) list -> (string, string) result
+  (string * string) list ->
+  (string, string) result

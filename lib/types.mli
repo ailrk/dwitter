@@ -1,87 +1,128 @@
 (* Types shared across the pipeline, store and server. *)
 
 type strategy = Spread | Focused | Random | Synthesis
-val strategy_name : strategy -> string
+
+val strategy_name      : strategy -> string
 val strategy_of_string : string -> strategy option
+
 type doc_hash = DocHash of string
-module Doc_status :
-  sig
-    type t = Pending | Processing | Done | Failed | Removed
-    val all : t list
-    val to_string : t -> string
-    val of_string : string -> t
-  end
-type doc = { file_name : string; file_path : string; hash : doc_hash; }
+
+(* Lifecycle of a doc, stored in docs.status. *)
+module Doc_status : sig
+  type t =
+    | Pending      (* registered, nothing queued yet *)
+    | Processing   (* work queued or running *)
+    | Done         (* last pass found no new POIs *)
+    | Failed       (* has dead-lettered tasks; retry to resume *)
+    | Removed      (* no source holds this content any more *)
+
+  val all       : t list
+  val to_string : t -> string
+  val of_string : string -> t
+end
+
+type doc = {
+  file_name : string;
+  file_path : string;
+  hash      : doc_hash;
+}
+
 type poi = {
   fact : string;
-  why : string;
+  why  : string;
   hook : string;
   tags : string list;
 }
+
 type synthesis = {
-  id : int;
-  content : string;
-  tags : string list;
+  id          : int;
+  content     : string;
+  tags        : string list;
   source_pois : int list;
   source_docs : string list;
-  created_at : float;
-  diagram : string option;
+  created_at  : float;
+  diagram     : string option;
 }
+
 type dweet = {
-  id : int;
-  content : string;
-  tags : string list;
-  source_doc : string;
-  created_at : float;
-  diagram : string option;
+  id           : int;
+  content      : string;
+  tags         : string list;
+  source_doc   : string;
+  created_at   : float;
+  diagram      : string option;
   doc_position : float option;
 }
+
+(* One entry in the LLM pool.  concurrency = number of parallel slots. *)
 type llm_backend = {
-  url : string;
-  model : string;
-  concurrency : int;
-  reasoning_effort : string option;
+  url              : string;
+  model            : string;
+  concurrency      : int;
+  reasoning_effort : string option;  (* sent as reasoning_effort on chat calls; None = not sent *)
 }
-module Boost :
-  sig
-    type t = Up | Normal | Down
-    val to_int : t -> int
-    val of_int : int -> t
-    val to_string : t -> string
-  end
+
+(* A doc's standing in the queue, set from the admin UI: [Up] docs are
+   served before [Normal] ones, [Down] docs only when nothing else waits.
+   It lasts until the doc's queued work runs out. *)
+module Boost : sig
+  type t = Up | Normal | Down
+
+  (* serving order; also how it is stored in docs.boost *)
+  val to_int    : t -> int
+  val of_int    : int -> t
+  val to_string : t -> string
+end
+
+(* Admin actions, sent by the server and handled by the pipeline as soon as
+   they arrive (also while paused). *)
 type command =
-    Set_boost of int * Boost.t
-  | Retry_failed of int option
-  | Recompile_flagged
-type log_entry = { log_doc : string; log_tag : string; log_msg : string; }
+  | Set_boost   of int * Boost.t  (* doc id *)
+  | Retry_failed of int option  (* doc id; None = every dead-lettered task *)
+  | Recompile_flagged           (* a dweet was flagged: re-pass docs marked needs_recompile *)
+
+(* One pipeline log line, as fields: the terminal pads them into columns,
+   the admin UI lays them out itself (a browser's CJK glyphs are not exactly
+   two monospace cells wide, so padding with spaces can't align there). *)
+type log_entry = {
+  log_doc : string;   (* doc name, shortened; or "(gc)", "(watcher)", ... *)
+  log_tag : string;   (* stage / event *)
+  log_msg : string;
+}
+
+(* A configured source as the watcher last saw it, for the admin UI. *)
 type source_status = {
-  src_name : string;
-  src_interval : float;
-  src_keeps : bool;
-  src_entries : int;
-  src_last_ok : float;
-  src_error : string;
+  src_name     : string;
+  src_interval : float;          (* seconds between listings *)
+  src_keeps    : bool;           (* entries leaving the listing are kept (feeds) *)
+  src_entries  : int;            (* entries in its last successful listing *)
+  src_last_ok  : float;          (* time of that listing; 0 = none yet *)
+  src_error    : string;         (* "" when the last listing succeeded *)
 }
+
+(* Shared mutable state between the pipeline and server.
+   Created once in main and passed to both. *)
 type pipeline_control = {
-  paused : bool ref;
-  commands : command Eio.Stream.t;
-  strategy : strategy ref;
+  paused          : bool ref;
+  commands        : command Eio.Stream.t;
+  strategy        : strategy ref;
   llm_active_docs : int list ref;
-  llm_status : (string * string) list ref;
-  source_status : source_status list ref;
+  llm_status      : (string * string) list ref;  (* backend url -> breaker state, for the admin UI *)
+  source_status   : source_status list ref;      (* configured sources, for the admin UI *)
 }
+
 type config = {
-  llm_api_key : string;
-  ocr_model : string;
-  local_concurrency : int;
-  embed_model : string;
-  llm_backends : llm_backend list;
-  db_path : string;
-  port : int;
-  verbose : bool;
-  lang_map : (string * string) list;
-  compile_prompt : string;
-  dweet_prompt : string;
+  llm_api_key       : string;  (* "" = none; from DWITTER_LLM_API_KEY; sent to every backend *)
+  ocr_model         : string;
+  local_concurrency : int;     (* runners for non-LLM work: hashing, pdftotext, mutool *)
+  embed_model       : string;
+  llm_backends      : llm_backend list;
+  db_path           : string;
+  port              : int;
+  verbose           : bool;
+  lang_map          : (string * string) list;
+  compile_prompt    : string;
+  dweet_prompt      : string;
   synthesize_prompt : string;
-  admin_password : string;
+  admin_password    : string;  (* empty = no auth required *)
 }
