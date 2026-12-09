@@ -52,10 +52,6 @@
             yojson base64 digestif ssl
             ocaml_sqlite3 cstruct
           ];
-          postInstall = ''
-            mkdir -p $out/share/dwitter/js
-            cp -r js/dist $out/share/dwitter/js/dist
-          '';
         };
       }) // {
     nixosModules.default = import ./module.nix;

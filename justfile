@@ -4,9 +4,10 @@ default:
 build:
     dune build
 
-dev:
+# serves the web UI from js/dist, so edits show without a rebuild
+dev *args:
     dune build --watch &
-    dune exec bin/main.exe
+    dune exec bin/main.exe -- --web-dir js/dist {{args}}
 
 test:
     dune test

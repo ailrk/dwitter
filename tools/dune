@@ -1,0 +1,4 @@
+; Build-time helper: turns a directory into an OCaml module of its files,
+; so the web UI is compiled into the binary (see lib/dune).
+(executable
+ (name embed_dir))

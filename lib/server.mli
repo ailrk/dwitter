@@ -31,7 +31,7 @@ type ctx = {
   get_logs       : unit -> log_entry list;
   post_now       : unit -> bool;
   serve_mode     : bool;
-  web_dir        : string;
+  web_dir        : string option;   (* None: the copy built into the binary *)
   admin_password : string;
   api_tokens     : string list;   (* bearer tokens for bots; admin rights *)
   sessions       : Sessions.t;

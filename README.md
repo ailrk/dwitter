@@ -53,6 +53,8 @@ dune exec bin/main.exe -- --llm-backend http://localhost:11434/v1,qwen3.5:4b-q4_
 Drop PDFs into `_cache/docs/`. The feed is at `http://localhost:8080`, the
 admin panel at `/admin`.
 
+The web UI is built into the binary, so `dwitter` is all you need to deploy.
+
 To serve an existing database without an LLM, e.g. on a small server:
 
 ```sh
@@ -74,7 +76,7 @@ Every option can be a flag or an environment variable; the flag wins.
 | `--local-concurrency` | `DWITTER_LOCAL_CONCURRENCY` | `2` | Parallel non-LLM work (text extraction, page counting) |
 | `--admin-password` | `DWITTER_ADMIN_PASSWORD` | — | See [Access](#access) |
 | `--api-tokens-file` | `DWITTER_API_TOKENS_FILE` | — | See [Access](#access) |
-| `--web-dir` | `DWITTER_WEB_DIR` | `js/dist` | Static files |
+| `--web-dir` | `DWITTER_WEB_DIR` | built in | Serve the web UI from a directory instead, to work on it without rebuilding (`just dev` uses `js/dist`) |
 | `--serve` | `DWITTER_SERVE` | — | Serve only: no pipeline, no LLM |
 | `--paused` | — | — | Start with the pipeline paused |
 | `--debug <file>` | — | — | Run one file through every step and exit |

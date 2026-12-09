@@ -134,7 +134,6 @@ in {
             [
               "--port ${toString cfg.port}"
               "--db ${cfg.dataDir}/dwitter.db"
-              "--web-dir ${cfg.package}/share/dwitter/js/dist"
               "--embed-model ${lib.escapeShellArg cfg.embedModel}"
               "--ocr-model ${lib.escapeShellArg cfg.ocrModel}"
               "--local-concurrency ${toString cfg.localConcurrency}"

@@ -77,7 +77,7 @@ type ctx = {
   get_logs       : unit -> log_entry list;
   post_now       : unit -> bool;
   serve_mode     : bool;
-  web_dir        : string;
+  web_dir        : string option;   (* None: the copy built into the binary *)
   admin_password : string;
   api_tokens     : string list;   (* bearer tokens for bots; admin rights *)
   sessions       : Sessions.t;
@@ -660,23 +660,27 @@ let static_path path =
   else if List.exists bad segs then None
   else Some (String.concat "/" segs)
 
+let embedded = lazy (Hashtbl.of_seq (List.to_seq Web_assets.files))
+
+(* From the web dir on disk when one is given (to work on the UI without
+   rebuilding), else from the copy compiled into the binary. *)
 let handle_static ~env ~web_dir flow path =
-  match static_path path with
-  | None -> Http_server.write_response flow 404 "Not Found"
-  | Some safe ->
-  (* An absolute web dir must stay absolute: under [fs] a relative path is
-     resolved against the current directory, not the filesystem root. *)
-  let base, dir =
-    if String.length web_dir > 0 && web_dir.[0] = '/' then (Eio.Stdenv.fs env, web_dir)
-    else (Eio.Stdenv.cwd env, web_dir)
-  in
-  let fpath = Filename.concat dir safe in
-  match Eio.Path.load Eio.Path.(base / fpath) with
-  | content ->
-    Http_server.write_response flow 200 content
-      ~headers:["Content-Type", Http_server.content_type safe]
-  | exception _ ->
-    Http_server.write_response flow 404 "Not Found"
+  let found content safe =
+    Http_server.write_response flow 200 content ~headers:["Content-Type", Http_server.content_type safe] in
+  let not_found () = Http_server.write_response flow 404 "Not Found" in
+  match static_path path, web_dir with
+  | None, _ -> not_found ()
+  | Some safe, None ->
+    (match Hashtbl.find_opt (Lazy.force embedded) safe with
+     | Some content -> found content safe
+     | None         -> not_found ())
+  | Some safe, Some dir ->
+    (* An absolute web dir must stay absolute: under [fs] a relative path is
+       resolved against the current directory, not the filesystem root. *)
+    let base = if String.length dir > 0 && dir.[0] = '/' then Eio.Stdenv.fs env else Eio.Stdenv.cwd env in
+    match Eio.Path.load Eio.Path.(base / Filename.concat dir safe) with
+    | content       -> found content safe
+    | exception _   -> not_found ()
 
 let route ~env (c : ctx) flow (req : Http_server.request) =
   let authed      = is_authed ~admin_password:c.admin_password ~api_tokens:c.api_tokens

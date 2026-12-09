@@ -20,7 +20,7 @@ let source_specs_ref       = ref (getenv "DWITTER_SOURCES" ""
 let default_source         = "dir:_cache/docs"
 let admin_password_ref     = ref (getenv "DWITTER_ADMIN_PASSWORD" "")
 let api_tokens_file_ref    = ref (getenv "DWITTER_API_TOKENS_FILE" "")
-let web_dir_ref            = ref (getenv "DWITTER_WEB_DIR" "js/dist")
+let web_dir_ref            = ref (getenv "DWITTER_WEB_DIR" "")
 let debug_path_ref         = ref ""
 let paused_ref             = ref false
 let serve_ref              = ref (getenv "DWITTER_SERVE" "" <> "")
@@ -117,7 +117,7 @@ let () = Arg.parse [
   flag "--db"               (Arg.String (fun v -> db_ref              := v)) " SQLite DB path [DWITTER_DB, default _cache/dwitter.db]";
   flag "--source"           (Arg.String (fun v -> source_specs_ref := !source_specs_ref @ [v]))
     (" Document source, repeatable [DWITTER_SOURCES, ';'-separated; default " ^ default_source ^ "]");
-  flag "--web-dir"          (Arg.String (fun v -> web_dir_ref         := v)) " Static files directory [DWITTER_WEB_DIR, default js/dist]";
+  flag "--web-dir"          (Arg.String (fun v -> web_dir_ref         := v)) " Serve the web UI from this directory instead of the copy built in, to work on it without rebuilding (e.g. js/dist) [DWITTER_WEB_DIR]";
   flag "--admin-password"   (Arg.String (fun v -> admin_password_ref  := v)) " Admin password [DWITTER_ADMIN_PASSWORD]";
   flag "--api-tokens-file"  (Arg.String (fun v -> api_tokens_file_ref := v)) " File of bearer tokens for bots, one per line [DWITTER_API_TOKENS_FILE]";
   flag "--embed-model"      (Arg.String (fun v -> embed_model_ref     := v)) " Embed model [DWITTER_EMBED_MODEL, default nomic-embed-text]";
@@ -330,7 +330,7 @@ let () = Eio_main.run @@ fun env ->
   let ctx = Server.{
     store = server_store; broker; filter_cache; status_cache; ctl;
     get_logs; post_now; serve_mode = !serve_ref;
-    web_dir = !web_dir_ref; admin_password = cfg.Types.admin_password;
+    web_dir = (if !web_dir_ref = "" then None else Some !web_dir_ref); admin_password = cfg.Types.admin_password;
     api_tokens = read_api_tokens !api_tokens_file_ref;
     sessions = Server.Sessions.create ();
   } in
