@@ -8,13 +8,14 @@ module PQueue = struct
   type t = {
     mutable by_doc : (int * Task.t list) list;
     mutable boosts : (int * Boost.t) list;   (* docs that aren't Normal *)
+    parked         : (int, Task.t list) Hashtbl.t;   (* docs set aside, see [park] *)
     strategy       : Types.strategy ref;
     mutex          : Eio.Mutex.t;
     pushed         : Eio.Condition.t;   (* broadcast whenever tasks are added *)
   }
 
   let create ~strategy =
-    { by_doc = []; boosts = []; strategy; mutex = Eio.Mutex.create ();
+    { by_doc = []; boosts = []; parked = Hashtbl.create 8; strategy; mutex = Eio.Mutex.create ();
       pushed = Eio.Condition.create () }
 
   let boost q d = Option.value ~default:Boost.Normal (List.assoc_opt d q.boosts)
@@ -98,12 +99,15 @@ module PQueue = struct
     | Types.Focused ->
       (* by tier; within Up, the doc nearest to done first; otherwise the
          doc with the most work first *)
-      q.by_doc <- List.stable_sort (fun (da, ta) (db, tb) ->
-        match compare (tier q da) (tier q db) with
-        | 0 when boost q da = Boost.Up -> compare (List.length ta) (List.length tb)
-        | 0 -> compare (List.length tb) (List.length ta)
-        | c -> c
-      ) q.by_doc;
+      (* tier and task count computed once per doc, not per comparison *)
+      q.by_doc <- q.by_doc
+        |> List.map (fun ((d, ts) as e) -> (tier q d, List.length ts, e))
+        |> List.stable_sort (fun (tia, na, _) (tib, nb, _) ->
+             match compare tia tib with
+             | 0 when tia = 0 -> compare na nb
+             | 0 -> compare nb na
+             | c -> c)
+        |> List.map (fun (_, _, e) -> e);
       take_front_locked ~accept q
 
     | Types.Random ->
@@ -155,7 +159,30 @@ module PQueue = struct
   (* Drop every queued task of a doc (it was removed). *)
   let remove_doc q doc_id =
     with_mutex q.mutex (fun () ->
-      q.by_doc <- List.remove_assoc doc_id q.by_doc)
+      q.by_doc <- List.remove_assoc doc_id q.by_doc;
+      Hashtbl.remove q.parked doc_id)
+
+  (* Set a doc aside: its queued tasks, plus [tasks], leave the serving
+     order until [unpark].  For a doc none of whose tasks can run yet (its
+     source file is missing), so its tasks aren't popped and failed one by
+     one.  Tasks of a parked doc arriving later (a retry after its backoff)
+     still queue normally; if they can't run either, they join it here.
+     True when the doc wasn't parked yet. *)
+  let park q doc_id tasks =
+    with_mutex q.mutex (fun () ->
+      let queued = Option.value ~default:[] (List.assoc_opt doc_id q.by_doc) in
+      q.by_doc <- List.remove_assoc doc_id q.by_doc;
+      let first = not (Hashtbl.mem q.parked doc_id) in
+      let prev = Option.value ~default:[] (Hashtbl.find_opt q.parked doc_id) in
+      Hashtbl.replace q.parked doc_id (prev @ tasks @ queued);
+      first)
+
+  let unpark q doc_id =
+    let tasks = with_mutex q.mutex (fun () ->
+      let ts = Option.value ~default:[] (Hashtbl.find_opt q.parked doc_id) in
+      Hashtbl.remove q.parked doc_id;
+      ts) in
+    push_many q doc_id tasks
 
 
   let bulk_load q items =
@@ -463,8 +490,6 @@ type state = {
   cache_dirs      : string list;   (* sources' cache dirs: their files are ours to delete *)
   collected       : gc_stats;      (* freed by [collect_doc] since the last sweep's report *)
   clock           : float Eio.Time.clock_ty Eio.Resource.t;
-  (* Cached (full_text, chunks) per doc hash — avoids re-fetching full text per chunk task *)
-  text_cache      : (string, string * string list) Hashtbl.t;
 }
 
 (* Run [f] on runner [runner]'s slot and report the outcome to the breaker. *)
@@ -485,17 +510,12 @@ let use_slot (s : state) ~runner (slot : llm_slot) ~doc_id f =
 
 (* --- Execute one task; enqueues children directly --- *)
 
-let doc_text_cached (s : state) hash =
-  let (DocHash h) = hash in
-  match Hashtbl.find_opt s.text_cache h with
-  | Some v -> Some v
-  | None   ->
-    match Store.get_doc_text s.store hash with
-    | None -> None
-    | Some text ->
-      let chunks = Generate.chunk_text text in
-      Hashtbl.replace s.text_cache h (text, chunks);
-      Some (text, chunks)
+(* A doc's stored text and its chunks.  Read per task, not cached: a read
+   costs a few ms (20 ms for the largest, 6.5 MB, text) against an LLM call
+   of many seconds, and with the scheduler rotating over hundreds of docs a
+   cache would hold every text in memory while rarely being hit. *)
+let doc_text_chunks (s : state) hash =
+  Option.map (fun text -> (text, Generate.chunk_text text)) (Store.get_doc_text s.store hash)
 
 (* The doc's source file can't be used right now: missing (still being
    downloaded) or holding other content (renamed or changed).  That's the
@@ -576,7 +596,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
   match task.kind with
 
   | Task.Extract ->
-    (match doc_text_cached s doc.hash with
+    (match doc_text_chunks s doc.hash with
     | Some (text, chunks) ->
       let total  = List.length chunks in
       log doc.file_name "extract" (Printf.sprintf "cache hit — %s, %d chunks"
@@ -584,11 +604,9 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
       collect_doc s ~doc_id doc.hash;
       enqueue_many store queue doc doc_id (compile_kinds chunks)
     | None ->
-      let cache_and_enqueue text method_label =
+      let enqueue_compile text method_label =
         let chunks = Generate.chunk_text text in
         let total  = List.length chunks in
-        let (DocHash h) = doc.hash in
-        Hashtbl.replace s.text_cache h (text, chunks);
         log doc.file_name "extract" (Printf.sprintf "%s — %s, %d chunks"
           method_label (fmt_size (String.length text)) total);
         enqueue_many store queue doc doc_id (compile_kinds chunks)
@@ -600,7 +618,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
         if Ocr.nonws text >= Ocr.min_nonws then begin
           Store.save_doc_text store doc.hash text "plaintext";
           collect_doc s ~doc_id doc.hash;
-          cache_and_enqueue text "text file"
+          enqueue_compile text "text file"
         end else begin
           log doc.file_name "extract" "text file too short, skipping";
           collect_doc s ~doc_id doc.hash     (* nothing will read it again *)
@@ -612,7 +630,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
         if Ocr.nonws text >= Ocr.min_nonws then begin
           Store.save_doc_text store doc.hash text "native";
           collect_doc s ~doc_id doc.hash;
-          cache_and_enqueue text "text PDF"
+          enqueue_compile text "text PDF"
         end else begin
           log doc.file_name "extract" "scanned PDF — needs vision OCR";
           enqueue store queue doc doc_id Task.Render
@@ -686,7 +704,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
 
   | Task.CompileChunk { chunk_idx; total } ->
     log doc.file_name "compile" (Printf.sprintf "chunk %d/%d" (chunk_idx + 1) total);
-    (match doc_text_cached s doc.hash with
+    (match doc_text_chunks s doc.hash with
     | None ->
       failwith (Printf.sprintf "no text for doc %s" doc.file_name)
     | Some (full_text, chunks) ->
@@ -800,10 +818,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
 
 (* Returns false when there is no text to re-pass over. *)
 let enqueue_repass (s : state) doc doc_id =
-  (* Clear the text cache for this doc so the next pass re-fetches fresh text. *)
-  let (DocHash h) = doc.Types.hash in
-  Hashtbl.remove s.text_cache h;
-  match doc_text_cached s doc.Types.hash with
+  match doc_text_chunks s doc.Types.hash with
   | None -> false
   | Some (_, chunks) ->
     let total = List.length chunks in
@@ -905,14 +920,17 @@ let run_task ~env ~sw ~cfg (s : state) ~slot (task : Task.t) =
     log ~log_fn:s.log_fn task.doc.file_name (Task.kind_name task.kind) ("FAILED: " ^ reason);
     check_doc_complete s task
   | exception Source_pending reason ->
-    (* Not the task's fault either: wait for the watcher, attempt-free.
-       The delay keeps a runner from spinning on it. *)
+    (* Not the task's fault either: wait for the watcher, attempt-free.  The
+       source is the doc's, so the whole doc waits: parked, its tasks are
+       tried again together after [source_wait], with one log line. *)
     Store.mark_task_pending s.store task.id;
-    log ~log_fn:s.log_fn task.doc.file_name (Task.kind_name task.kind)
-      (Printf.sprintf "waiting for source, retry in %.0fs: %s" source_wait reason);
-    Eio.Fiber.fork ~sw (fun () ->
-      Eio.Time.sleep s.clock source_wait;
-      PQueue.push s.queue task.doc_id task)
+    if PQueue.park s.queue task.doc_id [task] then begin
+      log ~log_fn:s.log_fn task.doc.file_name (Task.kind_name task.kind)
+        (Printf.sprintf "waiting for source, retry in %.0fs: %s" source_wait reason);
+      Eio.Fiber.fork ~sw (fun () ->
+        Eio.Time.sleep s.clock source_wait;
+        PQueue.unpark s.queue task.doc_id)
+    end
   | exception exn ->
     (try handle_task_failure ~sw ~clock:s.clock s task (Printexc.to_string exn)
      with exn2 ->
@@ -980,8 +998,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
             log_fn; llm_active_docs = ctl.llm_active_docs;
             breaker; clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t);
             cache_dirs = List.filter_map (fun (b : Source.t) -> b.cache_dir) sources;
-            collected = gc_zero ();
-            text_cache = Hashtbl.create 16 } in
+            collected = gc_zero () } in
 
   Eio.Fiber.yield ();  (* let server start accepting before we do heavy startup work *)
   Store.reset_running_tasks store;

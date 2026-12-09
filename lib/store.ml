@@ -1722,9 +1722,11 @@ let get_leaderboard store =
   List.rev !result
 
 let get_pipeline_status store =
+  (* MATERIALIZED: each CTE is computed once.  Without it SQLite re-scans
+     active_kind for every doc row (2.1 s instead of 0.18 s on ~500 docs). *)
   let sql = {|
     WITH
-      task_agg AS (
+      task_agg AS MATERIALIZED (
         SELECT
           doc_id,
           SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) AS pending,
@@ -1735,7 +1737,7 @@ let get_pipeline_status store =
           MIN(CASE WHEN status='failed' THEN error END) AS error
         FROM tasks GROUP BY doc_id
       ),
-      active_kind AS (
+      active_kind AS MATERIALIZED (
         SELECT doc_id, kind FROM (
           SELECT doc_id, kind,
             ROW_NUMBER() OVER (
@@ -1746,12 +1748,12 @@ let get_pipeline_status store =
           FROM tasks WHERE status IN ('pending','running')
         ) WHERE rn = 1
       ),
-      priority_agg AS (
+      priority_agg AS MATERIALIZED (
         SELECT doc_id,
           MIN(@DISPLAY_CASE@) AS queue_priority
         FROM tasks WHERE status IN ('pending','running') GROUP BY doc_id
       ),
-      pending_kinds AS (
+      pending_kinds AS MATERIALIZED (
         SELECT doc_id,
           '[' || GROUP_CONCAT(json_object('k', kind, 'n', cnt)) || ']' AS pending_kinds
         FROM (
@@ -1759,10 +1761,10 @@ let get_pipeline_status store =
           WHERE status IN ('pending','running') GROUP BY doc_id, kind
         ) GROUP BY doc_id
       ),
-      poi_counts AS (
+      poi_counts AS MATERIALIZED (
         SELECT doc_hash, COUNT(*) AS poi_count FROM pois GROUP BY doc_hash
       ),
-      dweet_counts AS (
+      dweet_counts AS MATERIALIZED (
         SELECT doc_id, COUNT(*) AS dweet_count FROM dweets GROUP BY doc_id
       )
     SELECT
