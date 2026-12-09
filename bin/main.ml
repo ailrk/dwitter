@@ -239,6 +239,7 @@ let () = Eio_main.run @@ fun env ->
     let from_env = parse_llm_backends (getenv "DWITTER_LLM_BACKENDS" "") in
     let from_cli = !llm_backends_ref in
     match from_env @ from_cli with
+    | [] when !serve_ref -> []   (* serving only: no LLM is used *)
     | [] -> Printf.eprintf "Error: no LLM backend configured.\nUse --llm-backend %s or set DWITTER_LLM_BACKENDS.\n%!" backend_usage; exit 1
     | bs -> bs
   in
