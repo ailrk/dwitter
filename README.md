@@ -45,8 +45,9 @@ a scan put back mid-OCR resumes where it stopped.
 
 ## Quick start
 
-You need [Nix](https://nixos.org) (or OCaml 5 with opam, plus `pdftotext` and
-`mutool`) and an OpenAI-compatible LLM server, e.g. [Ollama](https://ollama.com):
+You need [Nix](https://nixos.org) (or OCaml 5 with opam, plus poppler-utils
+and mupdf for the PDF tools) and an OpenAI-compatible LLM server, e.g.
+[Ollama](https://ollama.com):
 
 ```sh
 OLLAMA_CONTEXT_LENGTH=8192 ollama serve &
@@ -61,7 +62,9 @@ Drop PDFs into `~/.local/share/dwitter/docs/`. The feed is at `http://localhost:
 admin panel at `/admin`; on the first visit it asks you to choose an admin
 password (see [Access](#access)).
 
-The web UI is built into the binary, so `dwitter` is all you need to deploy.
+The web UI is built into the binary. Besides it, dwitter only needs
+poppler-utils and mupdf on `PATH`, and checks for them at startup; the Nix
+package brings its own.
 
 To serve an existing database without an LLM, e.g. on a small server:
 
