@@ -459,7 +459,7 @@ function filtersToQuery() {
 }
 
 function resetFeed() {
-  offset = 0;
+  oldest = null;
   exhausted = false;
   loading = false;
   incoming.length = 0;
@@ -691,7 +691,7 @@ function renderItem(item, prepend) {
 // ---- Feed ----
 
 const LIMIT     = 20;
-let   offset    = 0;
+let   oldest    = null;   // cursor of the last item shown: the next page is before it
 let   loading   = false;
 let   exhausted = false;
 const incoming  = [];
@@ -705,13 +705,15 @@ async function loadMore() {
   if (loading || exhausted) return;
   loading = true;
   try {
-    const res  = await fetch(`/api/feed?offset=${offset}&limit=${LIMIT}${filtersToQuery()}`);
+    // by cursor, not offset: items published meanwhile don't shift the pages
+    const before = oldest ? '&before=' + encodeURIComponent(oldest) : '';
+    const res  = await fetch(`/api/feed?limit=${LIMIT}${before}${filtersToQuery()}`);
     const data = await res.json();
 
     if (data.length === 0) {
       exhausted = true;
-      sentinel.innerHTML = offset === 0 ? '' : '<span>All caught up</span>';
-      if (offset === 0) {
+      sentinel.innerHTML = oldest === null ? '' : '<span>All caught up</span>';
+      if (oldest === null) {
         list.innerHTML = `
           <div class="empty">
             <h2>Nothing here yet</h2>
@@ -722,7 +724,7 @@ async function loadMore() {
     }
 
     data.forEach(d => { const el = renderItem(d, false); list.appendChild(el); applyRendering(el); });
-    offset += data.length;
+    oldest = data[data.length - 1].cursor;
     if (data.length < LIMIT) {
       exhausted = true;
       sentinel.innerHTML = '<span>All caught up</span>';
@@ -758,7 +760,6 @@ es.onmessage = e => {
 
 banner.addEventListener('click', () => {
   incoming.forEach(msg => { const el = renderItem(msg, true); list.prepend(el); applyRendering(el); });
-  offset += incomingCount;
   incoming.length = 0;
   incomingCount = 0;
   banner.classList.remove('visible');
