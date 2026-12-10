@@ -52,13 +52,6 @@ type held = {
   path : string;
 }
 
-(* What the source loops run in, once [run] has started. *)
-type runner = {
-  sw     : Eio.Switch.t;
-  clock  : float Eio.Time.clock_ty Eio.Resource.t;
-  paused : bool ref;
-}
-
 (* A running source loop: resolve [stop] to end it; [stopped] resolves once
    it has (no scan of it is in progress any more). *)
 type loop = {
@@ -69,7 +62,7 @@ type loop = {
 type t = {
   store          : Store.t;
   mutable sources : Source.t list;   (* changed by [add_source] / [remove_source] *)
-  mutable runner : runner option;
+  mutable spawn  : Source.t -> unit;          (* start a source's loop; set by [run] *)
   loops          : (string, loop) Hashtbl.t;   (* source name -> its loop *)
   hooks          : hooks;
   status         : source_status list ref;      (* for the admin UI *)
@@ -116,7 +109,7 @@ let status_of (src : Source.t) = {
   src_entries = 0; src_last_ok = 0.0; src_error = ""; src_upload = src.upload }
 
 let create ~store ~sources ~status ~hooks =
-  let t = { store; sources; hooks; status; runner = None; loops = Hashtbl.create 4;
+  let t = { store; sources; hooks; status; spawn = ignore; loops = Hashtbl.create 4;
             tracked = Hashtbl.create 64; pending = Hashtbl.create 16;
             orphans = Hashtbl.create 16; scans = Hashtbl.create 4;
             reconciled = false; register_mutex = Eio.Mutex.create () } in
@@ -302,30 +295,24 @@ let scan t (src : Source.t) =
         (1 + Option.value ~default:0 (Hashtbl.find_opt t.scans src.name));
       maybe_reconcile t)
 
-(* One loop per source, each at its own interval; no scans while paused. *)
-let start_loop t (src : Source.t) =
-  match t.runner with
-  | None -> ()   (* [run] starts it *)
-  | Some r ->
-    let stopped, done_ = Eio.Promise.create () in
-    let until_stop, stop = Eio.Promise.create () in
-    Hashtbl.replace t.loops src.name { stop; stopped };
-    Eio.Fiber.fork ~sw:r.sw (fun () ->
-      Fun.protect ~finally:(fun () -> Eio.Promise.resolve done_ ()) (fun () ->
-        Eio.Fiber.first
-          (fun () -> Eio.Promise.await until_stop)
-          (fun () ->
-            let rec loop () =
-              if not !(r.paused) then guarded t ("(" ^ src.name ^ ")") (fun () -> scan t src);
-              Eio.Time.sleep r.clock src.poll_interval;
-              loop ()
-            in
-            loop ())))
-
+(* One loop per source, each at its own interval; no scans while paused.
+   Sources added later get theirs then ([spawn]). *)
 let run t ~clock ~paused =
   Eio.Switch.run @@ fun sw ->
-  t.runner <- Some { sw; clock; paused };
-  List.iter (start_loop t) t.sources;
+  t.spawn <- (fun (src : Source.t) ->
+    let until_stop, stop = Eio.Promise.create () in
+    let stopped, finished = Eio.Promise.create () in
+    Hashtbl.replace t.loops src.name { stop; stopped };
+    Eio.Fiber.fork ~sw (fun () ->
+      Fun.protect ~finally:(fun () -> Eio.Promise.resolve finished ()) (fun () ->
+        Eio.Fiber.first (fun () -> Eio.Promise.await until_stop) (fun () ->
+          let rec loop () =
+            if not !paused then guarded t ("(" ^ src.name ^ ")") (fun () -> scan t src);
+            Eio.Time.sleep clock src.poll_interval;
+            loop ()
+          in
+          loop ()))));
+  List.iter t.spawn t.sources;
   Eio.Fiber.await_cancel ()
 
 let sources t = t.sources
@@ -337,7 +324,7 @@ let add_source t (src : Source.t) =
   else begin
     t.sources <- t.sources @ [src];
     t.status := !(t.status) @ [status_of src];
-    start_loop t src;
+    t.spawn src;
     t.hooks.log ("(" ^ src.name ^ ")") "added" "watching";
     Ok ()
   end
@@ -359,17 +346,15 @@ let remove_source t name =
     t.sources <- List.filter (fun (b : Source.t) -> b.name <> name) t.sources;
     t.status := List.filter (fun st -> st.src_name <> name) !(t.status);
     Util.with_mutex t.register_mutex (fun () ->
-      let prefix = name ^ "\000" in
-      let mine key = String.starts_with ~prefix key in
-      Hashtbl.filter_map_inplace (fun k fp -> if mine k then None else Some fp) t.pending;
+      let mine (h : held) = h.src.name = name in
+      let prefix = name ^ "\000" in   (* [pending] is keyed by [key_of] *)
+      Hashtbl.filter_map_inplace (fun k fp ->
+        if String.starts_with ~prefix k then None else Some fp) t.pending;
       Hashtbl.remove t.scans name;
-      let held = Hashtbl.fold (fun k h acc -> if mine k then h :: acc else acc) t.tracked [] in
-      let orphaned = Hashtbl.fold (fun k (h, _) acc ->
-        if mine (if String.starts_with ~prefix:"~" k then String.sub k 1 (String.length k - 1) else k)
-        then (k, h) :: acc else acc) t.orphans [] in
-      List.iter (fun (k, _) -> Hashtbl.remove t.orphans k) orphaned;
-      List.iter (fun h -> untrack t h) held;
-      List.iter (fun (h : held) -> guarded t h.name (fun () -> lost t h))
-        (held @ List.map snd orphaned));
+      let held = Hashtbl.fold (fun _ h acc -> if mine h then h :: acc else acc) t.tracked [] in
+      let orphaned = Hashtbl.fold (fun _ (h, _) acc -> if mine h then h :: acc else acc) t.orphans [] in
+      Hashtbl.filter_map_inplace (fun _ ((h, _) as o) -> if mine h then None else Some o) t.orphans;
+      List.iter (untrack t) held;
+      List.iter (fun (h : held) -> guarded t h.name (fun () -> lost t h)) (held @ orphaned));
     t.hooks.log ("(" ^ name ^ ")") "removed" "no longer watched";
     true
