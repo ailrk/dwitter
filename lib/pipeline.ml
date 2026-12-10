@@ -340,6 +340,14 @@ let resolve_lang cfg detected =
   | Some l -> l
   | None   -> script_lang detected
 
+(* Which file is at a path, as far as stat can tell: device, inode, size,
+   mtime, ctime.  Only ever compared whole. *)
+type file_id = int * int * int * float * float
+
+let file_id_of path : file_id =
+  let st = Unix.stat path in
+  (st.st_dev, st.st_ino, st.st_size, st.st_mtime, st.st_ctime)
+
 (* Internal worker state; created by watch, passed down to execute/worker. *)
 type state = {
   store           : Store.t;
@@ -352,6 +360,8 @@ type state = {
   llm_active_docs : int list ref;
   breaker         : Breaker.t;
   gc              : Gc.t;          (* collects what a finished task left dead *)
+  verified        : (string, file_id * doc_hash) Hashtbl.t;
+                                   (* path -> the file last hashed there (see [verify_source]) *)
   clock           : float Eio.Time.clock_ty Eio.Resource.t;
 }
 
@@ -422,12 +432,25 @@ let ocr_readable texts =
   float with_text >= ocr_min_text_share *. float (List.length texts)
 
 (* Before reading a doc's source, make sure it still holds the doc's content:
-   otherwise another version's text would be stored under this hash. *)
-let verify_source (doc : doc) =
-  match Watcher.hash_file doc.file_path with
-  | h when h = doc.hash -> ()
-  | _ -> raise (Source_pending (doc.file_path ^ " no longer holds this doc's content"))
-  | exception Sys_error e -> raise (Source_pending e)
+   otherwise another version's text would be stored under this hash.
+   A book's OCR checks before every page, so a hash is remembered for the
+   file it was taken of, by its stat: while the same file is unchanged
+   (same inode, size, mtime, ctime) the check is one stat, not a re-hash of
+   the whole PDF.  A replaced or edited file has a new stat and is hashed
+   again. *)
+let verify_source (s : state) (doc : doc) =
+  let pending m = raise (Source_pending m) in
+  let id = try file_id_of doc.file_path with Unix.Unix_error (e, _, _) ->
+    pending (doc.file_path ^ ": " ^ Unix.error_message e) in
+  let hash = match Hashtbl.find_opt s.verified doc.file_path with
+    | Some (id', h) when id' = id -> h
+    | _ ->
+      let h = try Watcher.hash_file doc.file_path with Sys_error e -> pending e in
+      if Hashtbl.length s.verified > 4096 then Hashtbl.reset s.verified;
+      Hashtbl.replace s.verified doc.file_path (id, h);
+      h in
+  if hash <> doc.hash then
+    pending (doc.file_path ^ " no longer holds this doc's content")
 
 let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
   let { store; fan_in_mutex; queue;
@@ -456,7 +479,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
           method_label (fmt_size (String.length text)) total);
         enqueue_many store queue doc doc_id (compile_kinds chunks)
       in
-      verify_source doc;
+      verify_source s doc;
       if Ocr.looks_like_text doc.file_path then begin
         log doc.file_name "extract" "reading text file...";
         let text = Ocr.read_file_text ~env doc.file_path in
@@ -482,7 +505,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
     (* Only counts the pages: each OcrPage task renders its own page right
        before OCR and deletes the image after, so a book waiting for OCR
        holds no page images, only its PDF. *)
-    verify_source doc;
+    verify_source s doc;
     let n = Ocr.page_count ~env ~pdf_path:doc.file_path in
     log doc.file_name "render" (Printf.sprintf "%d pages to OCR" n);
     enqueue_many store queue doc doc_id
@@ -494,7 +517,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
     (* The page is rendered from the doc's PDF (checked to still hold this
        doc's content: hashing costs far less than the OCR call) before an
        LLM slot is taken, and its image deleted whatever the outcome. *)
-    verify_source doc;
+    verify_source s doc;
     let page_path = Ocr.render_page ~env ~pdf_path:doc.file_path
         ~out_dir:(Ocr.make_work_dir ~data_dir:cfg.data_dir doc.hash) ~page_n in
     let page_text =
@@ -841,6 +864,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
             on_dweet; on_synthesis; paused = ctl.paused;
             log_fn; llm_active_docs = ctl.llm_active_docs;
             breaker; clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t);
+            verified = Hashtbl.create 64;
             gc = Gc.create ~store ~tmp_dir:(Ocr.tmp_dir ~data_dir:cfg.data_dir)
                    ~cache_dirs:(List.filter_map (fun (b : Source.t) -> b.cache_dir) sources)
                    ~cache_roots:(Source.cache_roots ~data_dir:cfg.data_dir) } in
