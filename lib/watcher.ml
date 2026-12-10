@@ -52,9 +52,25 @@ type held = {
   path : string;
 }
 
+(* What the source loops run in, once [run] has started. *)
+type runner = {
+  sw     : Eio.Switch.t;
+  clock  : float Eio.Time.clock_ty Eio.Resource.t;
+  paused : bool ref;
+}
+
+(* A running source loop: resolve [stop] to end it; [stopped] resolves once
+   it has (no scan of it is in progress any more). *)
+type loop = {
+  stop    : unit Eio.Promise.u;
+  stopped : unit Eio.Promise.t;
+}
+
 type t = {
   store          : Store.t;
-  sources        : Source.t list;
+  mutable sources : Source.t list;   (* changed by [add_source] / [remove_source] *)
+  mutable runner : runner option;
+  loops          : (string, loop) Hashtbl.t;   (* source name -> its loop *)
   hooks          : hooks;
   status         : source_status list ref;      (* for the admin UI *)
   tracked        : (string, held) Hashtbl.t;
@@ -94,8 +110,13 @@ let untrack t (h : held) =
 let holders t hash =
   Hashtbl.fold (fun _ (h : held) acc -> if h.hash = hash then h :: acc else acc) t.tracked []
 
+let status_of (src : Source.t) = {
+  src_name = src.name; src_interval = src.poll_interval;
+  src_keeps = src.on_disappear = Source.Keep;
+  src_entries = 0; src_last_ok = 0.0; src_error = "" }
+
 let create ~store ~sources ~status ~hooks =
-  let t = { store; sources; hooks; status;
+  let t = { store; sources; hooks; status; runner = None; loops = Hashtbl.create 4;
             tracked = Hashtbl.create 64; pending = Hashtbl.create 16;
             orphans = Hashtbl.create 16; scans = Hashtbl.create 4;
             reconciled = false; register_mutex = Eio.Mutex.create () } in
@@ -108,10 +129,7 @@ let create ~store ~sources ~status ~hooks =
         { key; src; eid = e.se_id; name = e.se_name; fp = e.se_fingerprint;
           hash = e.se_hash; path = e.se_path })
       (Store.load_source_entries store ~source:src.name)) sources;
-  status := List.map (fun (src : Source.t) -> {
-      src_name = src.name; src_interval = src.poll_interval;
-      src_keeps = src.on_disappear = Source.Keep;
-      src_entries = 0; src_last_ok = 0.0; src_error = "" }) sources;
+  status := List.map status_of sources;
   t
 
 let set_status t (src : Source.t) f =
@@ -285,11 +303,73 @@ let scan t (src : Source.t) =
       maybe_reconcile t)
 
 (* One loop per source, each at its own interval; no scans while paused. *)
+let start_loop t (src : Source.t) =
+  match t.runner with
+  | None -> ()   (* [run] starts it *)
+  | Some r ->
+    let stopped, done_ = Eio.Promise.create () in
+    let until_stop, stop = Eio.Promise.create () in
+    Hashtbl.replace t.loops src.name { stop; stopped };
+    Eio.Fiber.fork ~sw:r.sw (fun () ->
+      Fun.protect ~finally:(fun () -> Eio.Promise.resolve done_ ()) (fun () ->
+        Eio.Fiber.first
+          (fun () -> Eio.Promise.await until_stop)
+          (fun () ->
+            let rec loop () =
+              if not !(r.paused) then guarded t ("(" ^ src.name ^ ")") (fun () -> scan t src);
+              Eio.Time.sleep r.clock src.poll_interval;
+              loop ()
+            in
+            loop ())))
+
 let run t ~clock ~paused =
-  Eio.Fiber.all (List.map (fun (src : Source.t) () ->
-    let rec loop () =
-      if not !paused then guarded t ("(" ^ src.name ^ ")") (fun () -> scan t src);
-      Eio.Time.sleep clock src.poll_interval;
-      loop ()
-    in
-    loop ()) t.sources)
+  Eio.Switch.run @@ fun sw ->
+  t.runner <- Some { sw; clock; paused };
+  List.iter (start_loop t) t.sources;
+  Eio.Fiber.await_cancel ()
+
+let sources t = t.sources
+
+(* Watch one more source, from now on. *)
+let add_source t (src : Source.t) =
+  if List.exists (fun (b : Source.t) -> b.name = src.name) t.sources then
+    Error (src.name ^ " is already watched")
+  else begin
+    t.sources <- t.sources @ [src];
+    t.status := !(t.status) @ [status_of src];
+    start_loop t src;
+    t.hooks.log ("(" ^ src.name ^ ")") "added" "watching";
+    Ok ()
+  end
+
+(* Stop watching a source: as if it were no longer configured.  Its loop is
+   stopped first (and any scan of it finished), then each entry it held is
+   lost — a doc no other source holds is removed; its posts stay, and it
+   comes back if a source holds its content again. *)
+let remove_source t name =
+  match List.find_opt (fun (b : Source.t) -> b.name = name) t.sources with
+  | None -> false
+  | Some _ ->
+    (match Hashtbl.find_opt t.loops name with
+     | Some l ->
+       Hashtbl.remove t.loops name;
+       Eio.Promise.resolve l.stop ();
+       Eio.Promise.await l.stopped
+     | None -> ());
+    t.sources <- List.filter (fun (b : Source.t) -> b.name <> name) t.sources;
+    t.status := List.filter (fun st -> st.src_name <> name) !(t.status);
+    Util.with_mutex t.register_mutex (fun () ->
+      let prefix = name ^ "\000" in
+      let mine key = String.starts_with ~prefix key in
+      Hashtbl.filter_map_inplace (fun k fp -> if mine k then None else Some fp) t.pending;
+      Hashtbl.remove t.scans name;
+      let held = Hashtbl.fold (fun k h acc -> if mine k then h :: acc else acc) t.tracked [] in
+      let orphaned = Hashtbl.fold (fun k (h, _) acc ->
+        if mine (if String.starts_with ~prefix:"~" k then String.sub k 1 (String.length k - 1) else k)
+        then (k, h) :: acc else acc) t.orphans [] in
+      List.iter (fun (k, _) -> Hashtbl.remove t.orphans k) orphaned;
+      List.iter (fun h -> untrack t h) held;
+      List.iter (fun (h : held) -> guarded t h.name (fun () -> lost t h))
+        (held @ List.map snd orphaned));
+    t.hooks.log ("(" ^ name ^ ")") "removed" "no longer watched";
+    true

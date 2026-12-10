@@ -26,4 +26,14 @@ val create : store:Store.t -> sources:Source.t list -> status:source_status list
 
 (* Scan every source at its interval until cancelled; no scans while
    [paused]. *)
-val run : t -> clock:_ Eio.Time.clock -> paused:bool ref -> unit
+val run : t -> clock:float Eio.Time.clock_ty Eio.Resource.t -> paused:bool ref -> unit
+
+val sources : t -> Source.t list
+
+(* Watch one more source from now on.  Error if one with its name is. *)
+val add_source : t -> Source.t -> (unit, string) result
+
+(* Stop watching the source called [name], as if it were no longer
+   configured: a doc no other source holds is removed (its posts stay).
+   Returns once no scan of it is running.  false: no such source. *)
+val remove_source : t -> string -> bool

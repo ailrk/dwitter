@@ -25,13 +25,16 @@ let zero () = { docs = 0; files = 0; bytes = 0; pages = 0 }
 type t = {
   store       : Store.t;
   tmp_dir     : string;        (* work dirs, one per doc hash *)
-  cache_dirs  : string list;   (* the configured sources' cache dirs *)
+  mutable cache_dirs : string list;   (* the watched sources' cache dirs *)
   cache_roots : string list;   (* parents of every source's cache dir *)
   collected   : stats;         (* by [collect], since the last [take_collected] *)
 }
 
 let create ~store ~tmp_dir ~cache_dirs ~cache_roots =
   { store; tmp_dir; cache_dirs; cache_roots; collected = zero () }
+
+(* When a source is added or removed. *)
+let set_cache_dirs t dirs = t.cache_dirs <- dirs
 
 (* What [collect] freed since the last call; resets it. *)
 let take_collected t =

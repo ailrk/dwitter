@@ -500,6 +500,35 @@ let pipeline env ~port = [
     check Alcotest.int "nothing failed" 0 (count "SELECT COUNT(*) FROM tasks WHERE status = 'failed'"));
 ]
 
+(* --- Watcher: sources added and removed while it runs --- *)
+
+let watcher env = [
+  case "a source added at run time is watched; removed, its docs are too" (fun () ->
+    let data_dir = temp_dir "dwitter-watch" in
+    let dir = Filename.concat data_dir "added" in
+    let src = match Source.of_spec ~env ~data_dir ("dir:" ^ dir ^ "?interval=1") with
+      | Ok s -> s | Error e -> Alcotest.fail e in
+    Out_channel.with_open_bin (Filename.concat dir "a.txt") (fun oc -> output_string oc "some text");
+    with_store @@ fun store ->
+    let queued = ref [] in
+    let hooks = Watcher.{ log = (fun _ _ _ -> ()); queue = (fun _ id -> queued := id :: !queued);
+                          requeue = (fun _ _ -> ()); drop = (fun _ _ ~also:_ -> ()) } in
+    let w = Watcher.create ~store ~sources:[] ~status:(ref []) ~hooks in
+    let clock = (Eio.Stdenv.clock env :> float Eio.Time.clock_ty Eio.Resource.t) in
+    let rec wait n f = if not (f ()) then
+        if n = 0 then Alcotest.fail "timed out" else (Eio.Time.sleep clock 0.1; wait (n - 1) f) in
+    Eio.Fiber.first (fun () -> Watcher.run w ~clock ~paused:(ref false)) (fun () ->
+      check Alcotest.bool "added" true (Watcher.add_source w src = Ok ());
+      check Alcotest.bool "twice" true (Result.is_error (Watcher.add_source w src));
+      wait 100 (fun () -> !queued <> []);
+      let doc_id = List.hd !queued in
+      check Alcotest.int "listed" 1 (List.length (Store.source_files store ~source:src.name));
+      check Alcotest.bool "removed" true (Watcher.remove_source w src.name);
+      check Alcotest.bool "gone" false (Watcher.remove_source w src.name);
+      check Alcotest.bool "doc removed" true (Store.get_doc_status store doc_id = Some Doc_status.Removed);
+      check Alcotest.int "no entries" 0 (List.length (Store.source_files store ~source:src.name))));
+]
+
 let () =
   Eio_main.run @@ fun env ->
   let env = (env :> Eio_unix.Stdenv.base) in
@@ -515,6 +544,7 @@ let () =
         "config",   config;
         "sources",  sources env;
         "http",     http env ~port:(port + 1);
+        "watcher",  watcher env;
         "store",    store;
         "liveness", liveness;
         "gc",       gc_tests;

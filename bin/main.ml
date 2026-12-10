@@ -311,7 +311,21 @@ let () = Eio_main.run @@ fun env ->
       Printf.printf "Source: %s  (every %.0fs%s)\n%!" src.name src.poll_interval
         (if src.on_disappear = Source.Keep then ", keeps items that leave the listing" else ""))
       sources;
-    sources
+    (* feeds added from the admin UI: one that no longer parses is skipped,
+       not fatal — it's data, fixed from the UI *)
+    let added = List.filter_map (fun (name, spec) ->
+      if List.exists (fun (b : Source.t) -> b.name = name) sources then begin
+        (* configured now: the command line owns it, the UI can't remove it *)
+        ignore (Store.remove_source store ~name);
+        None
+      end
+      else match Source.of_spec ~env:(env :> Eio_unix.Stdenv.base) ~data_dir:cfg.data_dir spec with
+        | Ok src ->
+          Printf.printf "Source: %s  (every %.0fs, added from the admin UI)\n%!" src.name src.poll_interval;
+          Some src
+        | Error e -> Printf.eprintf "Warning: skipping added source %S: %s\n%!" spec e; None)
+      (Store.added_sources store) in
+    sources @ added
   end in
   if not !serve_ref then
     Eio.Fiber.fork ~sw (fun () ->
@@ -329,7 +343,7 @@ let () = Eio_main.run @@ fun env ->
     web_dir = (if !web_dir_ref = "" then None else Some !web_dir_ref);
     auth = Server.Auth.create ~store:server_store ~password:!admin_password_ref
              ~api_tokens:(read_api_tokens !api_tokens_file_ref);
-    sources;
+    sources; data_dir = cfg.data_dir;
   } in
   admin_password_ref := "";
 

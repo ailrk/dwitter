@@ -348,6 +348,9 @@ let file_id_of path : file_id =
   let st = Unix.stat path in
   (st.st_dev, st.st_ino, st.st_size, st.st_mtime, st.st_ctime)
 
+(* The sources' cache dirs: files there are ours to delete. *)
+let cache_dirs sources = List.filter_map (fun (b : Source.t) -> b.cache_dir) sources
+
 (* Internal worker state; created by watch, passed down to execute/worker. *)
 type state = {
   store           : Store.t;
@@ -866,7 +869,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
             breaker; clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t);
             verified = Hashtbl.create 64;
             gc = Gc.create ~store ~tmp_dir:(Ocr.tmp_dir ~data_dir:cfg.data_dir)
-                   ~cache_dirs:(List.filter_map (fun (b : Source.t) -> b.cache_dir) sources)
+                   ~cache_dirs:(cache_dirs sources)
                    ~cache_roots:(Source.cache_roots ~data_dir:cfg.data_dir) } in
 
   Eio.Fiber.yield ();  (* let server start accepting before we do heavy startup work *)
@@ -945,6 +948,16 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
       if tasks <> [] then
         log ~log_fn "(dead-letter)" "retry"
           (Printf.sprintf "requeued %d failed tasks" (List.length tasks))
+    | Types.Add_source spec ->
+      (match Source.of_spec ~env ~data_dir:cfg.data_dir spec with
+       | Error e -> log ~log_fn "(admin)" "add source" ("ERROR: " ^ e)
+       | Ok src ->
+         (match Watcher.add_source watcher src with
+          | Ok () -> Gc.set_cache_dirs s.gc (cache_dirs (Watcher.sources watcher))
+          | Error e -> log ~log_fn "(admin)" "add source" ("ERROR: " ^ e)))
+    | Types.Remove_source name ->
+      if Watcher.remove_source watcher name then
+        Gc.set_cache_dirs s.gc (cache_dirs (Watcher.sources watcher))
     | Types.Recompile_flagged ->
       List.iter (fun (doc_id, (doc : doc)) ->
         Store.set_needs_recompile store doc.hash false;
@@ -993,5 +1006,5 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
   let llm_runners = List.mapi (fun runner slot () -> llm_runner ~env ~sw ~cfg s ~runner slot)
                       (llm_slots cfg) in
   let local = List.init cfg.local_concurrency (fun _ () -> local_runner ~env ~sw ~cfg s) in
-  Eio.Fiber.all ((fun () -> Watcher.run watcher ~clock ~paused:ctl.paused)
+  Eio.Fiber.all ((fun () -> Watcher.run watcher ~clock:s.clock ~paused:ctl.paused)
                  :: [commander; synth_loop; gc_loop] @ llm_runners @ local)

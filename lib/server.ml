@@ -226,6 +226,7 @@ type ctx = {
   web_dir      : string option;   (* None: the copy built into the binary *)
   auth         : Auth.t;
   sources      : Source.t list;   (* watched since startup: the ones taking uploads *)
+  data_dir     : string;
 }
 
 let form_fields (req : Http_server.request) =
@@ -617,6 +618,81 @@ let handle_upload (c : ctx) flow (req : Http_server.request) =
         Printf.eprintf "upload %s to %s: %s\n%!" name (q "source") (Printexc.to_string exn);
         json_error flow 500 ("upload failed: " ^ Printexc.to_string exn)
 
+(* GET /api/sources: what /api/stats says of each source, plus what the
+   Sources tab can do with it. *)
+let handle_sources (c : ctx) flow =
+  let added = List.map fst (Store.added_sources c.store) in
+  let watched = List.map (fun st -> st.src_name) !(c.ctl.source_status) in
+  let can_upload name =
+    List.mem name watched
+    && List.exists (fun (src : Source.t) -> src.name = name && src.upload <> None) c.sources in
+  let sources = List.map (function
+    | `Assoc fields as j ->
+      let name = Yojson.Basic.Util.(member "name" j |> to_string) in
+      `Assoc (fields @ [("removable", `Bool (List.mem name added));
+                        ("uploadable", `Bool (can_upload name))])
+    | j -> j) (sources_json ~source_status:!(c.ctl.source_status) c.status_cache.stats_data) in
+  Http_server.write_json flow 200 (Yojson.Basic.to_string (`Assoc [
+    ("serve_mode", `Bool c.serve_mode);
+    ("max_upload", `Int max_upload);
+    ("sources",    `List sources)]))
+
+(* GET /api/sources/files?source=NAME *)
+let handle_source_files (c : ctx) flow (req : Http_server.request) =
+  let source = Option.value ~default:"" (List.assoc_opt "source" req.query) in
+  let files = Store.source_files c.store ~source in
+  Http_server.write_json flow 200 (Yojson.Basic.to_string (`List (List.map (fun (f : Store.source_file) ->
+    `Assoc [("name",   `String f.sf_name);
+            ("doc_id", `Int f.sf_doc_id);
+            ("status", `String (Doc_status.to_string f.sf_status));
+            ("posts",  `Int f.sf_posts)]) files)))
+
+(* POST /api/sources/feed, the feed's URL as the body.  It is fetched once
+   first, so a link that isn't a feed is refused now rather than failing
+   every 15 minutes; then it is stored (and watched again after a restart)
+   and handed to the pipeline. *)
+let handle_add_feed (c : ctx) ~env flow (req : Http_server.request) =
+  let url = String.trim req.body in
+  (* a fragment is never sent to the server; after '#' come dwitter's own
+     parameters in a spec *)
+  let url = match String.index_opt url '#' with Some i -> String.sub url 0 i | None -> url in
+  if c.serve_mode then json_error flow 409 "pipeline not running (serve mode)"
+  else if url = "" || String.exists (fun ch -> ch = ' ' || Char.code ch < 32) url then
+    json_error flow 400 "paste the feed's link"
+  else
+    let spec = "rss:" ^ url in
+    match Source.of_spec ~env ~data_dir:c.data_dir spec with
+    | Error e -> json_error flow 400 e
+    | Ok src when List.exists (fun st -> st.src_name = src.name) !(c.ctl.source_status) ->
+      json_error flow 409 "this feed is already watched"
+    | Ok src ->
+      match src.list_docs () with
+      | exception (Eio.Cancel.Cancelled _ as e) -> raise e
+      | exception exn ->
+        json_error flow 400 ("couldn't read the feed: "
+                             ^ (match exn with Failure m -> m | e -> Printexc.to_string e))
+      | [] -> json_error flow 400 "no items found: is this an RSS or Atom feed?"
+      | items ->
+        if not (Store.add_source c.store ~name:src.name ~spec) then
+          json_error flow 409 "this feed is already added"
+        else begin
+          Eio.Stream.add c.ctl.commands (Types.Add_source spec);
+          Http_server.write_json flow 200 (Yojson.Basic.to_string (`Assoc [
+            ("name", `String src.name); ("items", `Int (List.length items))]))
+        end
+
+(* POST /api/sources/remove?source=NAME: only sources added here; the
+   configured ones belong to the command line. *)
+let handle_remove_source (c : ctx) flow (req : Http_server.request) =
+  let name = Option.value ~default:"" (List.assoc_opt "source" req.query) in
+  if c.serve_mode then json_error flow 409 "pipeline not running (serve mode)"
+  else if not (Store.remove_source c.store ~name) then
+    json_error flow 400 "only sources added here can be removed here"
+  else begin
+    Eio.Stream.add c.ctl.commands (Types.Remove_source name);
+    Http_server.write_json flow 200 {|{"ok":true}|}
+  end
+
 let handle_filter_search ~store ~filter_cache flow (req : Http_server.request) =
   let q = List.assoc_opt "q" req.query |> Option.value ~default:"" in
   let (docs, tags) = Store.search_filters store ~cache:filter_cache ~query:q in
@@ -803,6 +879,10 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "POST", "/api/retry"        -> guard_api (fun () -> handle_retry c flow req)
   | "POST", "/api/flag"         -> guard_api (fun () -> handle_flag c       ~store:c.store flow req)
   | "POST", "/api/reset-feed"   -> guard_api (fun () -> handle_reset_feed   ~store:c.store flow)
+  | "GET",  "/api/sources"       -> guard_api (fun () -> handle_sources c flow)
+  | "GET",  "/api/sources/files" -> guard_api (fun () -> handle_source_files c flow req)
+  | "POST", "/api/sources/feed"  -> guard_api (fun () -> handle_add_feed c ~env flow req)
+  | "POST", "/api/sources/remove" -> guard_api (fun () -> handle_remove_source c flow req)
   | "PUT",  "/api/sources/upload" -> guard_api (fun () -> handle_upload c flow req)
   | "GET",  "/api/strategy"     -> guard_api (fun () -> handle_get_strategy ~strategy_ref:c.ctl.strategy flow)
   | "POST", "/api/strategy"     -> guard_api (fun () -> handle_set_strategy ~strategy_ref:c.ctl.strategy flow req)

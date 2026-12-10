@@ -80,6 +80,8 @@ type command =
   | Set_boost   of int * Boost.t  (* doc id *)
   | Retry_failed of int option  (* doc id; None = every dead-lettered task *)
   | Recompile_flagged           (* a dweet was flagged: re-pass docs marked needs_recompile *)
+  | Add_source    of string     (* a spec the server checked and stored *)
+  | Remove_source of string     (* a source's name *)
 
 (* One pipeline log line, as fields: the terminal pads them into columns,
    the admin UI lays them out itself (a browser's CJK glyphs are not exactly

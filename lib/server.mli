@@ -35,6 +35,7 @@ type ctx = {
   web_dir      : string option;   (* None: the copy built into the binary *)
   auth         : Auth.t;
   sources      : Source.t list;   (* watched since startup: the ones taking uploads *)
+  data_dir     : string;
 }
 
 (* Serve the UI and API on [cfg.port] until cancelled. *)

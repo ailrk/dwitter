@@ -17,6 +17,9 @@ type t
 val create :
   store:Store.t -> tmp_dir:string -> cache_dirs:string list -> cache_roots:string list -> t
 
+(* The watched sources' cache dirs changed (a source added or removed). *)
+val set_cache_dirs : t -> string list -> unit
+
 (* One doc; [also]: copies no longer recorded as source entries. *)
 val collect : ?also:string list -> t -> doc_id:int -> doc_hash -> unit
 

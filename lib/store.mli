@@ -40,6 +40,11 @@ val requeue_failed      : t -> doc_id:int option -> Task.t list
 val get_setting : t -> string -> string option
 val set_setting : t -> string -> string -> unit
 
+(* --- Sources added from the admin UI --- *)
+val added_sources : t -> (string * string) list          (* (name, spec), oldest first *)
+val add_source    : t -> name:string -> spec:string -> bool   (* false: already added *)
+val remove_source : t -> name:string -> bool                 (* false: not an added one *)
+
 (* --- Source entries --- *)
 type source_entry = {
   se_id          : string;
@@ -52,6 +57,17 @@ type source_entry = {
 val load_source_entries : t -> source:string -> source_entry list
 val save_source_entry   : t -> source:string -> source_entry -> unit
 val delete_source_entry : t -> source:string -> entry_id:string -> unit
+
+(* What a source holds, for the admin UI: each entry with its doc.  Newest
+   first. *)
+type source_file = {
+  sf_name   : string;
+  sf_doc_id : int;
+  sf_status : Doc_status.t;
+  sf_posts  : int;    (* dweets made from its doc *)
+}
+
+val source_files : t -> source:string -> source_file list
 
 (* --- Garbage collection: Liveness's inputs, Gc's deletions --- *)
 

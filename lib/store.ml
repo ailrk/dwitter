@@ -83,6 +83,13 @@ let schema = {|
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
   );
+  -- Sources added from the admin UI (feeds), watched besides the
+  -- configured ones.
+  CREATE TABLE IF NOT EXISTS sources (
+    name     TEXT PRIMARY KEY,   -- e.g. rss:https://example.org/feed
+    spec     TEXT NOT NULL,      -- what Source.of_spec parses
+    added_at REAL NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS doc_pages (
     doc_id  INTEGER NOT NULL,
     page_n  INTEGER NOT NULL,
@@ -412,6 +419,23 @@ let set_setting store key value =
   exec store "INSERT INTO settings (key, value) VALUES (?, ?)
               ON CONFLICT(key) DO UPDATE SET value = excluded.value" ~args:[Text key; Text value]
 
+(* --- Sources added from the admin UI --- *)
+
+(* (name, spec), oldest first. *)
+let added_sources store =
+  query store "SELECT name, spec FROM sources ORDER BY added_at" (fun s -> (text_col s 0, text_col s 1))
+
+(* -> false if a source with that name was already added *)
+let add_source store ~name ~spec =
+  exec store "INSERT OR IGNORE INTO sources (name, spec, added_at) VALUES (?, ?, ?)"
+    ~args:[Text name; Text spec; Float (Unix.gettimeofday ())];
+  changes store > 0
+
+(* -> false if no source with that name was added *)
+let remove_source store ~name =
+  exec store "DELETE FROM sources WHERE name = ?" ~args:[Text name];
+  changes store > 0
+
 (* --- Source entries --- *)
 
 type source_entry = {
@@ -441,6 +465,23 @@ let save_source_entry store ~source (e : source_entry) =
 let delete_source_entry store ~source ~entry_id =
   exec store "DELETE FROM source_entries WHERE source = ? AND entry_id = ?"
     ~args:[Text source; Text entry_id]
+
+(* What a source holds, for the admin UI: each entry with its doc (the doc
+   of its content; several entries may share one).  Newest first. *)
+type source_file = {
+  sf_name   : string;
+  sf_doc_id : int;
+  sf_status : Doc_status.t;
+  sf_posts  : int;    (* dweets made from its doc *)
+}
+
+let source_files store ~source =
+  query store
+    {|SELECT e.name, d.id, d.status, (SELECT COUNT(*) FROM dweets w WHERE w.doc_id = d.id)
+      FROM source_entries e JOIN docs d ON d.hash = e.hash
+      WHERE e.source = ? ORDER BY e.rowid DESC|} ~args:[Text source]
+    (fun s -> { sf_name = text_col s 0; sf_doc_id = int_col s 1;
+                sf_status = Doc_status.of_string (text_col s 2); sf_posts = int_col s 3 })
 
 (* --- Garbage collection: what Liveness traces from, what Gc deletes ---
    The rules for what may be deleted live in Liveness; these are only its
