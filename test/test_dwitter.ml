@@ -292,6 +292,45 @@ let add_doc store name =
 let poi fact = { fact; why = "because"; hook = "why?"; tags = ["t"] }
 
 let store = [
+  case "feed order, offsets and cursors over dweets and syntheses with tied times" (fun () ->
+    with_store (fun st ->
+    let doc_id, hash = add_doc st "doc" in
+    let sql q = ignore (Sqlite3.exec st.db q) in
+    (* times with ties, within and across the two kinds *)
+    let times = [5.; 3.; 3.; 8.; 1.; 5.; 7.; 3.; 2.; 9.; 6.; 4.] in
+    List.iteri (fun i t ->
+      if i mod 3 = 2 then
+        ignore (Store.insert_synthesis st ~source_pois:[] ~source_doc_ids:[doc_id] ~source_docs:["doc"]
+                  { id = 0; content = ""; tags = []; source_pois = []; source_docs = [];
+                    created_at = t; diagram = None })
+      else begin
+        let poi_id = Option.get (Store.insert_poi_merge st hash i (poi (Printf.sprintf "fact %d" i))) in
+        let d = Store.insert_dweet st ~poi_id ~doc_id
+            { id = 0; content = ""; tags = []; source_doc = "doc"; created_at = 0.;
+              diagram = None; doc_position = None } in
+        Store.mark_posted st d.id;
+        sql (Printf.sprintf "UPDATE dweets SET created_at = %f WHERE id = %d" t d.id)
+      end) times;
+    let key (i : Store.feed_item) = Store.Cursor.of_item i in
+    let all = Store.get_feed st ~limit:100 ~offset:0 ~item_type:None ~tags:[] ~docs:[] () in
+    let expected = List.sort (fun a b -> Store.Cursor.compare b a) (List.map key all) in
+    let keys = List.map key in
+    let cursor_t = Alcotest.testable (fun ppf c -> Format.pp_print_string ppf (Store.Cursor.to_string c)) ( = ) in
+    check Alcotest.int "every item" (List.length times) (List.length all);
+    check (Alcotest.list cursor_t) "newest first, then type, then id" expected (keys all);
+    let page ?cursor offset = Store.get_feed st ?cursor ~limit:5 ~offset ~item_type:None ~tags:[] ~docs:[] () in
+    check (Alcotest.list cursor_t) "offset pages"
+      expected (keys (page 0 @ page 5 @ page 10));
+    (* walk back with before=, then forward from the oldest with after= *)
+    let rec back c acc = match page ~cursor:(`Before c) 0 with
+      | [] -> List.rev acc | p -> back (key (List.nth p (List.length p - 1))) (List.rev_append (keys p) acc) in
+    let first = List.hd expected in
+    check (Alcotest.list cursor_t) "before walk" expected (first :: back first []);
+    let oldest = List.nth expected (List.length expected - 1) in
+    let rec fwd c acc = match page ~cursor:(`After c) 0 with
+      | [] -> List.rev acc | p -> fwd (key (List.nth p (List.length p - 1))) (List.rev_append (keys p) acc) in
+    check (Alcotest.list cursor_t) "after walk" (List.rev expected) (oldest :: fwd oldest [])));
+
   case "removed docs nothing refers to are evicted after the grace" (fun () -> with_store (fun st ->
     let removed ~ago name =
       let doc_id, hash = add_doc st name in

@@ -1230,19 +1230,27 @@ let get_feed store ?cursor ~limit ~offset ~item_type ~tags ~docs ?(sources = [])
       | Some (`Before _) -> " WHERE (created_at, type, id) < (?, ?, ?)", "DESC"
       | Some (`After _)  -> " WHERE (created_at, type, id) > (?, ?, ?)", "ASC"
     in
-    let sql = Printf.sprintf
-        "SELECT * FROM (%s)%s ORDER BY created_at %s, type %s, id %s LIMIT ? OFFSET ?"
-        (String.concat " UNION ALL " parts) where order order order in
-    let part_args =
+    let order_by = Printf.sprintf " ORDER BY created_at %s, type %s, id %s" order order order in
+    (* Each part (dweets, syntheses) is cut to its first [offset + limit]
+       items in feed order before they are merged: the page is among them,
+       and each part walks its time index and stops, so the costlier
+       columns are computed for those rows only, not the whole feed.
+       Within a part [type] is one value: ordering by it there too would
+       stop SQLite from using the index. *)
+    let part_order_by = Printf.sprintf " ORDER BY created_at %s, id %s" order order in
+    let part sql = Printf.sprintf "SELECT * FROM (SELECT * FROM (%s)%s%s LIMIT ?)" sql where part_order_by in
+    let sql = Printf.sprintf "SELECT * FROM (%s)%s LIMIT ? OFFSET ?"
+        (String.concat " UNION ALL " (List.map part parts)) order_by in
+    let filter_args =
       List.map (fun t -> Text (String.lowercase_ascii t)) tags
       @ List.map (fun d -> Text ("%" ^ d ^ "%")) docs
       @ List.map (fun s -> Text s) sources in
     let cursor_args = match cursor with
       | Some (`Before (t, ty, id) | `After (t, ty, id)) -> [Float t; Text ty; Int id]
       | None -> [] in
+    let part_args = filter_args @ cursor_args @ [Int (offset + limit)] in
     query store sql feed_item_of_row
-      ~args:((if item_type = None then part_args @ part_args else part_args)
-             @ cursor_args @ [Int limit; Int offset])
+      ~args:(List.concat_map (fun _ -> part_args) parts @ [Int limit; Int offset])
 
 let random_feed_item store =
   query_one store
