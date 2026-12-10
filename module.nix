@@ -56,7 +56,7 @@ in {
       description = "Vision model used to OCR scanned PDFs.";
     };
 
-    adminPasswordFile = lib.mkOption {
+    ownerPasswordFile = lib.mkOption {
       type        = lib.types.nullOr lib.types.path;
       default     = null;
       description = ''
@@ -151,8 +151,8 @@ in {
           );
         in
         ''
-          ${lib.optionalString (cfg.adminPasswordFile != null)
-            "export DWITTER_ADMIN_PASSWORD=$(cat ${lib.escapeShellArg (toString cfg.adminPasswordFile)})"}
+          ${lib.optionalString (cfg.ownerPasswordFile != null)
+            "export DWITTER_OWNER_PASSWORD=$(cat ${lib.escapeShellArg (toString cfg.ownerPasswordFile)})"}
           ${lib.optionalString (cfg.apiKeyFile != null)
             "export DWITTER_LLM_API_KEY=$(cat ${lib.escapeShellArg (toString cfg.apiKeyFile)})"}
           exec ${cfg.package}/bin/dwitter ${args}

@@ -55,7 +55,7 @@ fetch('/api/me').then(r => r.ok ? r.json() : Promise.reject(r.status)).then(me =
   if (me.admin_panel) $('admin-link').style.display = '';
   if (me.fixed_password) {
     $('pw-form').style.display = 'none';
-    $('ok').textContent = 'This account\'s password is set by --admin-password.';
+    $('ok').textContent = 'This account\'s password is set by --owner-password.';
   }
 }).catch(() => { location.href = '/login'; });
 

@@ -895,7 +895,7 @@ let accounts env = [
     ok (Server.Auth.set_role auth ann ~id:ann.id ~role:Role.Admin);
     ok (Server.Auth.delete_user auth { bob with role = Role.Owner } ~id:dee)));
 
-  case "the --admin-password account is an owner" (fun () -> with_store (fun st ->
+  case "the --owner-password account is an owner" (fun () -> with_store (fun st ->
     let clock = Eio.Stdenv.clock env in
     let auth = Server.Auth.create ~store:st ~password:"from-the-flag" ~api_tokens:[] in
     check Alcotest.bool "an owner exists" true (Server.Auth.has_users auth);

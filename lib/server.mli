@@ -17,12 +17,12 @@ val make_broker : unit -> broker
 val broadcast_item : broker -> Store.t -> item_type:string -> int -> unit
 
 (* Accounts: users (admins and readers) kept in [store], the admin of
-   --admin-password ([password], stored nowhere), bots' API tokens, invite
+   --owner-password ([password], stored nowhere), bots' API tokens, invite
    links and sessions.  Errors are messages for the person. *)
 module Auth : sig
   type t
 
-  (* id 0: the --admin-password owner; -1: a bot's API token (admin) *)
+  (* id 0: the --owner-password owner; -1: a bot's API token (admin) *)
   type who = { id : int; name : string; role : Role.t }
 
   val create : store:Store.t -> password:string -> api_tokens:string list -> t

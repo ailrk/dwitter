@@ -26,7 +26,7 @@ let source_specs_ref       = ref (getenv "DWITTER_SOURCES" ""
                                   |> String.split_on_char ';'
                                   |> List.map String.trim
                                   |> List.filter (fun s -> s <> ""))
-let admin_password_ref     = ref (getenv "DWITTER_ADMIN_PASSWORD" "")
+let owner_password_ref     = ref (getenv "DWITTER_OWNER_PASSWORD" "")
 let api_tokens_file_ref    = ref (getenv "DWITTER_API_TOKENS_FILE" "")
 let web_dir_ref            = ref (getenv "DWITTER_WEB_DIR" "")
 let debug_path_ref         = ref ""
@@ -107,7 +107,7 @@ let () = Arg.parse [
   flag "--source"           (Arg.String (fun v -> source_specs_ref := !source_specs_ref @ [v]))
     " Document source, repeatable [DWITTER_SOURCES, ';'-separated; default dir:DATA_DIR/docs]";
   flag "--web-dir"          (Arg.String (fun v -> web_dir_ref         := v)) " Serve the web UI from this directory instead of the copy built in, to work on it without rebuilding (e.g. js/dist) [DWITTER_WEB_DIR]";
-  flag "--admin-password"   (Arg.String (fun v -> admin_password_ref  := v)) " Password of a built-in owner account named owner, stored nowhere; without it, create the owner from /admin [DWITTER_ADMIN_PASSWORD]";
+  flag "--owner-password"   (Arg.String (fun v -> owner_password_ref  := v)) " Password of a built-in owner account named owner, stored nowhere; without it, create the owner from /admin [DWITTER_OWNER_PASSWORD]";
   flag "--api-tokens-file"  (Arg.String (fun v -> api_tokens_file_ref := v)) " File of bearer tokens for bots, one per line [DWITTER_API_TOKENS_FILE]";
   flag "--ocr-model"        (Arg.String (fun v -> ocr_model_ref       := v)) " Vision model for scanned PDFs [DWITTER_OCR_MODEL, default glm-ocr:latest]";
   flag "--local-concurrency" (Arg.Int   (fun v -> local_concurrency_ref := v)) " Parallel non-LLM tasks: text extraction, page rendering [DWITTER_LOCAL_CONCURRENCY, default 2]";
@@ -341,10 +341,10 @@ let () = Eio_main.run @@ fun env ->
     get_logs; post_now; serve_mode = !serve_ref;
     web_dir = (if !web_dir_ref = "" then None else Some !web_dir_ref);
     private_mode = !private_ref;
-    auth = Server.Auth.create ~store:server_store ~password:!admin_password_ref
+    auth = Server.Auth.create ~store:server_store ~password:!owner_password_ref
              ~api_tokens:(read_api_tokens !api_tokens_file_ref);
   } in
-  admin_password_ref := "";
+  owner_password_ref := "";
 
   Eio.Fiber.fork ~sw (fun () ->
     Poster.run ~clock:(Eio.Stdenv.clock env) ~store ~on_post ~log ~interval:60.0 ~burst:1);

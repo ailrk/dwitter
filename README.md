@@ -105,7 +105,7 @@ Every option can be a flag or an environment variable; the flag wins.
 | `--ocr-model` | `DWITTER_OCR_MODEL` | `glm-ocr:latest` | Vision model for scanned PDFs |
 | `--local-concurrency` | `DWITTER_LOCAL_CONCURRENCY` | `2` | Parallel non-LLM work (text extraction, page counting) |
 | `--private` | `DWITTER_PRIVATE` | — | The feed only for those signed in — see [Access](#access) |
-| `--admin-password` | `DWITTER_ADMIN_PASSWORD` | — | See [Access](#access) |
+| `--owner-password` | `DWITTER_OWNER_PASSWORD` | — | See [Access](#access) |
 | `--api-tokens-file` | `DWITTER_API_TOKENS_FILE` | — | See [Access](#access) |
 | `--web-dir` | `DWITTER_WEB_DIR` | built in | Serve the web UI from a directory instead, to work on it without rebuilding (`just dev` uses `js/dist`) |
 | `--serve` | `DWITTER_SERVE` | — | Serve only: no pipeline, no LLM |
@@ -227,7 +227,7 @@ change roles, set a forgotten password, or delete an account. There is always
 at least one owner left. Changing or resetting a password signs that account
 out of its other sessions.
 
-`--admin-password` adds a built-in owner named `owner` whose password is the
+`--owner-password` adds a built-in owner named `owner` whose password is the
 flag's value. It is stored nowhere, so it always works, even if the
 database's accounts are lost.
 

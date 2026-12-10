@@ -119,25 +119,25 @@ let cookie_attrs (req : Http_server.request) =
      | Some p when String.lowercase_ascii (String.trim p) = "https" -> "; Secure"
      | _ -> "")
 
-(* Admin access.  The admin page and API need a login session (a cookie, for
-   the web UI) or an API token (Authorization: Bearer, for bots); nothing is
-   open by default.
+(* Accounts.  A request is from a signed-in account (a session cookie) or a
+   bot (Authorization: Bearer with an API token); what it may do follows its
+   role (Types.Role).
 
-   The password is given with --admin-password, or else set once from the
-   web UI and kept, hashed, in the database.  Until it is set, /admin asks
-   for one together with a setup code printed in the server's log, so only
-   someone who can read the log can claim the instance.  Login and setup
-   attempts are serialised and each failure costs a second, capping
-   guessing at ~1/s.  Sessions expire after [ttl] and end on logout. *)
+   Accounts are kept, hashed, in the database; --owner-password adds an
+   owner stored nowhere.  Until there is an owner, /admin asks for one
+   together with a setup code printed in the server's log, so only someone
+   who can read the log can claim the instance.  Sign-ins and password
+   checks are serialised and each failure costs a second, capping guessing
+   at ~1/s.  Sessions expire after [ttl] and end on sign-out. *)
 module Auth = struct
-  (* Who a request is from.  id 0: the owner of --admin-password (stored
+  (* Who a request is from.  id 0: the owner of --owner-password (stored
      nowhere: the account that always works); -1: a bot's API token (an
      admin's rights). *)
   type who = { id : int; name : string; role : Role.t }
 
   type t = {
     store      : Store.t;
-    env_hash   : string option;   (* --admin-password, hashed *)
+    env_hash   : string option;   (* --owner-password, hashed *)
     dummy_hash : string;          (* checked against for unknown names: same cost *)
     setup_code : string;
     api_tokens : string list;
@@ -227,7 +227,7 @@ module Auth = struct
     let ok c = match c with 'a'..'z' | 'A'..'Z' | '0'..'9' | '.' | '_' | '-' -> true | _ -> false in
     if name = "" || String.length name > 32 || not (String.for_all ok name) then
       Error "a name is 1 to 32 letters, digits, '.', '_' or '-'"
-    else if is_env_owner t name then Error "the name owner is the --admin-password account"
+    else if is_env_owner t name then Error "the name owner is the --owner-password account"
     else Ok ()
 
   let check_password ~password ~confirm =
@@ -282,7 +282,7 @@ module Auth = struct
   (* Users change their own password knowing the current one; their other
      sessions end. *)
   let change_password ~clock t (w : who) ~session ~current ~password ~confirm =
-    if w.id <= 0 then Error "this account's password is set by --admin-password"
+    if w.id <= 0 then Error "this account's password is set by --owner-password"
     else
       let* () = check_password ~password ~confirm in
       let stored = Store.user_password_hash t.store w.id in
@@ -302,7 +302,7 @@ module Auth = struct
     end_sessions_of t id;
     Ok ()
 
-  (* There must stay an owner: --admin-password's, or an account. *)
+  (* There must stay an owner: --owner-password's, or an account. *)
   let last_owner t (u : Store.user) =
     u.user_role = Role.Owner && t.env_hash = None && Store.count_owners t.store <= 1
 
@@ -870,7 +870,7 @@ let handle_me flow (w : Auth.who) =
   Http_server.write_json flow 200 (Yojson.Basic.to_string (`Assoc [
     ("name", `String w.name); ("role", `String (Role.to_string w.role));
     ("admin_panel", `Bool (Role.runs_instance w.role));
-    (* its password is --admin-password's, not changed here *)
+    (* its password is --owner-password's, not changed here *)
     ("fixed_password", `Bool (w.id <= 0))]))
 
 (* POST /api/me/password {current, password, confirm} *)
@@ -899,7 +899,7 @@ let handle_users (c : ctx) flow (actor : Auth.who) =
   Http_server.write_json flow 200 (Yojson.Basic.to_string (`Assoc [
     ("users", `List users); ("invites", `List invites);
     ("grantable", `List (List.map (fun r -> `String (Role.to_string r)) grantable));
-    ("admin_password_account", `Bool (c.auth.env_hash <> None))]))
+    ("owner_password_account", `Bool (c.auth.env_hash <> None))]))
 
 (* POST /api/users/{add,role,password,delete}, /api/invites{,/delete}: JSON
    bodies; [actor] is who asks (Auth checks what they may do). *)
