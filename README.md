@@ -38,22 +38,10 @@ is down doesn't count as a failure.
 
 ### Cleanup
 
-Working on a document leaves things behind: downloaded copies, rendered
-pages, the text of each OCR'd page. dwitter keeps each one exactly as long
-as some task may still read it.
-
-It works like a tracing garbage collector, with the task list as its
-stack. Every task that can still run is a root: pending, running and failed
-tasks will run, cancelled ones (from a removed document) only if the
-document comes back. Each kind of task declares what it reads, and anything
-no root reaches is deleted, right after each task and in a sweep every
-minute.
-
-Cheap things, like downloads and page images, are kept only for tasks that
-will run, since they can be fetched or rendered again. Page texts cost a
-model call each, so they're kept for cancelled tasks too: remove a scan
-halfway through OCR, put it back, and it picks up where it stopped. Once a
-document's full text is stored, its page texts are no longer needed.
+Downloads, rendered pages and OCR page texts are garbage collected, with the
+task list as the roots: anything a task that can still run will read is
+kept. Page texts are also kept for a removed document's cancelled tasks, so
+a scan put back mid-OCR resumes where it stopped.
 
 ## Quick start
 
