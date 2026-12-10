@@ -72,6 +72,20 @@ To serve an existing database without an LLM, e.g. on a small server:
 dune exec bin/main.exe -- --serve --db /path/to/dwitter.db
 ```
 
+### Docker
+
+```sh
+docker run -d -p 8080:8080 -v dwitter:/data \
+  --add-host host.docker.internal:host-gateway \
+  -e DWITTER_LLM_BACKENDS=http://host.docker.internal:11434/v1,qwen3.5:4b-q4_K_M \
+  ghcr.io/ailrk/dwitter
+```
+
+Everything lives in `/data`; drop documents into `/data/docs`, or point
+`DWITTER_SOURCES` elsewhere. The image runs as uid 1000, so a bind-mounted
+directory must be writable by it. To build the image yourself:
+`docker load < $(nix build .#docker --print-out-paths)`.
+
 ## Configuration
 
 Every option can be a flag or an environment variable; the flag wins.

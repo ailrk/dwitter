@@ -16,5 +16,6 @@ First release.
   bots.
 - One binary with the web UI built in; everything it writes lives in one data
   directory.
+- A Docker image, `ghcr.io/ailrk/dwitter`, for amd64 and arm64.
 - The admin panel needs a password, set on first visit with a setup code from
   the log, or given with `--admin-password`; bots use API tokens.
