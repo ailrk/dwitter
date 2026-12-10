@@ -60,8 +60,9 @@ in {
       type        = lib.types.nullOr lib.types.path;
       default     = null;
       description = ''
-        File containing the admin password (plain text, one line).  Without
-        it, the password is set from /admin on first visit, with the setup
+        File containing the password (plain text, one line) of a built-in
+        admin account named "admin", stored nowhere.  Without it, the first
+        admin account is created from /admin on first visit, with the setup
         code from the service's log (journalctl -u dwitter).
       '';
     };
@@ -69,6 +70,12 @@ in {
     paused = lib.mkOption {
       type    = lib.types.bool;
       default = false;
+    };
+
+    private = lib.mkOption {
+      type        = lib.types.bool;
+      default     = false;
+      description = "The feed only for those signed in: no public view.";
     };
 
     sources = lib.mkOption {
@@ -139,6 +146,7 @@ in {
             ++ map (src: "--source ${lib.escapeShellArg src}") cfg.sources
             ++ map (b: "--llm-backend ${lib.escapeShellArg b}") cfg.llmBackends
             ++ lib.optional cfg.paused "--paused"
+            ++ lib.optional cfg.private "--private"
             ++ cfg.extraArgs
           );
         in

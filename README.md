@@ -104,6 +104,7 @@ Every option can be a flag or an environment variable; the flag wins.
 | `--port` | `DWITTER_PORT` | `8080` | |
 | `--ocr-model` | `DWITTER_OCR_MODEL` | `glm-ocr:latest` | Vision model for scanned PDFs |
 | `--local-concurrency` | `DWITTER_LOCAL_CONCURRENCY` | `2` | Parallel non-LLM work (text extraction, page counting) |
+| `--private` | `DWITTER_PRIVATE` | — | The feed only for those signed in — see [Access](#access) |
 | `--admin-password` | `DWITTER_ADMIN_PASSWORD` | — | See [Access](#access) |
 | `--api-tokens-file` | `DWITTER_API_TOKENS_FILE` | — | See [Access](#access) |
 | `--web-dir` | `DWITTER_WEB_DIR` | built in | Serve the web UI from a directory instead, to work on it without rebuilding (`just dev` uses `js/dist`) |
@@ -198,28 +199,39 @@ silently. On Ollama set `OLLAMA_CONTEXT_LENGTH=8192` (or `PARAMETER num_ctx
 
 ## Access
 
-The feed is always public. The admin panel and admin API need a login or an
-API token; nothing is open by default.
+There are two kinds of account. **Admins** have the admin panel: the
+pipeline, sources, and users. **Readers** read the feed. Everyone has a
+profile page, `/profile`, where they change their own password.
 
-The admin password comes from `--admin-password`, or else you choose it on
-your first visit to `/admin`. To prove you run the server, that page asks for
-a setup code printed in dwitter's log at startup:
+The feed is public unless you start dwitter with `--private`. Then only
+signed-in users can see it; everyone else is sent to the sign-in page.
+
+The first admin is created on your first visit to `/admin`. To prove you run
+the server, that page asks for a setup code printed in dwitter's log at
+startup:
 
 ```
-No admin password yet: open http://localhost:8080/admin and enter setup code 4fc09c1893c9
+No admin yet: open http://localhost:8080/admin and enter setup code 4fc09c1893c9
 ```
 
-The password is kept in the database, hashed (PBKDF2-SHA256). To choose a new
-one, stop dwitter, run `sqlite3 DATA_DIR/dwitter.db "DELETE FROM settings
-WHERE key = 'admin_password'"` and set it again; `--admin-password`, when given, takes
-precedence over the stored one.
+After that, admins manage accounts on the **Users** tab. They can add someone
+with a temporary password, or create an invite link: a one-time link, valid
+for a week, where the person chooses their own name and password. Admins can
+also change roles, set a forgotten password, or delete an account. There is
+always at least one admin left. Changing or resetting a password signs that
+account out of its other sessions.
 
-Logging in gives the browser a session cookie (`HttpOnly`, `SameSite=Strict`,
-and `Secure` behind an HTTPS proxy) that expires after 24 hours. Failed logins
-are slowed to about one a second.
+`--admin-password` adds a built-in admin named `admin` whose password is the
+flag's value. It is stored nowhere, so it always works, even if the database's
+accounts are lost.
 
-Bots use a bearer token instead (`Authorization: Bearer <token>`), with the same
-rights as a login. Put tokens in a file, one per line — `#` comments are
+Passwords are stored hashed (PBKDF2-SHA256). Signing in gives the browser a
+session cookie (`HttpOnly`, `SameSite=Strict`, and `Secure` behind an HTTPS
+proxy) that expires after 24 hours. Failed sign-ins are slowed to about one a
+second.
+
+Bots use a bearer token instead (`Authorization: Bearer <token>`), with an
+admin's rights. Put tokens in a file, one per line — `#` comments are
 allowed, handy for noting which bot has which — and pass it with
 `--api-tokens-file`. Tokens need at least 32 characters; `openssl rand -hex 32`
 makes one. Outside localhost, put dwitter behind a TLS proxy, with response
@@ -257,7 +269,7 @@ its kind, then never a server path but a folder's last segment (`dir papers`),
 a bucket's `bucket/prefix` (`s3 papers/inbox`), or a feed's URL without the
 scheme (`rss example.org/feed`). The `cursor` marks the item's place in publishing order.
 
-| Public | |
+| Feed (public, or signed in with `--private`) | |
 |---|---|
 | `GET /api/feed` | Newest first; `limit` up to 100. `before=<cursor>` pages back, `after=<cursor>` returns what was published since, oldest first. Filters: `type=dweet\|synthesis`, `tags=a,b`, `docs=name,...`, `source=NAME` (repeatable) |
 | `GET /api/item?type=&id=` | One item |
@@ -278,6 +290,13 @@ scheme (`rss example.org/feed`). The `cursor` marks the item's place in publishi
 | `PUT /api/sources/upload?source=&file=` | Add a file to a folder or bucket; the body is the file |
 | `POST /api/sources/feed` | Follow a feed; the body is its URL |
 | `POST /api/sources/remove?source=` | Stop following a feed added here |
+| `GET /api/users`; `POST /api/users/add`, `/role`, `/password`, `/delete` | Accounts; JSON bodies (`name`, `role`, `password`, `id`) |
+| `POST /api/invites`, `/api/invites/delete` | Create (`role`) or revoke (`id`) an invite link |
+
+| Signed in | |
+|---|---|
+| `GET /api/me` | Your name and role |
+| `POST /api/me/password` | Change your password: `{"current", "password", "confirm"}` |
 
 To follow the feed without missing anything, keep the cursor of the last item
 you handled and reconnect to `/api/stream` with it in the `Last-Event-ID`
