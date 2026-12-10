@@ -582,18 +582,33 @@ function buildContentHtml(content) {
 // render() calls are queued by mermaid, so concurrent callers are safe.
 let diagramSeq = 0;
 
-async function renderDiagrams(root) {
+// Diagrams are drawn one at a time, each once it nears the screen, after a
+// pause that lets the browser paint first: drawing a page's diagrams back to
+// back kept the posts themselves off the screen for seconds.
+let diagramQueue = Promise.resolve();
+const diagramObserver = new IntersectionObserver(entries => entries.forEach(e => {
+  if (!e.isIntersecting) return;
+  diagramObserver.unobserve(e.target);
+  diagramQueue = diagramQueue.then(() => renderDiagram(e.target));
+}), { rootMargin: '600px' });
+
+async function renderDiagram(node) {
+  await new Promise(r => setTimeout(r));
+  try {
+    const { svg, bindFunctions } =
+      await mermaid.render('dwitter-diagram-' + (++diagramSeq), node.textContent);
+    node.innerHTML = svg;
+    if (bindFunctions) bindFunctions(node);
+  } catch (e) {
+    // unrenderable: drop the box rather than show an empty or error diagram
+    (node.closest('.dweet-diagram') || node).remove();
+  }
+}
+
+function renderDiagrams(root) {
   for (const node of root.querySelectorAll('.mermaid:not([data-processed])')) {
     node.setAttribute('data-processed', 'true');
-    try {
-      const { svg, bindFunctions } =
-        await mermaid.render('dwitter-diagram-' + (++diagramSeq), node.textContent);
-      node.innerHTML = svg;
-      if (bindFunctions) bindFunctions(node);
-    } catch (e) {
-      // unrenderable: drop the box rather than show an empty or error diagram
-      (node.closest('.dweet-diagram') || node).remove();
-    }
+    diagramObserver.observe(node);
   }
 }
 
