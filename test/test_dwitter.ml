@@ -1,0 +1,346 @@
+(* Tests for dwitter: pure functions first, then the store on a scratch
+   database, then the LLM client and the whole pipeline against a fake
+   OpenAI-compatible server (no real model needed). *)
+
+open Dwitter
+open Types
+
+let check = Alcotest.check
+let case name f = Alcotest.test_case name `Quick f
+
+let temp_dir prefix =
+  let d = Filename.temp_file prefix "" in
+  Sys.remove d; Sys.mkdir d 0o755; d
+
+let repeat n s = String.concat "" (List.init n (fun _ -> s))
+
+(* --- Generate: chunking --- *)
+
+let generate = [
+  case "short text is one chunk" (fun () ->
+    check Alcotest.(list string) "chunks" ["hello"] (Generate.chunk_text "hello"));
+
+  case "chunks cover the text with overlap, none too long" (fun () ->
+    let s = String.init 50_000 (fun i -> Char.chr (97 + i mod 26)) in
+    let cs = Generate.chunk_text s in
+    check Alcotest.int "count" 5 (List.length cs);   (* ceil 50000 / 10800 *)
+    List.iter (fun c -> check Alcotest.bool "<= 12000" true (String.length c <= 12_000)) cs;
+    check Alcotest.bool "starts at 0" true (String.starts_with ~prefix:(List.hd cs) s);
+    check Alcotest.bool "ends at the end" true
+      (String.ends_with ~suffix:(List.nth cs (List.length cs - 1)) s));
+
+  case "chunks never split a UTF-8 character" (fun () ->
+    let s = repeat 9_000 "中文" in   (* 3-byte characters, 54 KB *)
+    List.iter (fun c -> check Alcotest.bool "valid UTF-8" true (String.is_valid_utf_8 c))
+      (Generate.chunk_text s));
+
+  case "settled chunks of a prefix are the text's chunks" (fun () ->
+    let s = repeat 4_000 "The fox jumps. 狐狸跳。" in
+    let full = Generate.chunk_text s in
+    List.iter (fun n ->
+      let settled = Generate.settled_chunks (String.sub s 0 n) in
+      List.iteri (fun i c -> check Alcotest.string (Printf.sprintf "prefix %d chunk %d" n i)
+                               (List.nth full i) c) settled)
+      [100; 12_000; 12_001; 25_000; 33_333; String.length s - 1]);
+
+  case "a prefix too short to settle a chunk settles none" (fun () ->
+    check Alcotest.int "settled" 0 (List.length (Generate.settled_chunks (repeat 100 "abc"))));
+
+  case "detect_lang" (fun () ->
+    check Alcotest.string "zh" "zh" (Generate.detect_lang (repeat 50 "鄉土中國的社會結構"));
+    check Alcotest.string "en" "en" (Generate.detect_lang (repeat 50 "plain English text ")));
+]
+
+(* --- Util --- *)
+
+let util = [
+  case "PBKDF2-HMAC-SHA256 matches RFC 7914 vectors" (fun () ->
+    let p i = Util.pbkdf2_sha256 ~password:"password" ~salt:"salt" ~iterations:i in
+    check Alcotest.string "1" "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b" (p 1);
+    check Alcotest.string "4096" "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a" (p 4096));
+
+  case "display width counts CJK as two columns" (fun () ->
+    check Alcotest.int "width" 6 (Util.display_width "中文ab"));
+
+  case "utf8_prefix never cuts a character" (fun () ->
+    check Alcotest.string "prefix" "中" (Util.utf8_prefix "中文" 4));
+]
+
+(* --- Task payloads --- *)
+
+let task = [
+  case "every kind survives its stored form" (fun () ->
+    List.iter (fun k ->
+      check Alcotest.bool (Task.kind_name k) true
+        (Task.kind_of_name_payload (Task.kind_name k) (Task.payload_of_kind k) = Some k))
+      Task.[Extract; Render; OcrPage { page_n = 3 }; CompileChunk { chunk_idx = 7 };
+            GenerateDweet { poi_id = 9 }; Synthesize { poi_id = 4 }]);
+
+  case "old compile payloads with a total still load" (fun () ->
+    check Alcotest.bool "decoded" true
+      (Task.kind_of_name_payload "compile_chunk" {|{"chunk_idx":2,"total":0}|}
+       = Some (Task.CompileChunk { chunk_idx = 2 })));
+
+  case "unknown kinds are skipped" (fun () ->
+    check Alcotest.bool "none" true (Task.kind_of_name_payload "embed_poi" {|{"poi_id":1}|} = None));
+]
+
+(* --- Configuration parsing --- *)
+
+let backend_ok s =
+  match Llm.parse_backend s with Ok b -> b | Error e -> Alcotest.failf "%s: %s" s e
+
+let config = [
+  case "backend with options" (fun () ->
+    let b = backend_ok "http://h:11434/v1, qwen3 ,concurrency=3,reasoning_effort=none" in
+    check Alcotest.string "url" "http://h:11434/v1" b.url;
+    check Alcotest.string "model" "qwen3" b.model;
+    check Alcotest.int "concurrency" 3 b.concurrency;
+    check Alcotest.(option string) "effort" (Some "none") b.reasoning_effort);
+
+  case "backend: bare number is concurrency" (fun () ->
+    check Alcotest.int "concurrency" 2 (backend_ok "http://h/v1,m,2").concurrency);
+
+  case "backend errors" (fun () ->
+    List.iter (fun s ->
+      check Alcotest.bool s true (Result.is_error (Llm.parse_backend s)))
+      ["http://h/v1"; "http://h/v1,m,concurrency=0"; "http://h/v1,m,colour=red";
+       "http://h/v1,m,reasoning_effort="]);
+]
+
+let sources env = [
+  case "dir source: created, trailing slash ignored" (fun () ->
+    let data_dir = temp_dir "dwitter-src" in
+    let dir = Filename.concat data_dir "papers" in
+    let src spec = match Source.of_spec ~env ~data_dir spec with
+      | Ok s -> s | Error e -> Alcotest.fail e in
+    let a = src ("dir:" ^ dir) and b = src ("dir:" ^ dir ^ "/?interval=2") in
+    check Alcotest.bool "created" true (Sys.is_directory dir);
+    check Alcotest.string "same name" a.name b.name;
+    check (Alcotest.float 0.) "interval" 2. b.poll_interval);
+
+  case "S3 and RSS caches live in the data dir" (fun () ->
+    let data_dir = temp_dir "dwitter-src" in
+    let cache spec = match Source.of_spec ~env ~data_dir spec with
+      | Ok { cache_dir = Some d; _ } -> d | _ -> Alcotest.fail spec in
+    check Alcotest.bool "s3" true
+      (String.starts_with ~prefix:(Filename.concat data_dir "s3/") (cache "s3://bucket/pre?endpoint=http://x&region=r"));
+    check Alcotest.bool "rss" true
+      (String.starts_with ~prefix:(Filename.concat data_dir "rss/") (cache "rss:https://example.org/feed")));
+
+  case "bad specs are refused" (fun () ->
+    let data_dir = temp_dir "dwitter-src" in
+    List.iter (fun spec ->
+      check Alcotest.bool spec true (Result.is_error (Source.of_spec ~env ~data_dir spec)))
+      ["nope:x"; "dir:"; "dir:x?interval=0"; "dir:x?colour=red"; "s3://"; "rss:ftp://x"; "noscheme"]);
+]
+
+(* --- Store --- *)
+
+let with_store f =
+  let dir = temp_dir "dwitter-store" in
+  f (Store.open_db (Filename.concat dir "test.db"))
+
+let add_doc store name =
+  let hash = DocHash (Digest.to_hex (Digest.string name)) in
+  Store.insert_doc store ~source:"dir:test" { file_name = name; file_path = "/nowhere/" ^ name; hash };
+  (Option.get (Store.get_doc_id store hash), hash)
+
+let poi fact = { fact; why = "because"; hook = "why?"; tags = ["t"] }
+
+let store = [
+  case "settings" (fun () -> with_store (fun st ->
+    check Alcotest.(option string) "unset" None (Store.get_setting st "k");
+    Store.set_setting st "k" "a"; Store.set_setting st "k" "b";
+    check Alcotest.(option string) "overwritten" (Some "b") (Store.get_setting st "k")));
+
+  case "text so far: leading pages, then the stored text" (fun () -> with_store (fun st ->
+    let id, hash = add_doc st "scan.pdf" in
+    check Alcotest.bool "nothing yet" true (Store.doc_text_so_far st ~doc_id:id hash = None);
+    List.iter (fun n -> ignore (Store.save_page_text st id n (Printf.sprintf "page %d" n))) [1; 2; 4];
+    check Alcotest.(option (pair string bool)) "pages 1-2, page 4 waits for 3"
+      (Some ("page 1\n\npage 2", false)) (Store.doc_text_so_far st ~doc_id:id hash);
+    Store.save_doc_text st hash "the whole text" "vision";
+    check Alcotest.(option (pair string bool)) "complete"
+      (Some ("the whole text", true)) (Store.doc_text_so_far st ~doc_id:id hash)));
+
+  case "next chunk index follows the highest queued" (fun () -> with_store (fun st ->
+    let id, _ = add_doc st "a.pdf" in
+    check Alcotest.int "none" 0 (Store.next_chunk_idx st id);
+    ignore (Store.insert_tasks st ~doc_id:id Task.[CompileChunk { chunk_idx = 0 }; CompileChunk { chunk_idx = 4 }]);
+    ignore (Store.insert_tasks st ~doc_id:id Task.[CompileChunk { chunk_idx = 1 }]);   (* a re-pass *)
+    check Alcotest.int "max + 1" 5 (Store.next_chunk_idx st id)));
+
+  case "a similar POI merges into the existing one" (fun () -> with_store (fun st ->
+    let _, hash = add_doc st "a.pdf" in
+    check Alcotest.bool "new" true (Store.insert_poi_merge st hash 0 (poi "Water boils at 100 C") <> None);
+    check Alcotest.bool "merged" true (Store.insert_poi_merge st hash 0 (poi "water boils at 100 C at sea level") = None);
+    check Alcotest.bool "other chunk is new" true (Store.insert_poi_merge st hash 1 (poi "Water boils at 100 C") <> None)));
+
+  case "a POI's source chunk, while OCR is still going and after" (fun () -> with_store (fun st ->
+    let id, hash = add_doc st "scan.pdf" in
+    let page = repeat 600 "word " in   (* 3000 bytes a page *)
+    List.iter (fun n -> ignore (Store.save_page_text st id n page)) [1; 2; 3; 4; 5; 6];
+    let so_far = Store.join_pages (List.init 6 (fun _ -> page)) in
+    let pid = Option.get (Store.insert_poi_merge st hash 0 (poi "a fact")) in
+    let chunk () = match Store.get_poi_chunk st pid with
+      | Some (_, c, _, _) -> c | None -> Alcotest.fail "no source" in
+    check Alcotest.string "from pages" (List.hd (Generate.settled_chunks so_far)) (chunk ());
+    Store.save_doc_text st hash (so_far ^ "\n\nmore") "vision";
+    check Alcotest.string "from the text" (List.hd (Generate.chunk_text (so_far ^ "\n\nmore"))) (chunk ())));
+
+  case "feed cursors round-trip" (fun () ->
+    let c = (1796757698.19188, "dweet", 2873) in
+    check Alcotest.bool "round trip" true
+      (Store.Cursor.of_string (Store.Cursor.to_string c) = Some c);
+    check Alcotest.bool "synthesis" true
+      (Store.Cursor.of_string "1796757698.5_s12" = Some (1796757698.5, "synthesis", 12));
+    check Alcotest.bool "garbage" true (Store.Cursor.of_string "nope" = None));
+]
+
+(* --- A fake OpenAI-compatible server ---
+   Answers chat completions as a server-sent-event stream.  By default it
+   plays a sensible model: POIs for a compile prompt, a post for a dweet
+   prompt.  [next_reply] overrides the next answer. *)
+
+let next_reply : string option ref = ref None
+let requests = ref 0
+
+let sse content =
+  let event c = Printf.sprintf "data: %s\n\n"
+      (Yojson.Basic.to_string (`Assoc ["choices", `List [`Assoc [
+         "delta", `Assoc ["content", `String c]; "finish_reason", `Null]]])) in
+  let half = String.length content / 2 in
+  event (String.sub content 0 half) ^ event (String.sub content half (String.length content - half))
+  ^ Printf.sprintf "data: %s\n\ndata: [DONE]\n\n"
+      (Yojson.Basic.to_string (`Assoc ["choices", `List [`Assoc [
+         "delta", `Assoc []; "finish_reason", `String "stop"]]]))
+
+let model_reply system =
+  let has s = Util.contains system s in
+  if has "knowledge extractor" then
+    {|{"pois":[{"fact":"Foxes are quick and jump over dogs.","why":"Speed matters.","hook":"How fast?","tags":["foxes"]},
+               {"fact":"Dogs are often lazy in the afternoon.","why":"Rest matters.","hook":"Why rest?","tags":["dogs"]}]}|}
+  else
+    {|{"content":"Foxes jump over **dogs**. That is the whole story, told plainly and briefly for the test.","tags":["animals"]}|}
+
+let fake_llm ~env ~sw ~port =
+  Http_server.run ~env ~sw ~port (fun flow (req : Http_server.request) ->
+    incr requests;
+    let system =
+      try
+        let open Yojson.Basic.Util in
+        Yojson.Basic.from_string req.body |> member "messages" |> to_list
+        |> List.map (fun m -> m |> member "content" |> to_string) |> String.concat "\n"
+      with _ -> "" in
+    let reply = match !next_reply with
+      | Some r -> next_reply := None; r
+      | None   -> model_reply system in
+    Http_server.write_response flow 200 (sse reply) ~headers:["Content-Type", "text/event-stream"])
+
+let test_cfg ~port ~data_dir = {
+  llm_api_key = ""; ocr_model = "none"; local_concurrency = 1;
+  llm_backends = [{ url = Printf.sprintf "http://127.0.0.1:%d/v1" port; model = "fake";
+                    concurrency = 1; reasoning_effort = None }];
+  db_path = Filename.concat data_dir "dwitter.db"; data_dir; port = 0; verbose = false;
+  lang_map = [];
+  compile_prompt = Generate.default_compile_prompt;
+  dweet_prompt = Generate.default_dweet_prompt;
+  synthesize_prompt = Generate.default_synthesize_prompt;
+}
+
+(* --- LLM replies --- *)
+
+let llm env ~port =
+  let cfg = test_cfg ~port ~data_dir:(temp_dir "dwitter-llm") in
+  let backend = List.hd cfg.llm_backends in
+  let compile reply =
+    next_reply := Some reply;
+    Generate.compile_chunk ~env ~cfg ~backend ~corrections:[] ~lang:"English" "some text" in
+  let dweet reply =
+    next_reply := Some reply;
+    Generate.generate_dweet ~env ~cfg ~backend ~source_doc:"a.pdf" ~lang:"English" (poi "a fact") in
+  [
+    case "compile: POIs from JSON" (fun () ->
+      match compile {|{"pois":[{"fact":"F","why":"W","hook":"H","tags":["x"]}]}|} with
+      | Ok [p] -> check Alcotest.string "fact" "F" p.fact
+      | _ -> Alcotest.fail "expected one POI");
+
+    case "compile: JSON in a code fence" (fun () ->
+      match compile "```json\n{\"pois\":[{\"fact\":\"F\",\"why\":\"W\",\"hook\":\"H\",\"tags\":[]}]}\n```" with
+      | Ok [_] -> ()
+      | _ -> Alcotest.fail "expected one POI");
+
+    case "compile: a reply that isn't JSON is an error" (fun () ->
+      check Alcotest.bool "error" true (Result.is_error (compile "I cannot help with that.")));
+
+    case "dweet: content and tags from JSON" (fun () ->
+      match dweet {|{"content":"A clear post about the fact, long enough.","tags":["a","b"]}|} with
+      | Ok d -> check Alcotest.(list string) "tags" ["a"; "b"] d.tags
+      | Error e -> Alcotest.fail e);
+
+    case "dweet: plain prose is accepted" (fun () ->
+      let prose = "Water boils at a lower temperature on a mountain. The air is thinner there, \
+                   so there is less pressure pushing down on the surface of the water. Cooking \
+                   pasta takes longer as a result." in
+      match dweet prose with
+      | Ok d -> check Alcotest.string "content" (String.trim prose) d.content
+      | Error e -> Alcotest.fail e);
+
+    case "dweet: a repetition loop is an error" (fun () ->
+      check Alcotest.bool "error" true (Result.is_error (dweet (repeat 12 "the same sentence again. "))));
+
+    case "dweet: empty content is an error" (fun () ->
+      check Alcotest.bool "error" true (Result.is_error (dweet {|{"content":"","tags":[]}|})));
+  ]
+
+(* --- The whole pipeline --- *)
+
+let pipeline env ~port = [
+  case "a text file in a folder becomes posts" (fun () ->
+    let data_dir = temp_dir "dwitter-e2e" in
+    let docs = Filename.concat data_dir "docs" in
+    Sys.mkdir docs 0o755;
+    Out_channel.with_open_text (Filename.concat docs "fox.txt") (fun oc ->
+      output_string oc (repeat 40 "The quick brown fox jumps over the lazy dog. "));
+    let cfg = test_cfg ~port ~data_dir in
+    let store = Store.open_db cfg.db_path in
+    let source = match Source.of_spec ~env ~data_dir ("dir:" ^ docs ^ "?interval=1") with
+      | Ok s -> s | Error e -> Alcotest.fail e in
+    let ctl = { paused = ref false; commands = Eio.Stream.create 16; strategy = ref Spread;
+                llm_active_docs = ref []; llm_status = ref []; source_status = ref [] } in
+    let count sql = let n = ref 0 in
+      ignore (Sqlite3.exec_not_null_no_headers store.db sql ~cb:(fun r -> n := int_of_string r.(0))); !n in
+    let clock = Eio.Stdenv.clock env in
+    let rec wait_for_posts deadline =
+      if count "SELECT COUNT(*) FROM dweets" >= 2 then ()
+      else if Eio.Time.now clock > deadline then Alcotest.fail "no posts within 30 s"
+      else (Eio.Time.sleep clock 0.2; wait_for_posts deadline) in
+    Eio.Switch.run (fun sw ->
+      Eio.Fiber.first
+        (fun () -> Pipeline.watch ~env ~sw ~cfg ~store ~on_dweet:ignore ~on_synthesis:ignore
+                     ~sources:[source] ~log_fn:ignore ctl)
+        (fun () -> wait_for_posts (Eio.Time.now clock +. 30.)));
+    check Alcotest.int "POIs" 2 (count "SELECT COUNT(*) FROM pois");
+    check Alcotest.int "text stored" 1 (count "SELECT COUNT(*) FROM doc_texts");
+    check Alcotest.int "nothing failed" 0 (count "SELECT COUNT(*) FROM tasks WHERE status = 'failed'"));
+]
+
+let () =
+  Eio_main.run @@ fun env ->
+  let env = (env :> Eio_unix.Stdenv.base) in
+  let port = 20000 + Random.State.int (Random.State.make_self_init ()) 20000 in
+  Eio.Switch.run @@ fun sw ->
+  Eio.Fiber.first
+    (fun () -> fake_llm ~env ~sw ~port)
+    (fun () ->
+      Alcotest.run ~and_exit:false "dwitter" [
+        "generate", generate;
+        "util",     util;
+        "task",     task;
+        "config",   config;
+        "sources",  sources env;
+        "store",    store;
+        "llm",      llm env ~port;
+        "pipeline", pipeline env ~port;
+      ])

@@ -13,6 +13,34 @@ type endpoint = {
 let endpoint (cfg : Types.config) (b : Types.llm_backend) =
   { base_url = b.url; api_key = cfg.llm_api_key }
 
+(* "url,model[,option...]", options being "concurrency=N",
+   "reasoning_effort=VALUE", or a bare N (concurrency, the older form). *)
+let backend_usage = "url,model[,concurrency=N][,reasoning_effort=VALUE]"
+
+let parse_backend s : (Types.llm_backend, string) result =
+  let ( let* ) = Result.bind in
+  let positive k v = match int_of_string_opt v with
+    | Some n when n > 0 -> Ok n
+    | _ -> Error (Printf.sprintf "%s must be a positive integer, got %S" k v)
+  in
+  match List.map String.trim (String.split_on_char ',' (String.trim s)) with
+  | url :: model :: opts when url <> "" && model <> "" ->
+    List.fold_left (fun acc opt ->
+      let* (b : Types.llm_backend) = acc in
+      match String.index_opt opt '=' with
+      | None when opt = "" -> Ok b
+      | None -> let* n = positive "concurrency" opt in Ok { b with concurrency = n }
+      | Some i ->
+        let k = String.trim (String.sub opt 0 i)
+        and v = String.trim (String.sub opt (i + 1) (String.length opt - i - 1)) in
+        match k with
+        | "concurrency"      -> let* n = positive k v in Ok { b with concurrency = n }
+        | "reasoning_effort" when v <> "" -> Ok { b with reasoning_effort = Some v }
+        | "reasoning_effort" -> Error "reasoning_effort needs a value"
+        | _ -> Error (Printf.sprintf "unknown option %S" k))
+      (Ok Types.{ url; model; concurrency = 1; reasoning_effort = None }) opts
+  | _ -> Error "missing url or model"
+
 let headers ep =
   if ep.api_key = "" then [] else [("Authorization", "Bearer " ^ ep.api_key)]
 

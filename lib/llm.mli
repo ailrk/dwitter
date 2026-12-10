@@ -3,7 +3,9 @@
 type endpoint = { base_url : string; api_key : string; }
 exception Unavailable of string
 
-val endpoint : Types.config -> Types.llm_backend -> endpoint
+val endpoint      : Types.config -> Types.llm_backend -> endpoint
+val backend_usage : string
+val parse_backend : string -> (Types.llm_backend, string) result
 val vision :
   env:Eio_unix.Stdenv.base ->
   endpoint ->

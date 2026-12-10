@@ -80,37 +80,16 @@ let parse_lang_map s =
 
 let lang_map_ref = ref (parse_lang_map (getenv "DWITTER_LANG_MAP" "{}"))
 
-(* "url,model[,option...]", options being "concurrency=N",
-   "reasoning_effort=VALUE", or a bare N (concurrency, the older form).
-   A backend that can't be parsed is fatal: running with a backend silently
+(* A backend that can't be parsed is fatal: running with a backend silently
    dropped, or an option silently ignored, is worse than not starting. *)
-let backend_usage = "url,model[,concurrency=N][,reasoning_effort=VALUE]"
+let backend_usage = Llm.backend_usage
 
 let parse_llm_backend s =
-  let fail msg =
+  match Llm.parse_backend s with
+  | Ok b -> b
+  | Error msg ->
     Printf.eprintf "Error: bad LLM backend %S: %s (expected %s)\n%!" s msg backend_usage;
     exit 1
-  in
-  let positive k v = match int_of_string_opt v with
-    | Some n when n > 0 -> n
-    | _ -> fail (Printf.sprintf "%s must be a positive integer, got %S" k v)
-  in
-  match List.map String.trim (String.split_on_char ',' (String.trim s)) with
-  | url :: model :: opts when url <> "" && model <> "" ->
-    List.fold_left (fun (b : Types.llm_backend) opt ->
-      match String.index_opt opt '=' with
-      | None when opt = "" -> b
-      | None -> { b with concurrency = positive "concurrency" opt }
-      | Some i ->
-        let k = String.trim (String.sub opt 0 i)
-        and v = String.trim (String.sub opt (i + 1) (String.length opt - i - 1)) in
-        match k with
-        | "concurrency"      -> { b with concurrency = positive k v }
-        | "reasoning_effort" when v <> "" -> { b with reasoning_effort = Some v }
-        | "reasoning_effort" -> fail "reasoning_effort needs a value"
-        | _ -> fail (Printf.sprintf "unknown option %S" k))
-      Types.{ url; model; concurrency = 1; reasoning_effort = None } opts
-  | _ -> fail "missing url or model"
 
 let parse_llm_backends s =
   if s = "" then []
