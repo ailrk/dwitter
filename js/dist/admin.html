@@ -429,7 +429,15 @@ header h1 {
 }
 .files-toggle:hover { color: #333; }
 .files-filter { margin-top: 10px; width: 100%; font-size: 13px; padding: 5px 12px; }
-.files { margin-top: 8px; }
+.files {
+  margin-top: 8px;
+  max-height: 320px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid #ece8e1;
+  border-radius: 8px;
+  padding: 0 12px;
+}
 .file-row {
   display: flex;
   align-items: baseline;
@@ -446,7 +454,7 @@ header h1 {
 .file-status.processing { background: #e6eef6; color: #2a7abf; }
 .file-status.failed     { background: #fbeaea; color: #bf3a3a; }
 .file-status.removed    { background: #f3f1ed; color: #bbb; }
-.files-more { font-size: 12px; color: #aaa; padding-top: 6px; }
+.files-more { font-size: 12px; color: #aaa; padding: 6px 0; }
 
 /* ---- Pipeline ---- */
 
@@ -1794,13 +1802,19 @@ function toggleFiles(name) {
 
 async function loadSourceFiles(name) {
   const card = srcCards.get(name);
+  let files;
   try {
-    card.files = await fetch('/api/sources/files?source=' + encodeURIComponent(name)).then(r => r.json());
+    files = await fetch('/api/sources/files?source=' + encodeURIComponent(name)).then(r => r.json());
   } catch { return; }
+  // refreshed every 2 s: redraw only on a change, so the list holds still
+  const key = JSON.stringify(files);
+  if (key === card.filesKey) return;
+  card.filesKey = key;
+  card.files = files;
   renderSourceFiles(name);
 }
 
-const FILES_SHOWN = 200;
+const FILES_SHOWN = 1000;   // in a scrolling box; the filter finds the rest
 
 function renderSourceFiles(name) {
   const card = srcCards.get(name);
@@ -1811,6 +1825,7 @@ function renderSourceFiles(name) {
   if (card.src.kind !== 'feed') rows = [...rows].sort((a, b) => a.name.localeCompare(b.name));
   card.el.querySelector('.files-filter').style.display = all.length > 10 ? '' : 'none';
   if (!all.length) { box.innerHTML = `<div class="files-more">nothing here yet</div>`; return; }
+  const top = box.scrollTop;
   box.innerHTML = rows.slice(0, FILES_SHOWN).map(x => `
     <div class="file-row">
       <span class="file-name" title="${esc(x.name)}">${esc(x.name)}</span>
@@ -1819,6 +1834,7 @@ function renderSourceFiles(name) {
     </div>`).join('') +
     (rows.length > FILES_SHOWN ? `<div class="files-more">${rows.length - FILES_SHOWN} more — filter to find one</div>` : '') +
     (f && !rows.length ? `<div class="files-more">no match</div>` : '');
+  box.scrollTop = top;
 }
 
 // Uploads go one at a time per source, each with its own progress row.
