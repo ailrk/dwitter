@@ -292,6 +292,27 @@ let add_doc store name =
 let poi fact = { fact; why = "because"; hook = "why?"; tags = ["t"] }
 
 let store = [
+  case "feed items carry their sources and filter by them" (fun () -> with_store (fun st ->
+    let post source name =
+      let hash = DocHash (Digest.to_hex (Digest.string name)) in
+      Store.insert_doc st ~source { file_name = name; file_path = "/srv/" ^ name; hash };
+      let doc_id = Option.get (Store.get_doc_id st hash) in
+      let poi_id = Option.get (Store.insert_poi_merge st hash 0 (poi ("fact of " ^ name))) in
+      let d = Store.insert_dweet st ~poi_id ~doc_id
+          { id = 0; content = name; tags = []; source_doc = name; created_at = 0.;
+            diagram = None; doc_position = None } in
+      Store.mark_posted st d.id in
+    post "dir:/srv/papers" "a.txt";
+    post "rss:https://ex.org/feed?a=1,2" "b.txt";
+    let feed ?sources () = Store.get_feed st ~limit:10 ~offset:0 ~item_type:None ~tags:[] ~docs:[] ?sources () in
+    let contents items = List.sort compare (List.map (fun (i : Store.feed_item) -> i.fi_content) items) in
+    check Alcotest.(list string) "all" ["a.txt"; "b.txt"] (contents (feed ()));
+    check Alcotest.(list string) "one" ["b.txt"] (contents (feed ~sources:["rss:https://ex.org/feed?a=1,2"] ()));
+    check Alcotest.(list string) "sources" ["dir:/srv/papers"]
+      (List.concat_map (fun (i : Store.feed_item) -> if i.fi_content = "a.txt" then i.fi_sources else []) (feed ()));
+    check Alcotest.(list string) "labels hide paths" ["papers"; "ex.org/feed?a=1,2"]
+      (List.map Source.label ["dir:/srv/papers"; "rss:https://ex.org/feed?a=1,2"])));
+
   case "settings" (fun () -> with_store (fun st ->
     check Alcotest.(option string) "unset" None (Store.get_setting st "k");
     Store.set_setting st "k" "a"; Store.set_setting st "k" "b";

@@ -26,7 +26,7 @@ end
 type ctx = {
   store        : Store.t;
   broker       : broker;
-  filter_cache : (float * string list * string list) option ref;
+  filter_cache : (float * Store.filter_hits) option ref;
   status_cache : status_cache;
   ctl          : pipeline_control;
   get_logs     : unit -> log_entry list;

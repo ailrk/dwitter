@@ -364,6 +364,21 @@ let cache_roots ~data_dir = List.map (Filename.concat data_dir) ["s3"; "rss"]
 
 let usage () = String.concat "\n" (List.map (fun k -> "  " ^ k.usage) kinds)
 
+(* How a source is shown to readers of the public feed: a folder by its
+   last path segment (never the server's paths), a bucket as bucket/prefix,
+   a feed by its URL without the scheme.  Two sources may share a label. *)
+let label name =
+  match String.index_opt name ':' with
+  | None -> name
+  | Some i ->
+    let kind = String.sub name 0 i and target = String.sub name (i + 1) (String.length name - i - 1) in
+    let drop_prefix p s = if String.starts_with ~prefix:p s
+      then String.sub s (String.length p) (String.length s - String.length p) else s in
+    match kind with
+    | "dir" -> Filename.basename target
+    | "rss" -> drop_prefix "//" (drop_prefix "https:" (drop_prefix "http:" target))
+    | _     -> target
+
 (* Parse "<kind>:<target>" with the matching kind. *)
 let of_spec ~env ~data_dir spec =
   let spec = String.trim spec in

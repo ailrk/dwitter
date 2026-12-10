@@ -217,7 +217,7 @@ end
 type ctx = {
   store        : Store.t;
   broker       : broker;
-  filter_cache : (float * string list * string list) option ref;
+  filter_cache : (float * Store.filter_hits) option ref;
   status_cache : status_cache;
   ctl          : Types.pipeline_control;
   get_logs     : unit -> log_entry list;
@@ -285,6 +285,8 @@ let dweet_to_json (d : dweet) =
    order: pass it back as ?before= / ?after= on /api/feed, and it is the SSE
    event id on /api/stream (so Last-Event-ID resumes there). *)
 let feed_item_to_json (fi : Store.feed_item) =
+  (* sources as the public sees them: labels, never server paths *)
+  let labels = List.sort_uniq compare (List.map Source.label fi.fi_sources) in
   let base = [
     ("type",       `String fi.fi_type);
     ("id",         `Int    fi.fi_id);
@@ -296,10 +298,12 @@ let feed_item_to_json (fi : Store.feed_item) =
   let base =
     if fi.fi_type = "dweet" then
       base @ [("source_doc", `String fi.fi_source_doc);
-              ("doc_id",     match fi.fi_doc_ids with d :: _ -> `Int d | [] -> `Null)]
+              ("doc_id",     match fi.fi_doc_ids with d :: _ -> `Int d | [] -> `Null);
+              ("source",     match labels with l :: _ -> `String l | [] -> `Null)]
     else
       base @ [("source_docs", `List (List.map (fun d -> `String d) fi.fi_source_docs));
-              ("doc_ids",     `List (List.map (fun d -> `Int d) fi.fi_doc_ids))]
+              ("doc_ids",     `List (List.map (fun d -> `Int d) fi.fi_doc_ids));
+              ("sources",     `List (List.map (fun l -> `String l) labels))]
   in
   let base = match fi.fi_diagram with
     | None   -> base
@@ -543,9 +547,17 @@ let handle_feed ~store flow (req : Http_server.request) =
       | _, Some c -> Some (`After c)
       | None, None -> None
     in
-    let items = Store.get_feed store ?cursor ~limit:(min limit max_page)
-                  ~offset:(if cursor = None then offset else 0)
-                  ~item_type ~tags:(split_csv (q "tags")) ~docs:(split_csv (q "docs")) () in
+    (* source=LABEL, repeatable (a label is a URL for a feed: it may hold
+       commas); each label stands for the sources showing it *)
+    let labels = List.filter_map (fun (k, v) -> if k = "source" && v <> "" then Some v else None)
+                   req.query in
+    let sources = List.filter (fun n -> List.mem (Source.label n) labels)
+                    (Store.doc_source_names store) in
+    let items =
+      if labels <> [] && sources = [] then []   (* no such source: nothing, not everything *)
+      else Store.get_feed store ?cursor ~limit:(min limit max_page)
+             ~offset:(if cursor = None then offset else 0)
+             ~item_type ~tags:(split_csv (q "tags")) ~docs:(split_csv (q "docs")) ~sources () in
     Http_server.write_json flow 200
       ("[" ^ String.concat "," (List.map feed_item_to_json items) ^ "]")
 
@@ -677,10 +689,12 @@ let handle_remove_source (c : ctx) flow (req : Http_server.request) =
 
 let handle_filter_search ~store ~filter_cache flow (req : Http_server.request) =
   let q = List.assoc_opt "q" req.query |> Option.value ~default:"" in
-  let (docs, tags) = Store.search_filters store ~cache:filter_cache ~query:q in
+  let hits = Store.search_filters store ~cache:filter_cache ~query:q in
+  let strings l = `List (List.map (fun s -> `String s) l) in
   let json = `Assoc [
-    ("docs", `List (List.map (fun s -> `String s) docs));
-    ("tags", `List (List.map (fun s -> `String s) tags));
+    ("docs",    strings hits.hit_docs);
+    ("tags",    strings hits.hit_tags);
+    ("sources", strings hits.hit_sources);
   ] |> Yojson.Basic.to_string in
   Http_server.write_json flow 200 json
 

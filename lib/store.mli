@@ -132,11 +132,22 @@ val insert_dweet  : t -> poi_id:int -> doc_id:int -> dweet -> dweet
 val recent_dweets : ?limit:int -> ?offset:int -> t -> dweet list
 
 (* --- Filter search --- *)
+(* What the filter search offers: doc names, tags, source labels
+   (Source.label). *)
+type filter_hits = {
+  hit_docs    : string list;
+  hit_tags    : string list;
+  hit_sources : string list;
+}
+
 val search_filters :
   t ->
-  cache:(float * string list * string list) option ref ->
+  cache:(float * filter_hits) option ref ->
   query:string ->
-  string list * string list
+  filter_hits
+
+(* Names of the sources docs are in (docs.source). *)
+val doc_source_names : t -> string list
 
 (* --- Poster (feed posting queue) --- *)
 val queued_count   : t -> int
@@ -185,6 +196,7 @@ type feed_item = {
   fi_source_doc   : string;
   fi_source_docs  : string list;
   fi_doc_ids      : int list;      (* dweet: its doc; synthesis: its source docs *)
+  fi_sources      : string list;   (* names of the sources its docs are in *)
   fi_created_at   : float;         (* for posted dweets: when they were posted *)
   fi_diagram      : string option;
   fi_doc_position : float option;  (* 0.0–1.0 fraction through the doc; None for syntheses *)
@@ -210,6 +222,7 @@ val get_feed :
   item_type:string option ->
   tags:string list ->
   docs:string list ->
+  ?sources:string list ->          (* source names: items from docs in one of them *)
   unit ->
   feed_item list
 val random_feed_item : t -> feed_item option

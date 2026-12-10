@@ -869,7 +869,16 @@ let fuzzy_score query target =
 
 let filter_cache_ttl = 60.0
 
-(* Load all distinct doc names and tags from the DB (no caching here). *)
+(* What the filter search offers: doc names, tags, and source labels
+   (Source.label), of items in the feed or about to be. *)
+type filter_hits = {
+  hit_docs    : string list;
+  hit_tags    : string list;
+  hit_sources : string list;
+}
+
+(* Load all distinct doc names, tags and source labels from the DB (no
+   caching here). *)
 let load_filter_candidates store =
   let docs = query store
       {|SELECT DISTINCT dc.file_name FROM dweets d JOIN docs dc ON dc.id = d.doc_id
@@ -877,20 +886,24 @@ let load_filter_candidates store =
   let tags = query store
       {|SELECT DISTINCT je.value FROM dweets, json_each(dweets.tags) AS je
         WHERE dweets.status IN ('posted','queued')|} (fun s -> text_col s 0) in
+  let sources = query store
+      {|SELECT DISTINCT dc.source FROM dweets d JOIN docs dc ON dc.id = d.doc_id
+        WHERE d.status IN ('posted','queued') AND dc.source <> ''|} (fun s -> text_col s 0) in
   (* reversed: equal fuzzy scores keep the order the search has always used *)
-  (List.rev docs, List.rev tags)
+  { hit_docs = List.rev docs; hit_tags = List.rev tags;
+    hit_sources = List.sort_uniq compare (List.map Source.label sources) }
 
 let search_filters store ~cache ~query =
-  if String.trim query = "" then ([], [])
+  if String.trim query = "" then { hit_docs = []; hit_tags = []; hit_sources = [] }
   else begin
     let now = Unix.gettimeofday () in
-    let (all_docs, all_tags) =
+    let all =
       match !cache with
-      | Some (ts, docs, tags) when now -. ts < filter_cache_ttl -> (docs, tags)
+      | Some (ts, all) when now -. ts < filter_cache_ttl -> all
       | _ ->
-        let result = load_filter_candidates store in
-        cache := Some (now, fst result, snd result);
-        result
+        let all = load_filter_candidates store in
+        cache := Some (now, all);
+        all
     in
     let top_n n xs =
       List.filter_map (fun x ->
@@ -899,8 +912,13 @@ let search_filters store ~cache ~query =
       |> List.filteri (fun i _ -> i < n)
       |> List.map snd
     in
-    (top_n 15 all_docs, top_n 15 all_tags)
+    { hit_docs = top_n 15 all.hit_docs; hit_tags = top_n 15 all.hit_tags;
+      hit_sources = top_n 5 all.hit_sources }
   end
+
+(* Names of the sources docs are in: for turning a label back into them. *)
+let doc_source_names store =
+  query store "SELECT DISTINCT source FROM docs WHERE source <> ''" (fun s -> text_col s 0)
 
 (* --- Poster (feed posting queue) --- *)
 
@@ -1027,6 +1045,7 @@ type feed_item = {
   fi_source_doc   : string;
   fi_source_docs  : string list;
   fi_doc_ids      : int list;      (* dweet: its doc; synthesis: its source docs *)
+  fi_sources      : string list;   (* names of the sources its docs are in (docs.source) *)
   fi_created_at   : float;         (* for posted dweets: when they were posted *)
   fi_diagram      : string option;
   fi_doc_position : float option;  (* 0.0–1.0 fraction through the doc; None for syntheses *)
@@ -1064,7 +1083,8 @@ let feed_dweet_select =
   {|SELECT 'dweet' AS type, d.id AS id, d.content AS content, d.tags AS tags,
            dc.file_name AS source_doc, '[]' AS source_docs, json_array(d.doc_id) AS doc_ids,
            d.created_at AS created_at, d.diagram AS diagram, p.chunk_idx AS chunk_idx,
-           (SELECT MAX(p2.chunk_idx)+1 FROM pois p2 WHERE p2.doc_hash=p.doc_hash) AS chunk_total
+           (SELECT MAX(p2.chunk_idx)+1 FROM pois p2 WHERE p2.doc_hash=p.doc_hash) AS chunk_total,
+           json_array(dc.source) AS sources
     FROM dweets d JOIN docs dc ON dc.id=d.doc_id LEFT JOIN pois p ON p.id=d.poi_id|}
 
 let feed_synth_select () =
@@ -1072,7 +1092,9 @@ let feed_synth_select () =
     {|SELECT 'synthesis' AS type, s.id AS id, s.content AS content, s.tags AS tags,
              '' AS source_doc, %s AS source_docs, s.source_doc_ids AS doc_ids,
              s.created_at AS created_at, s.diagram AS diagram,
-             NULL AS chunk_idx, NULL AS chunk_total
+             NULL AS chunk_idx, NULL AS chunk_total,
+             (SELECT json_group_array(DISTINCT dd.source)
+                FROM json_each(s.source_doc_ids) j JOIN docs dd ON dd.id = j.value) AS sources
       FROM syntheses s|} (synth_doc_names "s")
 
 let feed_item_of_row stmt =
@@ -1090,6 +1112,7 @@ let feed_item_of_row stmt =
     fi_source_doc   = Sqlite3.column_text   stmt 4;
     fi_source_docs  = tags_of_json  (Sqlite3.column_text stmt 5);
     fi_doc_ids      = pois_of_json  (Sqlite3.column_text stmt 6);
+    fi_sources      = List.filter (( <> ) "") (tags_of_json (Sqlite3.column_text stmt 11));
     fi_created_at   = Sqlite3.column_double stmt 7;
     fi_diagram      = col_diagram           stmt 8;
     fi_doc_position = doc_position;
@@ -1099,7 +1122,7 @@ let feed_item_of_row stmt =
    - [`Before c]: items older than c, newest first (paging back);
    - [`After c]:  items newer than c, OLDEST first (catching up in order);
    - [None]: from the newest, skipping [offset] (the web UI's paging). *)
-let get_feed store ?cursor ~limit ~offset ~item_type ~tags ~docs () =
+let get_feed store ?cursor ~limit ~offset ~item_type ~tags ~docs ?(sources = []) () =
   (* Each tag becomes a JOIN against the indexed junction table — O(log n) per tag
      instead of a full-scan json_each correlated subquery. *)
   let dweet_tag_joins =
@@ -1124,15 +1147,23 @@ let get_feed store ?cursor ~limit ~offset ~item_type ~tags ~docs () =
         {|EXISTS (SELECT 1 FROM json_each(s.source_doc_ids) j
                   JOIN docs dd ON dd.id = j.value WHERE dd.file_name LIKE ?)|}) docs) ^ ")"
   in
+  (* [sources]: source names; an item matches when one of its docs is in one *)
+  let in_sources = String.concat ", " (List.map (fun _ -> "?") sources) in
+  let dweet_source_clause =
+    if sources = [] then "" else Printf.sprintf " AND dc.source IN (%s)" in_sources in
+  let synth_source_clause =
+    if sources = [] then ""
+    else Printf.sprintf {| AND EXISTS (SELECT 1 FROM json_each(s.source_doc_ids) j
+                                      JOIN docs dd ON dd.id = j.value WHERE dd.source IN (%s))|} in_sources in
   let dweet_q = match item_type with
     | Some "synthesis" -> None
-    | _ -> Some (Printf.sprintf "%s %s WHERE d.status='posted'%s"
-                   feed_dweet_select dweet_tag_joins dweet_doc_clause)
+    | _ -> Some (Printf.sprintf "%s %s WHERE d.status='posted'%s%s"
+                   feed_dweet_select dweet_tag_joins dweet_doc_clause dweet_source_clause)
   in
   let synth_q = match item_type with
     | Some "dweet" -> None
-    | _ -> Some (Printf.sprintf "%s %s WHERE 1=1%s"
-                   (feed_synth_select ()) synth_tag_joins synth_doc_clause)
+    | _ -> Some (Printf.sprintf "%s %s WHERE 1=1%s%s"
+                   (feed_synth_select ()) synth_tag_joins synth_doc_clause synth_source_clause)
   in
   let parts = List.filter_map Fun.id [dweet_q; synth_q] in
   if parts = [] then []
@@ -1147,7 +1178,8 @@ let get_feed store ?cursor ~limit ~offset ~item_type ~tags ~docs () =
         (String.concat " UNION ALL " parts) where order order order in
     let part_args =
       List.map (fun t -> Text (String.lowercase_ascii t)) tags
-      @ List.map (fun d -> Text ("%" ^ d ^ "%")) docs in
+      @ List.map (fun d -> Text ("%" ^ d ^ "%")) docs
+      @ List.map (fun s -> Text s) sources in
     let cursor_args = match cursor with
       | Some (`Before (t, ty, id) | `After (t, ty, id)) -> [Float t; Text ty; Int id]
       | None -> [] in
