@@ -30,6 +30,7 @@ let schema = {|
     needs_recompile INTEGER NOT NULL DEFAULT 0,
     lang            TEXT    NOT NULL DEFAULT 'en',
     boost           INTEGER NOT NULL DEFAULT 0,
+    removed_at      REAL,                         -- when it was removed; NULL unless removed
     created_at      REAL    NOT NULL
   );
   CREATE TABLE IF NOT EXISTS pois (
@@ -554,6 +555,32 @@ let delete_doc_pages store doc_id =
   changes store
 
 
+(* Removed docs that nothing refers to — no POIs, no posts, in no
+   synthesis — once removed before [before]: deleted with their tasks,
+   text and page texts.  If the content comes back it starts as a new doc.
+   A removed doc something refers to keeps its row (its posts name it).
+   -> docs deleted *)
+let evict_removed_docs store ~before =
+  with_transaction store (fun () ->
+    exec store {|CREATE TEMP TABLE IF NOT EXISTS evict (id INTEGER PRIMARY KEY, hash TEXT)|};
+    exec store "DELETE FROM evict";
+    exec store
+      {|INSERT INTO evict SELECT d.id, d.hash FROM docs d
+        WHERE d.status = 'removed' AND d.removed_at < ?
+          AND NOT EXISTS (SELECT 1 FROM pois p WHERE p.doc_hash = d.hash)
+          AND NOT EXISTS (SELECT 1 FROM dweets w WHERE w.doc_id = d.id)
+          -- uncorrelated: the syntheses' doc ids are read once, not per doc
+          AND d.id NOT IN (SELECT j.value FROM syntheses s, json_each(s.source_doc_ids) j)|}
+      ~args:[Float before];
+    let n = count store "SELECT COUNT(*) FROM evict" in
+    if n > 0 then begin
+      exec store "DELETE FROM tasks WHERE doc_id IN (SELECT id FROM evict)";
+      exec store "DELETE FROM doc_pages WHERE doc_id IN (SELECT id FROM evict)";
+      exec store "DELETE FROM doc_texts WHERE doc_hash IN (SELECT hash FROM evict)";
+      exec store "DELETE FROM docs WHERE id IN (SELECT id FROM evict)"
+    end;
+    n)
+
 (* --- Free space in the database file ---
    Deleted rows leave free pages, which SQLite reuses but never returns to
    the disk on its own.  In incremental auto-vacuum mode (new databases;
@@ -596,7 +623,8 @@ let get_doc_status store doc_id =
 (* Returns the number of tasks cancelled. *)
 let mark_doc_removed store doc_id =
   with_transaction store (fun () ->
-    exec store "UPDATE docs SET status = 'removed' WHERE id = ?" ~args:[Int doc_id];
+    exec store "UPDATE docs SET status = 'removed', removed_at = ? WHERE id = ?"
+      ~args:[Float (Unix.gettimeofday ()); Int doc_id];
     exec store
       "UPDATE tasks SET status = 'cancelled', updated_at = unixepoch() \
        WHERE doc_id = ? AND status = 'pending'" ~args:[Int doc_id];
@@ -645,7 +673,8 @@ let revive_doc store doc_id =
             THEN 'processing'
           WHEN EXISTS (SELECT 1 FROM tasks WHERE doc_id = ?1 AND status = 'failed')
             THEN 'failed'
-          ELSE 'done' END
+          ELSE 'done' END,
+        removed_at = NULL
         WHERE id = ?1|} ~args:[Int doc_id];
     tasks)
 

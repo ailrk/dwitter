@@ -11,7 +11,11 @@ type stats = {
   mutable bytes : int;
   mutable pages : int;   (* OCR page texts deleted *)
   mutable db_bytes : int;  (* returned to the disk from the database file *)
+  mutable evicted : int;   (* removed docs deleted for good *)
 }
+
+(* How long a removed doc that nothing refers to is kept (then evicted). *)
+val removed_doc_grace : float
 
 type t
 

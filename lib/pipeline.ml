@@ -924,12 +924,13 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
     gc_total := !gc_total + c.bytes + swept.bytes + swept.db_bytes;
     let part label (g : Gc.stats) =
       Printf.sprintf "%s %d files/dirs (%s), %d page texts" label g.files (fmt_size g.bytes) g.pages in
-    if c.files + c.pages + swept.files + swept.pages + swept.db_bytes > 0 then
+    if c.files + c.pages + swept.files + swept.pages + swept.db_bytes + swept.evicted > 0 then
       log ~log_fn "(gc)" "run"
-        (Printf.sprintf "freed %s; %s; %s; database file %s smaller; %s since start"
+        (Printf.sprintf "freed %s; %s; %s; %d removed docs deleted; database file %s smaller; %s since start"
            (fmt_size (c.bytes + swept.bytes + swept.db_bytes))
            (part (Printf.sprintf "after %d tasks:" c.docs) c)
            (part "sweep:" swept)
+           swept.evicted
            (fmt_size swept.db_bytes)
            (fmt_size !gc_total))
   in

@@ -86,6 +86,11 @@ val entry_owners                 : t -> (string * doc_hash) list
 val docs_with_pages              : t -> (int * doc_hash) list
 val delete_doc_pages             : t -> int -> int
 
+(* Removed docs that nothing refers to (no POIs, posts or syntheses), once
+   removed before [before]: deleted with their tasks, text and page texts.
+   -> docs deleted *)
+val evict_removed_docs           : t -> before:float -> int
+
 (* Free pages in the database file: (free, all).  [reclaim_free_space]
    returns up to [max_pages] of them to the disk -> bytes returned (0 unless
    the database is in incremental auto-vacuum mode, as new ones are). *)

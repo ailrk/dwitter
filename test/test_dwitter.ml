@@ -292,6 +292,38 @@ let add_doc store name =
 let poi fact = { fact; why = "because"; hook = "why?"; tags = ["t"] }
 
 let store = [
+  case "removed docs nothing refers to are evicted after the grace" (fun () -> with_store (fun st ->
+    let removed ~ago name =
+      let doc_id, hash = add_doc st name in
+      ignore (Store.insert_task st ~doc_id ~kind:Task.Extract);
+      Store.save_doc_text st hash ("text of " ^ name) "plaintext";
+      ignore (Store.mark_doc_removed st doc_id);
+      ignore (Sqlite3.exec st.db (Printf.sprintf "UPDATE docs SET removed_at = %f WHERE id = %d"
+                                    (Unix.gettimeofday () -. ago) doc_id));
+      doc_id, hash in
+    let day = 86400. in
+    let lone, lone_hash = removed ~ago:(8. *. day) "lone" in
+    let cited, cited_hash = removed ~ago:(8. *. day) "cited" in
+    ignore (Store.insert_poi_merge st cited_hash 0 (poi "a fact"));
+    let recent, _ = removed ~ago:day "recent" in
+    let in_synth, _ = removed ~ago:(8. *. day) "in a synthesis" in
+    ignore (Store.insert_synthesis st ~source_pois:[] ~source_doc_ids:[in_synth] ~source_docs:["x"]
+              { id = 0; content = "s"; tags = []; source_pois = []; source_docs = [];
+                created_at = 0.; diagram = None });
+    let n = Store.evict_removed_docs st ~before:(Unix.gettimeofday () -. Gc.removed_doc_grace) in
+    check Alcotest.int "one evicted" 1 n;
+    check Alcotest.bool "synthesis source kept" true
+      (Store.get_doc_status st in_synth = Some Doc_status.Removed);
+    check Alcotest.bool "lone gone" true (Store.get_doc_status st lone = None);
+    check Alcotest.bool "its text gone" false (Store.has_doc_text st lone_hash);
+    check Alcotest.bool "its tasks gone" false (Store.any_task_exists st lone);
+    check Alcotest.bool "cited kept" true (Store.get_doc_status st cited = Some Doc_status.Removed);
+    check Alcotest.bool "recent kept" true (Store.get_doc_status st recent = Some Doc_status.Removed);
+    (* revived: no longer counts as removed *)
+    ignore (Store.revive_doc st recent);
+    check Alcotest.int "revived not evicted" 0
+      (Store.evict_removed_docs st ~before:(Unix.gettimeofday () +. day))));
+
   case "free pages go back to the disk, a step at a time" (fun () ->
     let dir = temp_dir "dwitter-store" in
     let path = Filename.concat dir "test.db" in

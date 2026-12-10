@@ -19,9 +19,10 @@ type stats = {
   mutable bytes : int;
   mutable pages : int;   (* OCR page texts deleted *)
   mutable db_bytes : int;  (* returned to the disk from the database file *)
+  mutable evicted : int;   (* removed docs deleted for good *)
 }
 
-let zero () = { docs = 0; files = 0; bytes = 0; pages = 0; db_bytes = 0 }
+let zero () = { docs = 0; files = 0; bytes = 0; pages = 0; db_bytes = 0; evicted = 0 }
 
 type t = {
   store       : Store.t;
@@ -41,7 +42,7 @@ let set_cache_dirs t dirs = t.cache_dirs <- dirs
 let take_collected t =
   let c = { t.collected with docs = t.collected.docs } in
   t.collected.docs <- 0; t.collected.files <- 0; t.collected.bytes <- 0; t.collected.pages <- 0;
-  t.collected.db_bytes <- 0;
+  t.collected.db_bytes <- 0; t.collected.evicted <- 0;
   c
 
 let in_cache_dirs t path =
@@ -70,10 +71,19 @@ let collect ?(also = []) t ~doc_id hash =
     (Liveness.trace t.store hash);
   t.collected.docs <- t.collected.docs + 1
 
+(* How long a removed doc that nothing refers to is kept: if its content
+   comes back within it, it resumes where it stopped. *)
+let removed_doc_grace = 7. *. 86400.
+
 (* Everything.  A cached file no entry refers to is deleted once older than
    [grace] seconds: a download in progress is not registered yet. *)
 let sweep t ~grace =
   let st = zero () in
+  (* removed docs nothing refers to, once removed long enough that their
+     source isn't just briefly away (an unmounted folder, a failed listing):
+     first, so what they held is collected below *)
+  st.evicted <- Store.evict_removed_docs t.store
+                  ~before:(Unix.gettimeofday () -. removed_doc_grace);
   let live = Liveness.trace_all t.store in
   let ls dir = try Array.to_list (Sys.readdir dir) with Sys_error _ -> [] in
   let now = Unix.gettimeofday () in
