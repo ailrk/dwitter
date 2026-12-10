@@ -7,6 +7,7 @@ val mkdir_p          : string -> unit
 val with_mutex       : Eio.Mutex.t -> (unit -> 'a) -> 'a
 val ignore_errors    : default:'a -> (unit -> 'a) -> 'a
 val error_message    : exn -> string
+val url_encode       : string -> string
 val utf8_prefix      : string -> int -> string
 val fit_file_name    : ?reserve:int -> uniq:String.t -> stem:string -> string -> string
 val remove_tree      : string -> int

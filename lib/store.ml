@@ -84,6 +84,22 @@ let schema = {|
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
   );
+  -- Accounts.  password_hash: "pbkdf2-sha256$<iterations>$<salt>$<hash>".
+  CREATE TABLE IF NOT EXISTS users (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    name          TEXT    NOT NULL UNIQUE COLLATE NOCASE,
+    role          TEXT    NOT NULL CHECK (role IN ('admin', 'reader')),
+    password_hash TEXT    NOT NULL,
+    created_at    REAL    NOT NULL
+  );
+  -- One-time links to create an account; only the token's SHA-256 is kept.
+  CREATE TABLE IF NOT EXISTS invites (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_hash TEXT    NOT NULL UNIQUE,
+    role       TEXT    NOT NULL CHECK (role IN ('admin', 'reader')),
+    created_at REAL    NOT NULL,
+    expires_at REAL    NOT NULL
+  );
   -- Sources added from the admin UI (feeds), watched besides the
   -- configured ones.
   CREATE TABLE IF NOT EXISTS sources (
@@ -415,6 +431,79 @@ let requeue_failed store ~doc_id =
     List.sort_uniq compare (List.map (fun (t : Task.t) -> t.doc_id) tasks)
     |> List.iter (fun d -> exec store "UPDATE docs SET status = 'processing' WHERE id = ?" ~args:[Int d]);
     tasks)
+
+(* --- Users and invites ---
+   Only storage: the rules (names, passwords, keeping an admin) are Auth's. *)
+
+type user = {
+  user_id      : int;
+  user_name    : string;
+  user_role    : Role.t;
+  user_created : float;
+}
+
+let user_cols = "id, name, role, created_at"
+let user_of s =
+  { user_id = int_col s 0; user_name = text_col s 1;
+    user_role = Option.value ~default:Role.Reader (Role.of_string (text_col s 2));
+    user_created = float_col s 3 }
+
+let list_users store =
+  query store ("SELECT " ^ user_cols ^ " FROM users ORDER BY name COLLATE NOCASE") user_of
+let count_users store = count store "SELECT COUNT(*) FROM users"
+let count_admins store = count store "SELECT COUNT(*) FROM users WHERE role = 'admin'"
+let get_user store id =
+  query_one store ("SELECT " ^ user_cols ^ " FROM users WHERE id = ?") ~args:[Int id] user_of
+
+(* A user and their password hash, by name (any case). *)
+let user_login store name =
+  query_one store ("SELECT " ^ user_cols ^ ", password_hash FROM users WHERE name = ?")
+    ~args:[Text name] (fun s -> (user_of s, text_col s 4))
+
+let user_password_hash store id =
+  query_one store "SELECT password_hash FROM users WHERE id = ?" ~args:[Int id] (fun s -> text_col s 0)
+
+(* -> the new user's id; None if the name is taken *)
+let add_user store ~name ~role ~password_hash =
+  if exists store "SELECT 1 FROM users WHERE name = ?" ~args:[Text name] then None
+  else begin
+    exec store "INSERT INTO users (name, role, password_hash, created_at) VALUES (?, ?, ?, ?)"
+      ~args:[Text name; Text (Role.to_string role); Text password_hash; Float (Unix.gettimeofday ())];
+    Some (last_id store)
+  end
+
+let set_user_role store id role =
+  exec store "UPDATE users SET role = ? WHERE id = ?" ~args:[Text (Role.to_string role); Int id]
+let set_user_password store id password_hash =
+  exec store "UPDATE users SET password_hash = ? WHERE id = ?" ~args:[Text password_hash; Int id]
+let delete_user store id = exec store "DELETE FROM users WHERE id = ?" ~args:[Int id]
+
+type invite = {
+  invite_id      : int;
+  invite_role    : Role.t;
+  invite_created : float;
+  invite_expires : float;
+}
+
+let add_invite store ~token_hash ~role ~expires_at =
+  exec store "INSERT INTO invites (token_hash, role, created_at, expires_at) VALUES (?, ?, ?, ?)"
+    ~args:[Text token_hash; Text (Role.to_string role); Float (Unix.gettimeofday ()); Float expires_at]
+
+(* Unexpired invites, newest first; expired ones are deleted. *)
+let list_invites store =
+  exec store "DELETE FROM invites WHERE expires_at < ?" ~args:[Float (Unix.gettimeofday ())];
+  query store "SELECT id, role, created_at, expires_at FROM invites ORDER BY created_at DESC"
+    (fun s -> { invite_id = int_col s 0;
+                invite_role = Option.value ~default:Role.Reader (Role.of_string (text_col s 1));
+                invite_created = float_col s 2; invite_expires = float_col s 3 })
+
+(* The unexpired invite with this token hash: (id, role). *)
+let find_invite store ~token_hash =
+  query_one store "SELECT id, role FROM invites WHERE token_hash = ? AND expires_at >= ?"
+    ~args:[Text token_hash; Float (Unix.gettimeofday ())]
+    (fun s -> (int_col s 0, Option.value ~default:Role.Reader (Role.of_string (text_col s 1))))
+
+let delete_invite store id = exec store "DELETE FROM invites WHERE id = ?" ~args:[Int id]
 
 (* --- Settings --- *)
 

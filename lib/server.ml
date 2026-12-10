@@ -130,19 +130,24 @@ let cookie_attrs (req : Http_server.request) =
    attempts are serialised and each failure costs a second, capping
    guessing at ~1/s.  Sessions expire after [ttl] and end on logout. *)
 module Auth = struct
+  (* Who a request is from.  id 0: the admin of --admin-password (stored
+     nowhere); -1: a bot's API token (an admin's rights). *)
+  type who = { id : int; name : string; role : Role.t }
+
   type t = {
-    store              : Store.t;
-    mutable hash       : string option;   (* None: no password yet *)
-    setup_code         : string;
-    api_tokens         : string list;
-    sessions           : (string, float) Hashtbl.t;   (* token -> expiry (unix time) *)
-    lock               : Eio.Mutex.t;
+    store      : Store.t;
+    env_hash   : string option;   (* --admin-password, hashed *)
+    dummy_hash : string;          (* checked against for unknown names: same cost *)
+    setup_code : string;
+    api_tokens : string list;
+    sessions   : (string, int * float) Hashtbl.t;   (* token -> (user id, expiry) *)
+    lock       : Eio.Mutex.t;
   }
 
-  let ttl           = 24. *. 3600.
-  let iterations    = 200_000
-  let setting       = "admin_password"
-  let min_length    = 8
+  let ttl        = 24. *. 3600.
+  let invite_ttl = 7. *. 86400.
+  let iterations = 200_000
+  let min_length = 8
 
   (* "pbkdf2-sha256$<iterations>$<salt>$<hash>" *)
   let hash_password password =
@@ -158,60 +163,174 @@ module Auth = struct
        | None -> false)
     | _ -> false
 
+  let env_admin = { id = 0; name = "admin"; role = Role.Admin }
+  let bot       = { id = -1; name = "bot"; role = Role.Admin }
+
   let create ~store ~password ~api_tokens =
     { store; api_tokens;
-      hash = (if password <> "" then Some (hash_password password)
-              else Store.get_setting store setting);
+      env_hash = (if password <> "" then Some (hash_password password) else None);
+      dummy_hash = hash_password (Util.random_hex 8);
       setup_code = Util.random_hex 6;
       sessions = Hashtbl.create 8; lock = Eio.Mutex.create () }
 
-  let has_password t = t.hash <> None
+  let has_users t = t.env_hash <> None || Store.count_users t.store > 0
+  let setup_code t = t.setup_code
+  let who_of (u : Store.user) = { id = u.user_id; name = u.user_name; role = u.user_role }
+  let is_env_admin t name = t.env_hash <> None && String.lowercase_ascii name = "admin"
 
-  let start_session t =
+  let start_session t (w : who) =
     let now = Unix.gettimeofday () in
-    Hashtbl.filter_map_inplace (fun _ exp -> if exp > now then Some exp else None) t.sessions;
+    Hashtbl.filter_map_inplace (fun _ ((_, exp) as s) -> if exp > now then Some s else None) t.sessions;
     let token = Util.random_hex 32 in
-    Hashtbl.replace t.sessions token (now +. ttl);
+    Hashtbl.replace t.sessions token (w.id, now +. ttl);
     token
 
   let end_session t token = Hashtbl.remove t.sessions token
 
-  let authed t (req : Http_server.request) =
-    (match get_cookie req "authId" with
-     | Some token ->
-       (match Hashtbl.find_opt t.sessions token with
-        | Some exp -> exp > Unix.gettimeofday ()
-        | None     -> false)
-     | None -> false) ||
-    (match bearer_token req with
-     | Some token -> List.exists (ct_equal token) t.api_tokens
-     | None       -> false)
+  (* A user's sessions, but [except] (theirs, when they changed their own
+     password): logged out everywhere else. *)
+  let end_sessions_of ?except t id =
+    Hashtbl.filter_map_inplace (fun token ((uid, _) as s) ->
+      if uid = id && Some token <> except then None else Some s) t.sessions
 
-  (* Run [attempt] under the lock, then [commit] its result, still under
-     the lock; a failure costs a second.  Hashing runs in a system thread,
-     so other requests are served meanwhile. *)
-  let guarded ~clock ?(commit = ignore) t attempt =
+  (* The account a request comes from, looked up anew each time: a role
+     changed or an account deleted takes effect at once. *)
+  let who t (req : Http_server.request) =
+    let from_session = match get_cookie req "authId" with
+      | None -> None
+      | Some token ->
+        match Hashtbl.find_opt t.sessions token with
+        | Some (id, exp) when exp > Unix.gettimeofday () ->
+          if id = 0 then (if t.env_hash <> None then Some env_admin else None)
+          else Option.map who_of (Store.get_user t.store id)
+        | _ -> None in
+    match from_session, bearer_token req with
+    | Some w, _ -> Some w
+    | None, Some token when List.exists (ct_equal token) t.api_tokens -> Some bot
+    | None, _ -> None
+
+  (* Run [attempt] (the password hashing) in a system thread, under the
+     lock; a failure costs a second, so guessing is slow.  Database reads
+     and writes stay outside it, on the event loop. *)
+  let guarded ~clock t attempt =
     with_mutex t.lock (fun () ->
       let r = Eio_unix.run_in_systhread attempt in
-      (match r with Ok v -> commit v | Error _ -> Eio.Time.sleep clock 1.0);
+      (match r with Ok _ -> () | Error _ -> Eio.Time.sleep clock 1.0);
       r)
 
-  let login ~clock t password =
-    match t.hash with
-    | None -> Error `No_password
-    | Some stored ->
-      guarded ~clock t (fun () -> if matches stored password then Ok () else Error `Wrong)
+  let hash_off_loop password = Eio_unix.run_in_systhread (fun () -> hash_password password)
 
-  let setup ~clock t ~code ~password ~confirm =
-    guarded ~clock t
-      ~commit:(fun hash -> Store.set_setting t.store setting hash; t.hash <- Some hash)
-      (fun () ->
-        if t.hash <> None then Error `Already_set
-        else if not (ct_equal code t.setup_code) then Error `Code
-        else if String.length password < min_length then Error `Short
-        else if password <> confirm then Error `Mismatch
-        else Ok (hash_password password))
-    |> Result.map ignore
+  let ( let* ) = Result.bind
+
+  let check_name t name =
+    let ok c = match c with 'a'..'z' | 'A'..'Z' | '0'..'9' | '.' | '_' | '-' -> true | _ -> false in
+    if name = "" || String.length name > 32 || not (String.for_all ok name) then
+      Error "a name is 1 to 32 letters, digits, '.', '_' or '-'"
+    else if is_env_admin t name then Error "the name admin is the --admin-password account"
+    else Ok ()
+
+  let check_password ~password ~confirm =
+    if String.length password < min_length then
+      Error (Printf.sprintf "a password needs at least %d characters" min_length)
+    else if password <> confirm then Error "the two passwords differ"
+    else Ok ()
+
+  let login ~clock t ~name ~password =
+    if not (has_users t) then Error `No_users
+    else
+      let account = if is_env_admin t name then Option.map (fun h -> (env_admin, h)) t.env_hash
+        else Option.map (fun (u, h) -> (who_of u, h)) (Store.user_login t.store name) in
+      guarded ~clock t (fun () -> match account with
+        | Some (w, h) when matches h password -> Ok w
+        | Some _ -> Error `Wrong
+        | None -> ignore (matches t.dummy_hash password); Error `Wrong)
+
+  (* The first admin, chosen on the first visit; the setup code printed at
+     startup proves it is whoever runs the server. *)
+  let setup ~clock t ~code ~name ~password ~confirm =
+    if has_users t then Error "this instance already has an admin"
+    else if not (ct_equal code t.setup_code) then
+      Error "wrong setup code: it is in the log printed when dwitter started"
+    else
+      let* () = check_name t name in
+      let* () = check_password ~password ~confirm in
+      let* hash = guarded ~clock t (fun () -> Ok (hash_password password)) in
+      match Store.add_user t.store ~name ~role:Role.Admin ~password_hash:hash with
+      | Some id -> Ok { id; name; role = Role.Admin }
+      | None -> Error "that name is taken"
+
+  let add_user t ~name ~role ~password =
+    let* () = check_name t name in
+    let* () = check_password ~password ~confirm:password in
+    let hash = hash_off_loop password in
+    match Store.add_user t.store ~name ~role ~password_hash:hash with
+    | Some id -> Ok id
+    | None -> Error "that name is taken"
+
+  (* Users change their own password knowing the current one; their other
+     sessions end. *)
+  let change_password ~clock t (w : who) ~session ~current ~password ~confirm =
+    if w.id <= 0 then Error "this account's password is set by --admin-password"
+    else
+      let* () = check_password ~password ~confirm in
+      let stored = Store.user_password_hash t.store w.id in
+      let* hash = guarded ~clock t (fun () -> match stored with
+        | Some h when matches h current -> Ok (hash_password password)
+        | _ -> Error "the current password is wrong") in
+      Store.set_user_password t.store w.id hash;
+      end_sessions_of t w.id ?except:session;
+      Ok ()
+
+  (* An admin sets another's password (forgotten); their sessions end. *)
+  let reset_password t ~id ~password =
+    let* () = check_password ~password ~confirm:password in
+    if Store.get_user t.store id = None then Error "no such user"
+    else begin
+      Store.set_user_password t.store id (hash_off_loop password);
+      end_sessions_of t id;
+      Ok ()
+    end
+
+  (* There must stay an admin: --admin-password, or one account. *)
+  let last_admin t id =
+    match Store.get_user t.store id with
+    | Some { user_role = Role.Admin; _ } ->
+      t.env_hash = None && Store.count_admins t.store <= 1
+    | _ -> false
+
+  let set_role t ~id ~role =
+    if Store.get_user t.store id = None then Error "no such user"
+    else if role <> Role.Admin && last_admin t id then Error "the last admin can't stop being one"
+    else Ok (Store.set_user_role t.store id role)
+
+  let delete_user t ~id =
+    if Store.get_user t.store id = None then Error "no such user"
+    else if last_admin t id then Error "the last admin can't be deleted"
+    else begin
+      Store.delete_user t.store id;
+      end_sessions_of t id;
+      Ok ()
+    end
+
+  (* An invite: a one-time link to create an account with [role], valid a
+     week.  Only the token's SHA-256 is stored. *)
+  let token_hash token = Digestif.SHA256.(to_hex (digest_string token))
+
+  let create_invite t ~role =
+    let token = Util.random_hex 24 in
+    Store.add_invite t.store ~token_hash:(token_hash token) ~role
+      ~expires_at:(Unix.gettimeofday () +. invite_ttl);
+    token
+
+  let accept_invite t ~token ~name ~password ~confirm =
+    match Store.find_invite t.store ~token_hash:(token_hash token) with
+    | None -> Error "this invite link is not valid, or has expired"
+    | Some (invite_id, role) ->
+      let* () = check_name t name in
+      let* () = check_password ~password ~confirm in
+      match Store.add_user t.store ~name ~role ~password_hash:(hash_off_loop password) with
+      | None -> Error "that name is taken"
+      | Some id -> Store.delete_invite t.store invite_id; Ok { id; name; role }
 end
 
 type ctx = {
@@ -224,6 +343,7 @@ type ctx = {
   post_now     : unit -> bool;
   serve_mode   : bool;
   web_dir      : string option;   (* None: the copy built into the binary *)
+  private_mode : bool;            (* the feed only for those signed in *)
   auth         : Auth.t;
 }
 
@@ -238,27 +358,41 @@ let form_fields (req : Http_server.request) =
 
 let field fields k = Option.value ~default:"" (List.assoc_opt k fields)
 
-let with_session (auth : Auth.t) flow req =
+(* Signed in: a session cookie, then on to the admin panel (admins) or
+   the feed (readers). *)
+let with_session (auth : Auth.t) flow req (w : Auth.who) =
   Http_server.write_response flow 302 ""
-    ~headers:[ "Location",   "/admin"
-             ; "Set-Cookie", Printf.sprintf "authId=%s; %s" (Auth.start_session auth) (cookie_attrs req) ]
+    ~headers:[ "Location",   (if w.role = Role.Admin then "/admin" else "/")
+             ; "Set-Cookie", Printf.sprintf "authId=%s; %s" (Auth.start_session auth w) (cookie_attrs req) ]
+
+(* Back to a form page, with the reason it failed for it to show. *)
+let redirect_error flow page msg =
+  Http_server.write_redirect flow (page ^ (if String.contains page '?' then "&" else "?")
+                                   ^ "error=" ^ Util.url_encode msg)
 
 let handle_login ~env (auth : Auth.t) flow (req : Http_server.request) =
-  let password = field (form_fields req) "password" in
-  match Auth.login ~clock:(Eio.Stdenv.clock env) auth password with
-  | Ok ()               -> with_session auth flow req
-  | Error `No_password  -> Http_server.write_redirect flow "/setup"
-  | Error `Wrong        -> Http_server.write_redirect flow "/login?error=1"
+  let f = form_fields req in
+  match Auth.login ~clock:(Eio.Stdenv.clock env) auth
+          ~name:(String.trim (field f "name")) ~password:(field f "password") with
+  | Ok w             -> with_session auth flow req w
+  | Error `No_users  -> Http_server.write_redirect flow "/setup"
+  | Error `Wrong     -> redirect_error flow "/login" "Wrong name or password."
 
 let handle_setup ~env (auth : Auth.t) flow (req : Http_server.request) =
   let f = form_fields req in
-  match Auth.setup ~clock:(Eio.Stdenv.clock env) auth
-          ~code:(String.trim (field f "code")) ~password:(field f "password") ~confirm:(field f "confirm") with
-  | Ok ()               -> with_session auth flow req
-  | Error `Already_set  -> Http_server.write_redirect flow "/login"
-  | Error `Code         -> Http_server.write_redirect flow "/setup?error=code"
-  | Error `Short        -> Http_server.write_redirect flow "/setup?error=short"
-  | Error `Mismatch     -> Http_server.write_redirect flow "/setup?error=mismatch"
+  match Auth.setup ~clock:(Eio.Stdenv.clock env) auth ~code:(String.trim (field f "code"))
+          ~name:(String.trim (field f "name")) ~password:(field f "password") ~confirm:(field f "confirm") with
+  | Ok w    -> with_session auth flow req w
+  | Error e -> redirect_error flow "/setup" e
+
+(* POST /api/invite: an invite link's form creates the account. *)
+let handle_accept_invite (auth : Auth.t) flow (req : Http_server.request) =
+  let f = form_fields req in
+  let token = field f "token" in
+  match Auth.accept_invite auth ~token ~name:(String.trim (field f "name"))
+          ~password:(field f "password") ~confirm:(field f "confirm") with
+  | Ok w    -> with_session auth flow req w
+  | Error e -> redirect_error flow ("/invite?token=" ^ Util.url_encode token) e
 
 let handle_logout (auth : Auth.t) flow (req : Http_server.request) =
   Option.iter (Auth.end_session auth) (get_cookie req "authId");
@@ -686,6 +820,80 @@ let handle_remove_source (c : ctx) flow (req : Http_server.request) =
     | Ok ()   -> Http_server.write_json flow 200 {|{"ok":true}|}
     | Error e -> json_error flow 400 e)
 
+(* --- Accounts --- *)
+
+(* A JSON object body's string and integer fields, as strings. *)
+let json_fields (req : Http_server.request) =
+  match Yojson.Basic.from_string (req.body ()) with
+  | `Assoc kv -> List.filter_map (fun (k, v) -> match v with
+      | `String s -> Some (k, s) | `Int n -> Some (k, string_of_int n) | _ -> None) kv
+  | _ -> []
+  | exception Yojson.Json_error _ -> []
+
+let reply flow = function
+  | Ok ()   -> Http_server.write_json flow 200 {|{"ok":true}|}
+  | Error e -> json_error flow 400 e
+
+let role_param f = match Role.of_string (field f "role") with
+  | Some r -> Ok r
+  | None -> Error "role must be admin or reader"
+
+let id_param f = match int_of_string_opt (field f "id") with
+  | Some id -> Ok id
+  | None -> Error "missing id"
+
+let ( let* ) = Result.bind
+
+(* GET /api/me *)
+let handle_me flow (w : Auth.who) =
+  Http_server.write_json flow 200 (Yojson.Basic.to_string (`Assoc [
+    ("name", `String w.name); ("role", `String (Role.to_string w.role));
+    (* its password is --admin-password's, not changed here *)
+    ("fixed_password", `Bool (w.id <= 0))]))
+
+(* POST /api/me/password {current, password, confirm} *)
+let handle_change_password ~env (c : ctx) flow req (w : Auth.who) =
+  let f = json_fields req in
+  reply flow (Auth.change_password ~clock:(Eio.Stdenv.clock env) c.auth w
+                ~session:(get_cookie req "authId")
+                ~current:(field f "current") ~password:(field f "password") ~confirm:(field f "confirm"))
+
+(* GET /api/users: accounts and pending invites *)
+let handle_users (c : ctx) flow =
+  let users = List.map (fun (u : Store.user) -> `Assoc [
+      ("id", `Int u.user_id); ("name", `String u.user_name);
+      ("role", `String (Role.to_string u.user_role)); ("created_at", `Float u.user_created)])
+      (Store.list_users c.store) in
+  let invites = List.map (fun (i : Store.invite) -> `Assoc [
+      ("id", `Int i.invite_id); ("role", `String (Role.to_string i.invite_role));
+      ("created_at", `Float i.invite_created); ("expires_at", `Float i.invite_expires)])
+      (Store.list_invites c.store) in
+  Http_server.write_json flow 200 (Yojson.Basic.to_string (`Assoc [
+    ("users", `List users); ("invites", `List invites);
+    ("admin_password_account", `Bool (c.auth.env_hash <> None))]))
+
+(* POST /api/users/{add,role,password,delete}, /api/invites{,/delete}: JSON bodies *)
+let handle_user_action (c : ctx) flow req action =
+  let f = json_fields req in
+  let auth = c.auth in
+  match action with
+  | `Add ->
+    (match (let* role = role_param f in
+            Auth.add_user auth ~name:(String.trim (field f "name")) ~role ~password:(field f "password")) with
+     | Ok id   -> Http_server.write_json flow 200 (Printf.sprintf {|{"id":%d}|} id)
+     | Error e -> json_error flow 400 e)
+  | `Role     -> reply flow (let* id = id_param f in let* role = role_param f in Auth.set_role auth ~id ~role)
+  | `Password -> reply flow (let* id = id_param f in Auth.reset_password auth ~id ~password:(field f "password"))
+  | `Delete   -> reply flow (let* id = id_param f in Auth.delete_user auth ~id)
+  | `Invite ->
+    (match role_param f with
+     | Ok role ->
+       let token = Auth.create_invite auth ~role in
+       Http_server.write_json flow 200 (Yojson.Basic.to_string
+         (`Assoc [("link", `String ("/invite?token=" ^ token))]))
+     | Error e -> json_error flow 400 e)
+  | `Delete_invite -> reply flow (let* id = id_param f in Ok (Store.delete_invite c.store id))
+
 let handle_filter_search ~store ~filter_cache flow (req : Http_server.request) =
   let q = List.assoc_opt "q" req.query |> Option.value ~default:"" in
   let hits = Store.search_filters store ~cache:filter_cache ~source_label:Source.label ~query:q in
@@ -831,29 +1039,60 @@ let handle_static ~env ~web_dir flow path =
     | content       -> found content safe
     | exception _   -> not_found ()
 
+(* Who may do what:
+   - the feed (its page and read APIs): anyone, or in private mode anyone
+     signed in;
+   - one's own profile: anyone signed in;
+   - the admin panel and admin APIs: admins (and bots' API tokens).
+   Refused: an API answers 401 (sign in) / 403 (admins only, or no admin
+   yet); a page redirects to /setup, /login, or the feed. *)
 let route ~env (c : ctx) flow (req : Http_server.request) =
-  let authed = Auth.authed c.auth req in
-  let deny_api () =
-    if Auth.has_password c.auth then Http_server.write_json flow 401 {|{"error":"unauthorized"}|}
-    else Http_server.write_json flow 403 {|{"error":"no admin password yet: open /admin to set one"}|} in
-  let deny_page () = Http_server.write_redirect flow (if Auth.has_password c.auth then "/login" else "/setup") in
-  let guard_api  f = if authed then f () else deny_api  () in
-  let guard_page f = if authed then f () else deny_page () in
+  let who = Auth.who c.auth req in
+  let has_users = Auth.has_users c.auth in
+  let deny_api () = match who with
+    | _ when not has_users -> json_error flow 403 "no admin yet: open /admin to set one up"
+    | None   -> json_error flow 401 "sign in first"
+    | Some _ -> json_error flow 403 "admins only" in
+  let deny_page () = Http_server.write_redirect flow
+      (if not has_users then "/setup" else if who = None then "/login" else "/") in
+  let admin = match who with Some w -> w.role = Role.Admin | None -> false in
+  let guard_api  f = if admin then f () else deny_api  () in
+  let guard_page f = if admin then f () else deny_page () in
+  let signed_in_api  f = match who with Some w -> f w | None -> deny_api () in
+  let signed_in_page f = if who <> None then f () else deny_page () in
+  let reader_api  f = if not c.private_mode then f () else signed_in_api (fun _ -> f ()) in
+  let reader_page f = if not c.private_mode then f () else signed_in_page f in
+  let page file = handle_static ~env ~web_dir:c.web_dir flow file in
   match req.meth, req.path with
-  (* Public *)
-  | "GET",  "/api/feed"          -> handle_feed          ~store:c.store flow req
-  | "GET",  "/api/stream"        -> handle_sse           ~store:c.store c.broker flow req
-  | "GET",  "/api/random"        -> handle_random        ~store:c.store flow
-  | "GET",  "/api/item"          -> handle_item          ~store:c.store flow req
-  | "GET",  "/api/filter-search" -> handle_filter_search ~store:c.store ~filter_cache:c.filter_cache flow req
-  (* Auth *)
-  | "GET",  "/login" when not (Auth.has_password c.auth) -> Http_server.write_redirect flow "/setup"
-  | "GET",  "/login"            -> handle_static       ~env ~web_dir:c.web_dir flow "/login.html"
-  | "GET",  "/setup" when Auth.has_password c.auth -> Http_server.write_redirect flow "/login"
-  | "GET",  "/setup"            -> handle_static       ~env ~web_dir:c.web_dir flow "/setup.html"
+  (* The feed: public, or for those signed in (private mode) *)
+  | "GET",  ("/" | "/index.html") -> reader_page (fun () -> page "/index.html")
+  | "GET",  "/api/feed"          -> reader_api (fun () -> handle_feed          ~store:c.store flow req)
+  | "GET",  "/api/stream"        -> reader_api (fun () -> handle_sse           ~store:c.store c.broker flow req)
+  | "GET",  "/api/random"        -> reader_api (fun () -> handle_random        ~store:c.store flow)
+  | "GET",  "/api/item"          -> reader_api (fun () -> handle_item          ~store:c.store flow req)
+  | "GET",  "/api/filter-search" -> reader_api (fun () -> handle_filter_search ~store:c.store ~filter_cache:c.filter_cache flow req)
+  (* Signing in *)
+  | "GET",  "/login" when not has_users -> Http_server.write_redirect flow "/setup"
+  | "GET",  "/login"            -> page "/login.html"
+  | "GET",  "/setup" when has_users -> Http_server.write_redirect flow "/login"
+  | "GET",  "/setup"            -> page "/setup.html"
+  | "GET",  "/invite"           -> page "/invite.html"
   | "POST", "/api/login"        -> handle_login        ~env c.auth flow req
   | "POST", "/api/setup"        -> handle_setup        ~env c.auth flow req
+  | "POST", "/api/invite"       -> handle_accept_invite c.auth flow req
   | "POST", "/api/logout"       -> handle_logout       c.auth flow req
+  (* One's own account *)
+  | "GET",  "/profile"          -> signed_in_page (fun () -> page "/profile.html")
+  | "GET",  "/api/me"           -> signed_in_api (handle_me flow)
+  | "POST", "/api/me/password"  -> signed_in_api (handle_change_password ~env c flow req)
+  (* Users (admins) *)
+  | "GET",  "/api/users"        -> guard_api (fun () -> handle_users c flow)
+  | "POST", "/api/users/add"    -> guard_api (fun () -> handle_user_action c flow req `Add)
+  | "POST", "/api/users/role"   -> guard_api (fun () -> handle_user_action c flow req `Role)
+  | "POST", "/api/users/password" -> guard_api (fun () -> handle_user_action c flow req `Password)
+  | "POST", "/api/users/delete" -> guard_api (fun () -> handle_user_action c flow req `Delete)
+  | "POST", "/api/invites"      -> guard_api (fun () -> handle_user_action c flow req `Invite)
+  | "POST", "/api/invites/delete" -> guard_api (fun () -> handle_user_action c flow req `Delete_invite)
   (* Admin page *)
   | "GET",  "/admin"            -> guard_page (fun () -> handle_static ~env ~web_dir:c.web_dir flow "/admin.html")
   | "GET",  "/admin.html"       -> guard_page (fun () -> handle_static ~env ~web_dir:c.web_dir flow "/admin.html")
@@ -905,8 +1144,9 @@ let start ~env ~sw ~cfg (c : ctx) =
   let refresh_store = Store.open_db cfg.Types.db_path in
   Eio.Fiber.fork ~sw (fun () ->
     run_status_refresh ~env ~store:refresh_store ~status_cache:c.status_cache ~broker:c.broker);
-  if not (Auth.has_password c.auth) then
-    Printf.printf "No admin password yet: open http://localhost:%d/admin and enter setup code %s\n%!"
+  if not (Auth.has_users c.auth) then
+    Printf.printf "No admin yet: open http://localhost:%d/admin and enter setup code %s\n%!"
       cfg.port c.auth.setup_code;
+  if c.private_mode then Printf.printf "Private: the feed is only for those signed in\n%!";
   Printf.printf "Listening on http://localhost:%d\n%!" cfg.port;
   Http_server.run ~env ~sw ~port:cfg.port (make_handler ~env c)

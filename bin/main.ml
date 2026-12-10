@@ -32,6 +32,7 @@ let web_dir_ref            = ref (getenv "DWITTER_WEB_DIR" "")
 let debug_path_ref         = ref ""
 let paused_ref             = ref false
 let serve_ref              = ref (getenv "DWITTER_SERVE" "" <> "")
+let private_ref            = ref (getenv "DWITTER_PRIVATE" "" <> "")
 let llm_backends_ref       = ref ([] : Types.llm_backend list)
 
 let compile_prompt_file    = ref ""
@@ -106,7 +107,7 @@ let () = Arg.parse [
   flag "--source"           (Arg.String (fun v -> source_specs_ref := !source_specs_ref @ [v]))
     " Document source, repeatable [DWITTER_SOURCES, ';'-separated; default dir:DATA_DIR/docs]";
   flag "--web-dir"          (Arg.String (fun v -> web_dir_ref         := v)) " Serve the web UI from this directory instead of the copy built in, to work on it without rebuilding (e.g. js/dist) [DWITTER_WEB_DIR]";
-  flag "--admin-password"   (Arg.String (fun v -> admin_password_ref  := v)) " Admin password; without one, set it from /admin on first visit [DWITTER_ADMIN_PASSWORD]";
+  flag "--admin-password"   (Arg.String (fun v -> admin_password_ref  := v)) " Password of a built-in admin account named admin, stored nowhere; without it, create the first admin from /admin [DWITTER_ADMIN_PASSWORD]";
   flag "--api-tokens-file"  (Arg.String (fun v -> api_tokens_file_ref := v)) " File of bearer tokens for bots, one per line [DWITTER_API_TOKENS_FILE]";
   flag "--ocr-model"        (Arg.String (fun v -> ocr_model_ref       := v)) " Vision model for scanned PDFs [DWITTER_OCR_MODEL, default glm-ocr:latest]";
   flag "--local-concurrency" (Arg.Int   (fun v -> local_concurrency_ref := v)) " Parallel non-LLM tasks: text extraction, page rendering [DWITTER_LOCAL_CONCURRENCY, default 2]";
@@ -118,6 +119,7 @@ let () = Arg.parse [
   flag "--synthesize-prompt"(Arg.String (fun v -> synthesize_prompt_file := v)) " Synthesize prompt file (overrides built-in)";
   flag "--paused"           (Arg.Unit   (fun () -> paused_ref         := true)) " Start with pipeline paused";
   flag "--serve"            (Arg.Unit   (fun () -> serve_ref          := true)) " Serve-only mode: no pipeline [DWITTER_SERVE]";
+  flag "--private"          (Arg.Unit   (fun () -> private_ref        := true)) " The feed only for those signed in: no public view [DWITTER_PRIVATE]";
   flag "--debug"            (Arg.String (fun v -> debug_path_ref      := v)) " Debug a single PDF and exit";
   flag "--version"          (Arg.Unit   (fun () -> print_endline ("dwitter " ^ Version.version); exit 0)) " Print the version and exit";
 ] (fun _ -> ())
@@ -338,6 +340,7 @@ let () = Eio_main.run @@ fun env ->
     store = server_store; broker; filter_cache; status_cache; ctl;
     get_logs; post_now; serve_mode = !serve_ref;
     web_dir = (if !web_dir_ref = "" then None else Some !web_dir_ref);
+    private_mode = !private_ref;
     auth = Server.Auth.create ~store:server_store ~password:!admin_password_ref
              ~api_tokens:(read_api_tokens !api_tokens_file_ref);
   } in

@@ -817,6 +817,77 @@ let watcher env = [
       check Alcotest.int "no entries" 0 (List.length (Store.source_files store ~source:src.name))));
 ]
 
+(* --- Accounts --- *)
+
+let accounts env = [
+  case "setup, sign-in, users, passwords, the last admin, invites" (fun () -> with_store (fun st ->
+    let clock = Eio.Stdenv.clock env in
+    let auth = Server.Auth.create ~store:st ~password:"" ~api_tokens:[] in
+    let ok = function Ok v -> v | Error e -> Alcotest.fail e in
+    let err r = match r with Error _ -> true | Ok _ -> false in
+    check Alcotest.bool "no users" false (Server.Auth.has_users auth);
+    check Alcotest.bool "sign-in needs setup" true
+      (Server.Auth.login ~clock auth ~name:"ann" ~password:"x" = Error `No_users);
+    (* the first admin, proven by the setup code *)
+    check Alcotest.bool "wrong code" true
+      (err (Server.Auth.setup ~clock auth ~code:"nope" ~name:"ann" ~password:"password1" ~confirm:"password1"));
+    let ann = ok (Server.Auth.setup ~clock auth ~code:(Server.Auth.setup_code auth)
+                    ~name:"ann" ~password:"password1" ~confirm:"password1") in
+    check Alcotest.bool "admin" true (ann.role = Role.Admin);
+    check Alcotest.bool "only once" true
+      (err (Server.Auth.setup ~clock auth ~code:(Server.Auth.setup_code auth)
+              ~name:"bob" ~password:"password1" ~confirm:"password1"));
+    check Alcotest.bool "sign in, any case" true
+      (Result.is_ok (Server.Auth.login ~clock auth ~name:"ANN" ~password:"password1"));
+    check Alcotest.bool "wrong password" true
+      (Server.Auth.login ~clock auth ~name:"ann" ~password:"password2" = Error `Wrong);
+    (* users *)
+    List.iter (fun (name, password) ->
+      check Alcotest.bool (name ^ "/" ^ password) true
+        (err (Server.Auth.add_user auth ~name ~role:Role.Reader ~password)))
+      ["", "password1"; "a b", "password1"; String.make 33 'a', "password1"; "bob", "short"; "Ann", "password1"];
+    let bob = ok (Server.Auth.add_user auth ~name:"bob" ~role:Role.Reader ~password:"password1") in
+    (* one's own password: the current one is needed *)
+    let bob_who = { Server.Auth.id = bob; name = "bob"; role = Role.Reader } in
+    check Alcotest.bool "current needed" true
+      (err (Server.Auth.change_password ~clock auth bob_who ~session:None
+              ~current:"wrong-one" ~password:"password2" ~confirm:"password2"));
+    ok (Server.Auth.change_password ~clock auth bob_who ~session:None
+          ~current:"password1" ~password:"password2" ~confirm:"password2");
+    check Alcotest.bool "new password" true
+      (Result.is_ok (Server.Auth.login ~clock auth ~name:"bob" ~password:"password2"));
+    (* there stays an admin *)
+    check Alcotest.bool "last admin stays admin" true (err (Server.Auth.set_role auth ~id:ann.id ~role:Role.Reader));
+    check Alcotest.bool "last admin stays" true (err (Server.Auth.delete_user auth ~id:ann.id));
+    ok (Server.Auth.set_role auth ~id:bob ~role:Role.Admin);
+    ok (Server.Auth.set_role auth ~id:ann.id ~role:Role.Reader);
+    ok (Server.Auth.reset_password auth ~id:ann.id ~password:"password3");
+    check Alcotest.bool "reset" true
+      (Result.is_ok (Server.Auth.login ~clock auth ~name:"ann" ~password:"password3"));
+    (* invites: once *)
+    let token = Server.Auth.create_invite auth ~role:Role.Reader in
+    let cy = ok (Server.Auth.accept_invite auth ~token ~name:"cy" ~password:"password1" ~confirm:"password1") in
+    check Alcotest.bool "reader" true (cy.role = Role.Reader);
+    check Alcotest.bool "used up" true
+      (err (Server.Auth.accept_invite auth ~token ~name:"dee" ~password:"password1" ~confirm:"password1"));
+    check Alcotest.bool "bad token" true
+      (err (Server.Auth.accept_invite auth ~token:"nope" ~name:"dee" ~password:"password1" ~confirm:"password1"))));
+
+  case "the --admin-password account" (fun () -> with_store (fun st ->
+    let clock = Eio.Stdenv.clock env in
+    let auth = Server.Auth.create ~store:st ~password:"from-the-flag" ~api_tokens:[] in
+    check Alcotest.bool "an admin exists" true (Server.Auth.has_users auth);
+    (match Server.Auth.login ~clock auth ~name:"admin" ~password:"from-the-flag" with
+     | Ok w -> check Alcotest.int "stored nowhere" 0 w.id
+     | Error _ -> Alcotest.fail "sign in");
+    check Alcotest.bool "its name is taken" true
+      (Result.is_error (Server.Auth.add_user auth ~name:"Admin" ~role:Role.Reader ~password:"password1"));
+    check Alcotest.bool "password not changed here" true
+      (Result.is_error (Server.Auth.change_password ~clock auth
+         { Server.Auth.id = 0; name = "admin"; role = Role.Admin } ~session:None
+         ~current:"from-the-flag" ~password:"password2" ~confirm:"password2"))));
+]
+
 let () =
   Eio_main.run @@ fun env ->
   let env = (env :> Eio_unix.Stdenv.base) in
@@ -832,6 +903,7 @@ let () =
         "config",   config;
         "sources",  sources env;
         "html",     html_text;
+        "accounts", accounts env;
         "http",     http env ~port:(port + 1);
         "watcher",  watcher env;
         "store",    store;

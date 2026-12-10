@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Dwitter — Profile</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/account.css">
+</head>
+<body>
+
+<header>
+  <div class="header-inner">
+    <h1>Dwitter</h1>
+    <nav class="links">
+      <a href="/">Feed</a>
+      <a id="admin-link" href="/admin" style="display:none">Admin</a>
+      <form method="POST" action="/api/logout"><button type="submit">Sign out</button></form>
+    </nav>
+  </div>
+</header>
+
+<div class="page">
+  <p id="who" class="who"></p>
+  <form id="pw-form">
+    <div class="field">
+      <label for="current">Current password</label>
+      <div class="input-row">
+        <input id="current" type="password" autocomplete="current-password">
+      </div>
+    </div>
+    <div class="field">
+      <label for="pw">New password</label>
+      <div class="input-row">
+        <input id="pw" type="password" autocomplete="new-password" minlength="8" placeholder="at least 8 characters">
+      </div>
+    </div>
+    <div class="field">
+      <label for="pw2">Repeat it</label>
+      <div class="input-row">
+        <input id="pw2" type="password" autocomplete="new-password">
+        <button type="submit">Change password</button>
+      </div>
+    </div>
+  </form>
+  <div id="err" class="error"></div>
+  <div id="ok" class="ok"></div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+fetch('/api/me').then(r => r.ok ? r.json() : Promise.reject(r.status)).then(me => {
+  $('who').innerHTML = `Signed in as <b></b> (${me.role}).`;
+  $('who').querySelector('b').textContent = me.name;
+  if (me.role === 'admin') $('admin-link').style.display = '';
+  if (me.fixed_password) {
+    $('pw-form').style.display = 'none';
+    $('ok').textContent = 'This account\'s password is set by --admin-password.';
+  }
+}).catch(() => { location.href = '/login'; });
+
+$('pw-form').onsubmit = async e => {
+  e.preventDefault();
+  $('err').textContent = $('ok').textContent = '';
+  const res = await fetch('/api/me/password', { method: 'POST', body: JSON.stringify({
+    current: $('current').value, password: $('pw').value, confirm: $('pw2').value }) });
+  const data = await res.json().catch(() => ({}));
+  if (res.ok) {
+    $('pw-form').reset();
+    $('ok').textContent = 'Password changed. Your other sessions are signed out.';
+  } else $('err').textContent = data.error || 'Failed.';
+};
+</script>
+</body>
+</html>

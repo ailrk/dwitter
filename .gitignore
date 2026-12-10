@@ -12,4 +12,5 @@ release/
 *.byte
 *.native
 profile*
+!js/dist/profile.html
 tags/

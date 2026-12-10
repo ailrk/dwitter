@@ -36,6 +36,37 @@ val pending_task_count  : t -> int -> int
 val load_pending_tasks  : t -> Task.t list
 val requeue_failed      : t -> doc_id:int option -> Task.t list
 
+(* --- Users and invites (storage only; the rules are Auth's) --- *)
+type user = {
+  user_id      : int;
+  user_name    : string;
+  user_role    : Role.t;
+  user_created : float;
+}
+
+val list_users         : t -> user list
+val count_users        : t -> int
+val count_admins       : t -> int
+val get_user           : t -> int -> user option
+val user_login         : t -> string -> (user * string) option   (* by name, any case: with its hash *)
+val user_password_hash : t -> int -> string option
+val add_user           : t -> name:string -> role:Role.t -> password_hash:string -> int option  (* None: name taken *)
+val set_user_role      : t -> int -> Role.t -> unit
+val set_user_password  : t -> int -> string -> unit
+val delete_user        : t -> int -> unit
+
+type invite = {
+  invite_id      : int;
+  invite_role    : Role.t;
+  invite_created : float;
+  invite_expires : float;
+}
+
+val add_invite    : t -> token_hash:string -> role:Role.t -> expires_at:float -> unit
+val list_invites  : t -> invite list                                  (* unexpired, newest first *)
+val find_invite   : t -> token_hash:string -> (int * Role.t) option   (* unexpired *)
+val delete_invite : t -> int -> unit
+
 (* --- Settings --- *)
 val get_setting : t -> string -> string option
 val set_setting : t -> string -> string -> unit

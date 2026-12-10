@@ -17,18 +17,7 @@ let hex_of s =
   String.iter (fun c -> Buffer.add_string buf (Printf.sprintf "%02x" (Char.code c))) s;
   Buffer.contents buf
 
-(* --- URL percent-encoding (unreserved chars: RFC 3986) --- *)
-
-let url_encode s =
-  let buf = Buffer.create (String.length s) in
-  String.iter (fun c ->
-    match c with
-    | 'A'..'Z' | 'a'..'z' | '0'..'9' | '-' | '_' | '.' | '~' ->
-      Buffer.add_char buf c
-    | _ ->
-      Buffer.add_string buf (Printf.sprintf "%%%02X" (Char.code c))
-  ) s;
-  Buffer.contents buf
+let url_encode = Util.url_encode
 
 (* --- UTC datetime --- *)
 

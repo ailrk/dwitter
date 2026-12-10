@@ -87,6 +87,14 @@ module Boost = struct
   let to_string = function Up -> "up" | Normal -> "normal" | Down -> "down"
 end
 
+(* What a user account may do: an admin runs the instance (the admin panel,
+   users); a reader reads the feed. *)
+module Role = struct
+  type t = Admin | Reader
+  let to_string = function Admin -> "admin" | Reader -> "reader"
+  let of_string = function "admin" -> Some Admin | "reader" -> Some Reader | _ -> None
+end
+
 (* Admin actions, sent by the server and handled by the pipeline as soon as
    they arrive (also while paused). *)
 type command =

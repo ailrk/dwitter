@@ -74,6 +74,14 @@ module Boost : sig
   val to_string : t -> string
 end
 
+(* What a user account may do: an admin runs the instance (the admin panel,
+   users); a reader reads the feed. *)
+module Role : sig
+  type t = Admin | Reader
+  val to_string : t -> string
+  val of_string : string -> t option
+end
+
 (* Admin actions, sent by the server and handled by the pipeline as soon as
    they arrive (also while paused). *)
 type command =

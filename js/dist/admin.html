@@ -339,6 +339,8 @@ header h1 {
 .stat-row .src-state { margin-top: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 65%; }
 .src-msg.error, .src-state.error { color: #bf3a3a; }
 .src-msg.ok { color: #4a7a4a; }
+.user-role { flex: 0 0 auto; width: auto; }
+.user-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .src-head { display: flex; align-items: center; gap: 10px; }
 .src-head .stat-label { font-weight: 600; color: #1a1a1a; }
 
@@ -974,6 +976,8 @@ header h1 {
       <button class="nav-btn" data-view="stats" onclick="showView('stats')">Stats</button>
       <button class="nav-btn" data-view="pipeline" onclick="showView('pipeline')">Pipeline</button>
       <button class="nav-btn" data-view="sources" onclick="showView('sources')">Sources</button>
+      <button class="nav-btn" data-view="users" onclick="showView('users')">Users</button>
+      <button class="nav-btn" onclick="location.href='/profile'">Profile</button>
       <button class="nav-btn" onclick="adminLogout()" style="margin-left:8px;border-color:#e0b0b0;color:#bf3a3a">Logout</button>
     </nav>
   </div>
@@ -1024,6 +1028,41 @@ header h1 {
       <button id="pause-btn" class="pause-btn running" onclick="togglePause()">Pause</button>
     </div>
     <div id="pipeline-list"></div>
+  </div>
+</div>
+
+<div id="view-users" style="display:none">
+  <div class="page">
+    <div class="stats-section">
+      <div class="stats-heading">Invite someone</div>
+      <div class="src-add-row">
+        <select id="invite-role" class="src-input user-role"><option>reader</option><option>admin</option></select>
+        <button class="src-btn primary" onclick="createInvite()">Create invite link</button>
+      </div>
+      <div id="invite-out" class="src-add-row" style="display:none; margin-top:8px">
+        <input id="invite-link" class="src-input" readonly onclick="this.select()">
+        <button class="src-btn" onclick="copyInvite()">Copy</button>
+      </div>
+      <div id="invite-msg" class="src-msg"></div>
+    </div>
+    <div class="stats-section">
+      <div class="stats-heading">Add a user</div>
+      <form class="src-add-row" onsubmit="addUser(event)">
+        <input id="nu-name" class="src-input" placeholder="name" maxlength="32" required>
+        <select id="nu-role" class="src-input user-role"><option>reader</option><option>admin</option></select>
+        <input id="nu-pw" class="src-input" type="password" placeholder="temporary password" minlength="8" required>
+        <button class="src-btn primary" type="submit">Add</button>
+      </form>
+      <div id="user-msg" class="src-msg"></div>
+    </div>
+    <div class="stats-section">
+      <div class="stats-heading">Users</div>
+      <div id="users-list"></div>
+    </div>
+    <div id="invites-section" class="stats-section" style="display:none">
+      <div class="stats-heading">Pending invites</div>
+      <div id="invites-list"></div>
+    </div>
   </div>
 </div>
 
@@ -1091,12 +1130,14 @@ function showView(view) {
   document.getElementById('view-stats').style.display    = view === 'stats'    ? '' : 'none';
   document.getElementById('view-pipeline').style.display = view === 'pipeline' ? '' : 'none';
   document.getElementById('view-sources').style.display  = view === 'sources'  ? '' : 'none';
+  document.getElementById('view-users').style.display    = view === 'users'    ? '' : 'none';
   document.querySelectorAll('.nav-btn').forEach(b =>
     b.classList.toggle('active', b.dataset.view === view));
   window.scrollTo(0, scrollPositions[view] || 0);
   if (view === 'pipeline') loadPipeline();
   if (view === 'stats')    loadStats();
   if (view === 'sources')  loadSources();
+  if (view === 'users')    loadUsers();
   if (view === 'feed')     dismissRandom();
 }
 
@@ -1858,6 +1899,99 @@ async function removeSource(btn, name) {
     return;
   }
   setTimeout(loadSources, 500);
+}
+
+
+// ---- Users ----
+// Accounts and invites; an admin's own account is changed on /profile.
+
+async function postJSON(url, body) {
+  const res  = await fetch(url, { method: 'POST', body: JSON.stringify(body) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'failed');
+  return data;
+}
+
+function setMsg(id, text, cls) {
+  const m = document.getElementById(id);
+  m.textContent = text;
+  m.className = 'src-msg' + (cls ? ' ' + cls : '');
+}
+
+function roleSelect(role, onchange) {
+  return `<select class="src-input user-role" onchange="${onchange}">` +
+    ['reader', 'admin'].map(r => `<option${r === role ? ' selected' : ''}>${r}</option>`).join('') +
+    '</select>';
+}
+
+async function loadUsers() {
+  let data;
+  try { data = await fetch('/api/users').then(r => r.json()); } catch { return; }
+  document.getElementById('users-list').innerHTML =
+    (data.admin_password_account ? `<div class="stat-row"><span class="stat-label">admin</span>
+       <span class="src-state">admin · --admin-password</span></div>` : '') +
+    data.users.map(u => `
+      <div class="stat-row">
+        <span class="stat-label" title="since ${esc(new Date(u.created_at * 1000).toLocaleDateString())}">${esc(u.name)}</span>
+        <span class="user-actions">
+          ${roleSelect(u.role, `setRole(${u.id}, this)`)}
+          <button class="src-btn" onclick="resetPassword(${u.id}, ${esc(JSON.stringify(u.name))})">set password</button>
+          <button class="src-btn danger" onclick="deleteUser(${u.id}, ${esc(JSON.stringify(u.name))})">delete</button>
+        </span>
+      </div>`).join('');
+  document.getElementById('invites-section').style.display = data.invites.length ? '' : 'none';
+  document.getElementById('invites-list').innerHTML = data.invites.map(i => `
+    <div class="stat-row">
+      <span class="stat-label">${esc(i.role)} invite · ${reltime(i.created_at)}</span>
+      <span class="user-actions"><span class="src-state">until ${esc(new Date(i.expires_at * 1000).toLocaleDateString())}</span>
+        <button class="src-btn danger" onclick="deleteInvite(${i.id})">revoke</button></span>
+    </div>`).join('');
+}
+
+async function act(fn) {
+  try { await fn(); setMsg('user-msg', '', ''); }
+  catch (e) { setMsg('user-msg', e.message, 'error'); }
+  loadUsers();
+}
+
+const setRole = (id, sel) => act(() => postJSON('/api/users/role', { id, role: sel.value }));
+const deleteInvite = id => act(() => postJSON('/api/invites/delete', { id }));
+
+function resetPassword(id, name) {
+  const password = prompt(`New password for ${name} (at least 8 characters). Their sessions are signed out.`);
+  if (password) act(() => postJSON('/api/users/password', { id, password }));
+}
+
+function deleteUser(id, name) {
+  if (confirm(`Delete the account ${name}?`)) act(() => postJSON('/api/users/delete', { id }));
+}
+
+async function addUser(e) {
+  e.preventDefault();
+  const name = document.getElementById('nu-name'), pw = document.getElementById('nu-pw');
+  try {
+    await postJSON('/api/users/add', { name: name.value.trim(), role: document.getElementById('nu-role').value,
+                                       password: pw.value });
+    setMsg('user-msg', `Added ${name.value.trim()}: give them the password; they can change it on their profile.`, 'ok');
+    name.value = pw.value = '';
+  } catch (err) { setMsg('user-msg', err.message, 'error'); }
+  loadUsers();
+}
+
+async function createInvite() {
+  try {
+    const { link } = await postJSON('/api/invites', { role: document.getElementById('invite-role').value });
+    const url = location.origin + link;
+    document.getElementById('invite-link').value = url;
+    document.getElementById('invite-out').style.display = '';
+    setMsg('invite-msg', 'Send this link: it works once, for a week.', 'ok');
+  } catch (err) { setMsg('invite-msg', err.message, 'error'); }
+  loadUsers();
+}
+
+function copyInvite() {
+  navigator.clipboard.writeText(document.getElementById('invite-link').value)
+    .then(() => setMsg('invite-msg', 'Copied.', 'ok'));
 }
 
 

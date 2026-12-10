@@ -16,11 +16,35 @@ val make_broker : unit -> broker
    "synthesis") to stream subscribers. *)
 val broadcast_item : broker -> Store.t -> item_type:string -> int -> unit
 
-(* Admin access: password (from [password], or else set once from the web
-   UI and kept in [store]), bot tokens and login sessions. *)
+(* Accounts: users (admins and readers) kept in [store], the admin of
+   --admin-password ([password], stored nowhere), bots' API tokens, invite
+   links and sessions.  Errors are messages for the person. *)
 module Auth : sig
   type t
+
+  (* id 0: the --admin-password admin; -1: a bot's API token *)
+  type who = { id : int; name : string; role : Role.t }
+
   val create : store:Store.t -> password:string -> api_tokens:string list -> t
+  val has_users : t -> bool
+  val setup_code : t -> string   (* printed at startup while there is no admin *)
+  val login :
+    clock:_ Eio.Time.clock -> t -> name:string -> password:string ->
+    (who, [ `No_users | `Wrong ]) result
+  val setup :
+    clock:_ Eio.Time.clock -> t -> code:string -> name:string -> password:string -> confirm:string ->
+    (who, string) result
+  val add_user : t -> name:string -> role:Role.t -> password:string -> (int, string) result
+  val change_password :
+    clock:_ Eio.Time.clock -> t -> who -> session:string option ->
+    current:string -> password:string -> confirm:string -> (unit, string) result
+  val reset_password : t -> id:int -> password:string -> (unit, string) result
+  val set_role       : t -> id:int -> role:Role.t -> (unit, string) result
+  val delete_user    : t -> id:int -> (unit, string) result
+  val create_invite  : t -> role:Role.t -> string   (* the link's token *)
+  val accept_invite  :
+    t -> token:string -> name:string -> password:string -> confirm:string -> (who, string) result
+  val start_session  : t -> who -> string
 end
 
 type ctx = {
@@ -33,6 +57,7 @@ type ctx = {
   post_now     : unit -> bool;
   serve_mode   : bool;
   web_dir      : string option;   (* None: the copy built into the binary *)
+  private_mode : bool;            (* the feed only for those signed in *)
   auth         : Auth.t;
 }
 

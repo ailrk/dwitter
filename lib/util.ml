@@ -35,6 +35,16 @@ let ignore_errors ~default f =
   | Eio.Cancel.Cancelled _ as e -> raise e
   | _ -> default
 
+(* Percent-encoding: everything but RFC 3986's unreserved characters (as
+   SigV4 signing requires, and safe in any query value). *)
+let url_encode s =
+  let buf = Buffer.create (String.length s) in
+  String.iter (fun c ->
+    match c with
+    | 'A'..'Z' | 'a'..'z' | '0'..'9' | '-' | '_' | '.' | '~' -> Buffer.add_char buf c
+    | _ -> Buffer.add_string buf (Printf.sprintf "%%%02X" (Char.code c))) s;
+  Buffer.contents buf
+
 (* An exception as a message for a person: a Failure's own text, else the
    exception printed. *)
 let error_message = function

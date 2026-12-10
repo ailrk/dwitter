@@ -51,6 +51,11 @@ header h1 {
   color: #1a1a1a;
 }
 
+.account { display: flex; gap: 16px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+           font-size: 13px; }
+.account a { color: #888; text-decoration: none; }
+.account a:hover { color: #1a1a1a; }
+
 /* ---- Feed ---- */
 
 .new-banner {
@@ -389,6 +394,7 @@ header h1 {
 <header>
   <div class="header-inner">
     <h1>Dwitter</h1>
+    <nav id="account" class="account"></nav>
   </div>
 </header>
 
@@ -723,6 +729,7 @@ async function loadMore() {
     // by cursor, not offset: items published meanwhile don't shift the pages
     const before = oldest ? '&before=' + encodeURIComponent(oldest) : '';
     const res  = await fetch(`/api/feed?limit=${LIMIT}${before}${filtersToQuery()}`);
+    if (res.status === 401) { location.href = '/login'; return; }   // a private instance
     const data = await res.json();
 
     if (data.length === 0) {
@@ -755,6 +762,15 @@ async function loadMore() {
   }
   loading = false;
 }
+
+// Who is reading: their name (to the profile) and the admin panel, or a
+// way to sign in.
+fetch('/api/me').then(r => r.ok ? r.json() : null).catch(() => null).then(me => {
+  const nav = document.getElementById('account');
+  if (!me) { nav.innerHTML = '<a href="/login">Sign in</a>'; return; }
+  nav.innerHTML = `<a href="/profile"></a>${me.role === 'admin' ? '<a href="/admin">Admin</a>' : ''}`;
+  nav.firstChild.textContent = me.name;
+});
 
 const io = new IntersectionObserver(entries => {
   if (entries[0].isIntersecting) loadMore();
