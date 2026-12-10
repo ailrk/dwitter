@@ -1018,6 +1018,8 @@ header h1 {
       <input id="pipeline-search" class="pipeline-search" type="search"
              placeholder="search…" oninput="onPipelineSearch(this.value)">
       <button id="sort-btn" class="sort-btn" onclick="toggleSort()">↑ priority</button>
+      <button id="removed-btn" class="sort-btn" onclick="toggleRemoved()" style="display:none"
+              title="Documents whose source no longer holds them; their posts stay"></button>
       <button id="strategy-btn" class="strategy-btn" onclick="cycleStrategy()" title="Pipeline scheduling strategy">spread</button>
       <button id="pause-btn" class="pause-btn running" onclick="togglePause()">Pause</button>
     </div>
@@ -2133,10 +2135,23 @@ function renderServeMode() {
     </div>`;
 }
 
+// Removed docs are hidden unless asked for: nothing more happens to them.
+let showRemoved = false;
+
+function toggleRemoved() {
+  showRemoved = !showRemoved;
+  if (lastJobs) renderPipelineJobs(lastJobs);
+}
+
 function renderPipelineJobs(jobs) {
+  const removed = jobs.filter(j => j.doc_status === 'removed').length;
+  const btn = document.getElementById('removed-btn');
+  btn.style.display = removed ? '' : 'none';
+  btn.textContent = (showRemoved ? 'hide' : 'show') + ` removed (${removed})`;
+  const shown = showRemoved ? jobs : jobs.filter(j => j.doc_status !== 'removed');
   const filtered = pipelineSearch
-    ? jobs.filter(j => j.file_name.toLowerCase().includes(pipelineSearch))
-    : jobs;
+    ? shown.filter(j => j.file_name.toLowerCase().includes(pipelineSearch))
+    : shown;
   const sorted = sortJobs(filtered);
   let rank = 1;
   let lastGroup = -1;
