@@ -130,8 +130,9 @@ let cookie_attrs (req : Http_server.request) =
    attempts are serialised and each failure costs a second, capping
    guessing at ~1/s.  Sessions expire after [ttl] and end on logout. *)
 module Auth = struct
-  (* Who a request is from.  id 0: the admin of --admin-password (stored
-     nowhere); -1: a bot's API token (an admin's rights). *)
+  (* Who a request is from.  id 0: the owner of --admin-password (stored
+     nowhere: the account that always works); -1: a bot's API token (an
+     admin's rights). *)
   type who = { id : int; name : string; role : Role.t }
 
   type t = {
@@ -163,7 +164,7 @@ module Auth = struct
        | None -> false)
     | _ -> false
 
-  let env_admin = { id = 0; name = "admin"; role = Role.Admin }
+  let env_owner = { id = 0; name = "admin"; role = Role.Owner }
   let bot       = { id = -1; name = "bot"; role = Role.Admin }
 
   let create ~store ~password ~api_tokens =
@@ -201,7 +202,7 @@ module Auth = struct
       | Some token ->
         match Hashtbl.find_opt t.sessions token with
         | Some (id, exp) when exp > Unix.gettimeofday () ->
-          if id = 0 then (if t.env_hash <> None then Some env_admin else None)
+          if id = 0 then (if t.env_hash <> None then Some env_owner else None)
           else Option.map who_of (Store.get_user t.store id)
         | _ -> None in
     match from_session, bearer_token req with
@@ -238,28 +239,39 @@ module Auth = struct
   let login ~clock t ~name ~password =
     if not (has_users t) then Error `No_users
     else
-      let account = if is_env_admin t name then Option.map (fun h -> (env_admin, h)) t.env_hash
+      let account = if is_env_admin t name then Option.map (fun h -> (env_owner, h)) t.env_hash
         else Option.map (fun (u, h) -> (who_of u, h)) (Store.user_login t.store name) in
       guarded ~clock t (fun () -> match account with
         | Some (w, h) when matches h password -> Ok w
         | Some _ -> Error `Wrong
         | None -> ignore (matches t.dummy_hash password); Error `Wrong)
 
-  (* The first admin, chosen on the first visit; the setup code printed at
+  (* The owner, chosen on the first visit; the setup code printed at
      startup proves it is whoever runs the server. *)
   let setup ~clock t ~code ~name ~password ~confirm =
-    if has_users t then Error "this instance already has an admin"
+    if has_users t then Error "this instance already has an owner"
     else if not (ct_equal code t.setup_code) then
       Error "wrong setup code: it is in the log printed when dwitter started"
     else
       let* () = check_name t name in
       let* () = check_password ~password ~confirm in
       let* hash = guarded ~clock t (fun () -> Ok (hash_password password)) in
-      match Store.add_user t.store ~name ~role:Role.Admin ~password_hash:hash with
-      | Some id -> Ok { id; name; role = Role.Admin }
+      match Store.add_user t.store ~name ~role:Role.Owner ~password_hash:hash with
+      | Some id -> Ok { id; name; role = Role.Owner }
       | None -> Error "that name is taken"
 
-  let add_user t ~name ~role ~password =
+  (* Accounts are managed downwards (Role.may_manage): [actor] must manage
+     the account's role, and for a change the new role too. *)
+  let manage (actor : who) role =
+    if Role.may_manage actor.role role then Ok ()
+    else Error (Printf.sprintf "only an owner can manage %s accounts" (Role.to_string role))
+
+  let target t id = match Store.get_user t.store id with
+    | Some u -> Ok u
+    | None -> Error "no such user"
+
+  let add_user t actor ~name ~role ~password =
+    let* () = manage actor role in
     let* () = check_name t name in
     let* () = check_password ~password ~confirm:password in
     let hash = hash_off_loop password in
@@ -281,46 +293,55 @@ module Auth = struct
       end_sessions_of t w.id ?except:session;
       Ok ()
 
-  (* An admin sets another's password (forgotten); their sessions end. *)
-  let reset_password t ~id ~password =
+  (* Someone's password set for them (forgotten); their sessions end. *)
+  let reset_password t actor ~id ~password =
+    let* u = target t id in
+    let* () = manage actor u.user_role in
     let* () = check_password ~password ~confirm:password in
-    if Store.get_user t.store id = None then Error "no such user"
-    else begin
-      Store.set_user_password t.store id (hash_off_loop password);
-      end_sessions_of t id;
-      Ok ()
-    end
+    Store.set_user_password t.store id (hash_off_loop password);
+    end_sessions_of t id;
+    Ok ()
 
-  (* There must stay an admin: --admin-password, or one account. *)
-  let last_admin t id =
-    match Store.get_user t.store id with
-    | Some { user_role = Role.Admin; _ } ->
-      t.env_hash = None && Store.count_admins t.store <= 1
-    | _ -> false
+  (* There must stay an owner: --admin-password's, or an account. *)
+  let last_owner t (u : Store.user) =
+    u.user_role = Role.Owner && t.env_hash = None && Store.count_owners t.store <= 1
 
-  let set_role t ~id ~role =
-    if Store.get_user t.store id = None then Error "no such user"
-    else if role <> Role.Admin && last_admin t id then Error "the last admin can't stop being one"
+  let set_role t actor ~id ~role =
+    let* u = target t id in
+    let* () = manage actor u.user_role in
+    let* () = manage actor role in
+    if role <> Role.Owner && last_owner t u then Error "the last owner can't stop being one"
     else Ok (Store.set_user_role t.store id role)
 
-  let delete_user t ~id =
-    if Store.get_user t.store id = None then Error "no such user"
-    else if last_admin t id then Error "the last admin can't be deleted"
+  let delete_user t actor ~id =
+    let* u = target t id in
+    let* () = manage actor u.user_role in
+    if last_owner t u then Error "the last owner can't be deleted"
     else begin
       Store.delete_user t.store id;
       end_sessions_of t id;
       Ok ()
     end
 
-  (* An invite: a one-time link to create an account with [role], valid a
-     week.  Only the token's SHA-256 is stored. *)
+  (* An invite: a one-time link to create an account with [role] (reader or
+     admin: an owner is made, not invited), valid a week.  Only the token's
+     SHA-256 is stored. *)
   let token_hash token = Digestif.SHA256.(to_hex (digest_string token))
 
-  let create_invite t ~role =
-    let token = Util.random_hex 24 in
-    Store.add_invite t.store ~token_hash:(token_hash token) ~role
-      ~expires_at:(Unix.gettimeofday () +. invite_ttl);
-    token
+  let create_invite t actor ~role =
+    let* () = manage actor role in
+    if role = Role.Owner then Error "an owner is made by promotion, not invited"
+    else begin
+      let token = Util.random_hex 24 in
+      Store.add_invite t.store ~token_hash:(token_hash token) ~role
+        ~expires_at:(Unix.gettimeofday () +. invite_ttl);
+      Ok token
+    end
+
+  let delete_invite t actor ~id =
+    match List.find_opt (fun (i : Store.invite) -> i.invite_id = id) (Store.list_invites t.store) with
+    | None -> Error "no such invite"
+    | Some i -> let* () = manage actor i.invite_role in Ok (Store.delete_invite t.store id)
 
   let accept_invite t ~token ~name ~password ~confirm =
     match Store.find_invite t.store ~token_hash:(token_hash token) with
@@ -362,7 +383,7 @@ let field fields k = Option.value ~default:"" (List.assoc_opt k fields)
    the feed (readers). *)
 let with_session (auth : Auth.t) flow req (w : Auth.who) =
   Http_server.write_response flow 302 ""
-    ~headers:[ "Location",   (if w.role = Role.Admin then "/admin" else "/")
+    ~headers:[ "Location",   (if Role.runs_instance w.role then "/admin" else "/")
              ; "Set-Cookie", Printf.sprintf "authId=%s; %s" (Auth.start_session auth w) (cookie_attrs req) ]
 
 (* Back to a form page, with the reason it failed for it to show. *)
@@ -836,7 +857,7 @@ let reply flow = function
 
 let role_param f = match Role.of_string (field f "role") with
   | Some r -> Ok r
-  | None -> Error "role must be admin or reader"
+  | None -> Error "role must be owner, admin or reader"
 
 let id_param f = match int_of_string_opt (field f "id") with
   | Some id -> Ok id
@@ -848,6 +869,7 @@ let ( let* ) = Result.bind
 let handle_me flow (w : Auth.who) =
   Http_server.write_json flow 200 (Yojson.Basic.to_string (`Assoc [
     ("name", `String w.name); ("role", `String (Role.to_string w.role));
+    ("admin_panel", `Bool (Role.runs_instance w.role));
     (* its password is --admin-password's, not changed here *)
     ("fixed_password", `Bool (w.id <= 0))]))
 
@@ -858,41 +880,48 @@ let handle_change_password ~env (c : ctx) flow req (w : Auth.who) =
                 ~session:(get_cookie req "authId")
                 ~current:(field f "current") ~password:(field f "password") ~confirm:(field f "confirm"))
 
-(* GET /api/users: accounts and pending invites *)
-let handle_users (c : ctx) flow =
+(* GET /api/users: accounts and pending invites, each with whether [actor]
+   may manage it, and the roles [actor] may give — so the page shows only
+   what it can do (the rules are Role.may_manage's). *)
+let handle_users (c : ctx) flow (actor : Auth.who) =
+  let may role = `Bool (Role.may_manage actor.role role) in
   let users = List.map (fun (u : Store.user) -> `Assoc [
       ("id", `Int u.user_id); ("name", `String u.user_name);
-      ("role", `String (Role.to_string u.user_role)); ("created_at", `Float u.user_created)])
+      ("role", `String (Role.to_string u.user_role)); ("created_at", `Float u.user_created);
+      ("manageable", may u.user_role)])
       (Store.list_users c.store) in
   let invites = List.map (fun (i : Store.invite) -> `Assoc [
       ("id", `Int i.invite_id); ("role", `String (Role.to_string i.invite_role));
-      ("created_at", `Float i.invite_created); ("expires_at", `Float i.invite_expires)])
+      ("created_at", `Float i.invite_created); ("expires_at", `Float i.invite_expires);
+      ("manageable", may i.invite_role)])
       (Store.list_invites c.store) in
+  let grantable = List.filter (Role.may_manage actor.role) Role.[Reader; Admin; Owner] in
   Http_server.write_json flow 200 (Yojson.Basic.to_string (`Assoc [
     ("users", `List users); ("invites", `List invites);
+    ("grantable", `List (List.map (fun r -> `String (Role.to_string r)) grantable));
     ("admin_password_account", `Bool (c.auth.env_hash <> None))]))
 
-(* POST /api/users/{add,role,password,delete}, /api/invites{,/delete}: JSON bodies *)
-let handle_user_action (c : ctx) flow req action =
+(* POST /api/users/{add,role,password,delete}, /api/invites{,/delete}: JSON
+   bodies; [actor] is who asks (Auth checks what they may do). *)
+let handle_user_action (c : ctx) flow req (actor : Auth.who) action =
   let f = json_fields req in
   let auth = c.auth in
   match action with
   | `Add ->
     (match (let* role = role_param f in
-            Auth.add_user auth ~name:(String.trim (field f "name")) ~role ~password:(field f "password")) with
+            Auth.add_user auth actor ~name:(String.trim (field f "name")) ~role ~password:(field f "password")) with
      | Ok id   -> Http_server.write_json flow 200 (Printf.sprintf {|{"id":%d}|} id)
      | Error e -> json_error flow 400 e)
-  | `Role     -> reply flow (let* id = id_param f in let* role = role_param f in Auth.set_role auth ~id ~role)
-  | `Password -> reply flow (let* id = id_param f in Auth.reset_password auth ~id ~password:(field f "password"))
-  | `Delete   -> reply flow (let* id = id_param f in Auth.delete_user auth ~id)
+  | `Role     -> reply flow (let* id = id_param f in let* role = role_param f in Auth.set_role auth actor ~id ~role)
+  | `Password -> reply flow (let* id = id_param f in Auth.reset_password auth actor ~id ~password:(field f "password"))
+  | `Delete   -> reply flow (let* id = id_param f in Auth.delete_user auth actor ~id)
   | `Invite ->
-    (match role_param f with
-     | Ok role ->
-       let token = Auth.create_invite auth ~role in
+    (match (let* role = role_param f in Auth.create_invite auth actor ~role) with
+     | Ok token ->
        Http_server.write_json flow 200 (Yojson.Basic.to_string
          (`Assoc [("link", `String ("/invite?token=" ^ token))]))
      | Error e -> json_error flow 400 e)
-  | `Delete_invite -> reply flow (let* id = id_param f in Ok (Store.delete_invite c.store id))
+  | `Delete_invite -> reply flow (let* id = id_param f in Auth.delete_invite auth actor ~id)
 
 let handle_filter_search ~store ~filter_cache flow (req : Http_server.request) =
   let q = List.assoc_opt "q" req.query |> Option.value ~default:"" in
@@ -1055,9 +1084,12 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
     | Some _ -> json_error flow 403 "admins only" in
   let deny_page () = Http_server.write_redirect flow
       (if not has_users then "/setup" else if who = None then "/login" else "/") in
-  let admin = match who with Some w -> w.role = Role.Admin | None -> false in
+  let admin = match who with Some w -> Role.runs_instance w.role | None -> false in
   let guard_api  f = if admin then f () else deny_api  () in
   let guard_page f = if admin then f () else deny_page () in
+  let admin_api  f = match who with
+    | Some w when Role.runs_instance w.role -> f w
+    | _ -> deny_api () in
   let signed_in_api  f = match who with Some w -> f w | None -> deny_api () in
   let signed_in_page f = if who <> None then f () else deny_page () in
   let reader_api  f = if not c.private_mode then f () else signed_in_api (fun _ -> f ()) in
@@ -1086,13 +1118,13 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "GET",  "/api/me"           -> signed_in_api (handle_me flow)
   | "POST", "/api/me/password"  -> signed_in_api (handle_change_password ~env c flow req)
   (* Users (admins) *)
-  | "GET",  "/api/users"        -> guard_api (fun () -> handle_users c flow)
-  | "POST", "/api/users/add"    -> guard_api (fun () -> handle_user_action c flow req `Add)
-  | "POST", "/api/users/role"   -> guard_api (fun () -> handle_user_action c flow req `Role)
-  | "POST", "/api/users/password" -> guard_api (fun () -> handle_user_action c flow req `Password)
-  | "POST", "/api/users/delete" -> guard_api (fun () -> handle_user_action c flow req `Delete)
-  | "POST", "/api/invites"      -> guard_api (fun () -> handle_user_action c flow req `Invite)
-  | "POST", "/api/invites/delete" -> guard_api (fun () -> handle_user_action c flow req `Delete_invite)
+  | "GET",  "/api/users"        -> admin_api (handle_users c flow)
+  | "POST", "/api/users/add"    -> admin_api (fun w -> handle_user_action c flow req w `Add)
+  | "POST", "/api/users/role"   -> admin_api (fun w -> handle_user_action c flow req w `Role)
+  | "POST", "/api/users/password" -> admin_api (fun w -> handle_user_action c flow req w `Password)
+  | "POST", "/api/users/delete" -> admin_api (fun w -> handle_user_action c flow req w `Delete)
+  | "POST", "/api/invites"      -> admin_api (fun w -> handle_user_action c flow req w `Invite)
+  | "POST", "/api/invites/delete" -> admin_api (fun w -> handle_user_action c flow req w `Delete_invite)
   (* Admin page *)
   | "GET",  "/admin"            -> guard_page (fun () -> handle_static ~env ~web_dir:c.web_dir flow "/admin.html")
   | "GET",  "/admin.html"       -> guard_page (fun () -> handle_static ~env ~web_dir:c.web_dir flow "/admin.html")

@@ -1918,10 +1918,19 @@ function setMsg(id, text, cls) {
   m.className = 'src-msg' + (cls ? ' ' + cls : '');
 }
 
-function roleSelect(role, onchange) {
-  return `<select class="src-input user-role" onchange="${onchange}">` +
-    ['reader', 'admin'].map(r => `<option${r === role ? ' selected' : ''}>${r}</option>`).join('') +
+// The roles this admin may give (from the server: an owner any, an admin
+// only reader) — plus [role] itself, shown on accounts they can't change.
+function roleSelect(role, grantable, manageable, onchange) {
+  const roles = manageable ? grantable : [role];
+  return `<select class="src-input user-role" onchange="${onchange}"${manageable ? '' : ' disabled'}>` +
+    roles.map(r => `<option${r === role ? ' selected' : ''}>${r}</option>`).join('') +
     '</select>';
+}
+
+function roleOptions(id, roles) {
+  const sel = document.getElementById(id), keep = sel.value;
+  sel.innerHTML = roles.map(r => `<option>${r}</option>`).join('');
+  if (roles.includes(keep)) sel.value = keep;
 }
 
 async function loadUsers() {
@@ -1929,22 +1938,25 @@ async function loadUsers() {
   try { data = await fetch('/api/users').then(r => r.json()); } catch { return; }
   document.getElementById('users-list').innerHTML =
     (data.admin_password_account ? `<div class="stat-row"><span class="stat-label">admin</span>
-       <span class="src-state">admin · --admin-password</span></div>` : '') +
+       <span class="src-state">owner · --admin-password</span></div>` : '') +
     data.users.map(u => `
       <div class="stat-row">
         <span class="stat-label" title="since ${esc(new Date(u.created_at * 1000).toLocaleDateString())}">${esc(u.name)}</span>
         <span class="user-actions">
-          ${roleSelect(u.role, `setRole(${u.id}, this)`)}
+          ${roleSelect(u.role, data.grantable, u.manageable, `setRole(${u.id}, this)`)}
+          ${u.manageable ? `
           <button class="src-btn" onclick="resetPassword(${u.id}, ${esc(JSON.stringify(u.name))})">set password</button>
-          <button class="src-btn danger" onclick="deleteUser(${u.id}, ${esc(JSON.stringify(u.name))})">delete</button>
+          <button class="src-btn danger" onclick="deleteUser(${u.id}, ${esc(JSON.stringify(u.name))})">delete</button>` : ''}
         </span>
       </div>`).join('');
+  roleOptions('nu-role', data.grantable);
+  roleOptions('invite-role', data.grantable.filter(r => r !== 'owner'));
   document.getElementById('invites-section').style.display = data.invites.length ? '' : 'none';
   document.getElementById('invites-list').innerHTML = data.invites.map(i => `
     <div class="stat-row">
       <span class="stat-label">${esc(i.role)} invite · ${reltime(i.created_at)}</span>
       <span class="user-actions"><span class="src-state">until ${esc(new Date(i.expires_at * 1000).toLocaleDateString())}</span>
-        <button class="src-btn danger" onclick="deleteInvite(${i.id})">revoke</button></span>
+        ${i.manageable ? `<button class="src-btn danger" onclick="deleteInvite(${i.id})">revoke</button>` : ''}</span>
     </div>`).join('');
 }
 

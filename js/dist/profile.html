@@ -52,7 +52,7 @@ const $ = id => document.getElementById(id);
 fetch('/api/me').then(r => r.ok ? r.json() : Promise.reject(r.status)).then(me => {
   $('who').innerHTML = `Signed in as <b></b> (${me.role}).`;
   $('who').querySelector('b').textContent = me.name;
-  if (me.role === 'admin') $('admin-link').style.display = '';
+  if (me.admin_panel) $('admin-link').style.display = '';
   if (me.fixed_password) {
     $('pw-form').style.display = 'none';
     $('ok').textContent = 'This account\'s password is set by --admin-password.';

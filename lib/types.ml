@@ -87,12 +87,20 @@ module Boost = struct
   let to_string = function Up -> "up" | Normal -> "normal" | Down -> "down"
 end
 
-(* What a user account may do: an admin runs the instance (the admin panel,
-   users); a reader reads the feed. *)
+(* What a user account may do.  Owners and admins run the instance (the
+   admin panel); readers read the feed.  Accounts are managed downwards: an
+   owner manages anyone, an admin only readers — so admins can't touch each
+   other, and only an owner makes or unmakes an admin. *)
 module Role = struct
-  type t = Admin | Reader
-  let to_string = function Admin -> "admin" | Reader -> "reader"
-  let of_string = function "admin" -> Some Admin | "reader" -> Some Reader | _ -> None
+  type t = Owner | Admin | Reader
+  let to_string = function Owner -> "owner" | Admin -> "admin" | Reader -> "reader"
+  let of_string = function
+    | "owner" -> Some Owner | "admin" -> Some Admin | "reader" -> Some Reader | _ -> None
+  let runs_instance = function Owner | Admin -> true | Reader -> false
+  let may_manage actor target = match actor with
+    | Owner -> true
+    | Admin -> target = Reader
+    | Reader -> false
 end
 
 (* Admin actions, sent by the server and handled by the pipeline as soon as

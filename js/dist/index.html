@@ -768,7 +768,7 @@ async function loadMore() {
 fetch('/api/me').then(r => r.ok ? r.json() : null).catch(() => null).then(me => {
   const nav = document.getElementById('account');
   if (!me) { nav.innerHTML = '<a href="/login">Sign in</a>'; return; }
-  nav.innerHTML = `<a href="/profile"></a>${me.role === 'admin' ? '<a href="/admin">Admin</a>' : ''}`;
+  nav.innerHTML = `<a href="/profile"></a>${me.admin_panel ? '<a href="/admin">Admin</a>' : ''}`;
   nav.firstChild.textContent = me.name;
 });
 

@@ -46,7 +46,7 @@ type user = {
 
 val list_users         : t -> user list
 val count_users        : t -> int
-val count_admins       : t -> int
+val count_owners       : t -> int
 val get_user           : t -> int -> user option
 val user_login         : t -> string -> (user * string) option   (* by name, any case: with its hash *)
 val user_password_hash : t -> int -> string option

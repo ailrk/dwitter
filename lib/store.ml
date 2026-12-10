@@ -88,7 +88,7 @@ let schema = {|
   CREATE TABLE IF NOT EXISTS users (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     name          TEXT    NOT NULL UNIQUE COLLATE NOCASE,
-    role          TEXT    NOT NULL CHECK (role IN ('admin', 'reader')),
+    role          TEXT    NOT NULL CHECK (role IN ('owner', 'admin', 'reader')),
     password_hash TEXT    NOT NULL,
     created_at    REAL    NOT NULL
   );
@@ -451,7 +451,7 @@ let user_of s =
 let list_users store =
   query store ("SELECT " ^ user_cols ^ " FROM users ORDER BY name COLLATE NOCASE") user_of
 let count_users store = count store "SELECT COUNT(*) FROM users"
-let count_admins store = count store "SELECT COUNT(*) FROM users WHERE role = 'admin'"
+let count_owners store = count store "SELECT COUNT(*) FROM users WHERE role = 'owner'"
 let get_user store id =
   query_one store ("SELECT " ^ user_cols ^ " FROM users WHERE id = ?") ~args:[Int id] user_of
 

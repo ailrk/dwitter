@@ -820,7 +820,7 @@ let watcher env = [
 (* --- Accounts --- *)
 
 let accounts env = [
-  case "setup, sign-in, users, passwords, the last admin, invites" (fun () -> with_store (fun st ->
+  case "setup, sign-in, passwords, invites" (fun () -> with_store (fun st ->
     let clock = Eio.Stdenv.clock env in
     let auth = Server.Auth.create ~store:st ~password:"" ~api_tokens:[] in
     let ok = function Ok v -> v | Error e -> Alcotest.fail e in
@@ -828,12 +828,12 @@ let accounts env = [
     check Alcotest.bool "no users" false (Server.Auth.has_users auth);
     check Alcotest.bool "sign-in needs setup" true
       (Server.Auth.login ~clock auth ~name:"ann" ~password:"x" = Error `No_users);
-    (* the first admin, proven by the setup code *)
+    (* the owner, proven by the setup code *)
     check Alcotest.bool "wrong code" true
       (err (Server.Auth.setup ~clock auth ~code:"nope" ~name:"ann" ~password:"password1" ~confirm:"password1"));
     let ann = ok (Server.Auth.setup ~clock auth ~code:(Server.Auth.setup_code auth)
                     ~name:"ann" ~password:"password1" ~confirm:"password1") in
-    check Alcotest.bool "admin" true (ann.role = Role.Admin);
+    check Alcotest.bool "owner" true (ann.role = Role.Owner);
     check Alcotest.bool "only once" true
       (err (Server.Auth.setup ~clock auth ~code:(Server.Auth.setup_code auth)
               ~name:"bob" ~password:"password1" ~confirm:"password1"));
@@ -841,12 +841,11 @@ let accounts env = [
       (Result.is_ok (Server.Auth.login ~clock auth ~name:"ANN" ~password:"password1"));
     check Alcotest.bool "wrong password" true
       (Server.Auth.login ~clock auth ~name:"ann" ~password:"password2" = Error `Wrong);
-    (* users *)
     List.iter (fun (name, password) ->
       check Alcotest.bool (name ^ "/" ^ password) true
-        (err (Server.Auth.add_user auth ~name ~role:Role.Reader ~password)))
+        (err (Server.Auth.add_user auth ann ~name ~role:Role.Reader ~password)))
       ["", "password1"; "a b", "password1"; String.make 33 'a', "password1"; "bob", "short"; "Ann", "password1"];
-    let bob = ok (Server.Auth.add_user auth ~name:"bob" ~role:Role.Reader ~password:"password1") in
+    let bob = ok (Server.Auth.add_user auth ann ~name:"bob" ~role:Role.Reader ~password:"password1") in
     (* one's own password: the current one is needed *)
     let bob_who = { Server.Auth.id = bob; name = "bob"; role = Role.Reader } in
     check Alcotest.bool "current needed" true
@@ -856,16 +855,9 @@ let accounts env = [
           ~current:"password1" ~password:"password2" ~confirm:"password2");
     check Alcotest.bool "new password" true
       (Result.is_ok (Server.Auth.login ~clock auth ~name:"bob" ~password:"password2"));
-    (* there stays an admin *)
-    check Alcotest.bool "last admin stays admin" true (err (Server.Auth.set_role auth ~id:ann.id ~role:Role.Reader));
-    check Alcotest.bool "last admin stays" true (err (Server.Auth.delete_user auth ~id:ann.id));
-    ok (Server.Auth.set_role auth ~id:bob ~role:Role.Admin);
-    ok (Server.Auth.set_role auth ~id:ann.id ~role:Role.Reader);
-    ok (Server.Auth.reset_password auth ~id:ann.id ~password:"password3");
-    check Alcotest.bool "reset" true
-      (Result.is_ok (Server.Auth.login ~clock auth ~name:"ann" ~password:"password3"));
-    (* invites: once *)
-    let token = Server.Auth.create_invite auth ~role:Role.Reader in
+    (* invites: once; an owner is made, not invited *)
+    check Alcotest.bool "no owner invites" true (err (Server.Auth.create_invite auth ann ~role:Role.Owner));
+    let token = ok (Server.Auth.create_invite auth ann ~role:Role.Reader) in
     let cy = ok (Server.Auth.accept_invite auth ~token ~name:"cy" ~password:"password1" ~confirm:"password1") in
     check Alcotest.bool "reader" true (cy.role = Role.Reader);
     check Alcotest.bool "used up" true
@@ -873,18 +865,50 @@ let accounts env = [
     check Alcotest.bool "bad token" true
       (err (Server.Auth.accept_invite auth ~token:"nope" ~name:"dee" ~password:"password1" ~confirm:"password1"))));
 
-  case "the --admin-password account" (fun () -> with_store (fun st ->
+  case "accounts are managed downwards; there stays an owner" (fun () -> with_store (fun st ->
+    let clock = Eio.Stdenv.clock env in
+    let auth = Server.Auth.create ~store:st ~password:"" ~api_tokens:[] in
+    let ok = function Ok v -> v | Error e -> Alcotest.fail e in
+    let err r = match r with Error _ -> true | Ok _ -> false in
+    let ann = ok (Server.Auth.setup ~clock auth ~code:(Server.Auth.setup_code auth)
+                    ~name:"ann" ~password:"password1" ~confirm:"password1") in
+    let add role name = ok (Server.Auth.add_user auth ann ~name ~role ~password:"password1") in
+    let bob_id = add Role.Admin "bob" and dee = add Role.Admin "dee" and cy = add Role.Reader "cy" in
+    let bob = { Server.Auth.id = bob_id; name = "bob"; role = Role.Admin } in
+    (* an admin manages readers ... *)
+    let eve = ok (Server.Auth.add_user auth bob ~name:"eve" ~role:Role.Reader ~password:"password1") in
+    ok (Server.Auth.reset_password auth bob ~id:cy ~password:"password9");
+    ok (Server.Auth.delete_user auth bob ~id:eve);
+    ignore (ok (Server.Auth.create_invite auth bob ~role:Role.Reader));
+    (* ... and no one above *)
+    check Alcotest.bool "no admin accounts" true (err (Server.Auth.add_user auth bob ~name:"fay" ~role:Role.Admin ~password:"password1"));
+    check Alcotest.bool "no admin invites" true (err (Server.Auth.create_invite auth bob ~role:Role.Admin));
+    check Alcotest.bool "no promoting" true (err (Server.Auth.set_role auth bob ~id:cy ~role:Role.Admin));
+    check Alcotest.bool "not another admin" true (err (Server.Auth.delete_user auth bob ~id:dee));
+    check Alcotest.bool "nor its password" true (err (Server.Auth.reset_password auth bob ~id:dee ~password:"password9"));
+    check Alcotest.bool "not the owner" true (err (Server.Auth.set_role auth bob ~id:ann.id ~role:Role.Reader));
+    check Alcotest.bool "not itself" true (err (Server.Auth.set_role auth bob ~id:bob_id ~role:Role.Owner));
+    (* the owner manages anyone; an owner stays *)
+    check Alcotest.bool "last owner stays one" true (err (Server.Auth.set_role auth ann ~id:ann.id ~role:Role.Admin));
+    check Alcotest.bool "last owner stays" true (err (Server.Auth.delete_user auth ann ~id:ann.id));
+    ok (Server.Auth.set_role auth ann ~id:bob_id ~role:Role.Owner);
+    ok (Server.Auth.set_role auth ann ~id:ann.id ~role:Role.Admin);
+    ok (Server.Auth.delete_user auth { bob with role = Role.Owner } ~id:dee)));
+
+  case "the --admin-password account is an owner" (fun () -> with_store (fun st ->
     let clock = Eio.Stdenv.clock env in
     let auth = Server.Auth.create ~store:st ~password:"from-the-flag" ~api_tokens:[] in
-    check Alcotest.bool "an admin exists" true (Server.Auth.has_users auth);
-    (match Server.Auth.login ~clock auth ~name:"admin" ~password:"from-the-flag" with
-     | Ok w -> check Alcotest.int "stored nowhere" 0 w.id
-     | Error _ -> Alcotest.fail "sign in");
+    check Alcotest.bool "an owner exists" true (Server.Auth.has_users auth);
+    let owner = match Server.Auth.login ~clock auth ~name:"admin" ~password:"from-the-flag" with
+      | Ok w -> check Alcotest.int "stored nowhere" 0 w.id; w
+      | Error _ -> Alcotest.fail "sign in" in
+    check Alcotest.bool "owner" true (owner.role = Role.Owner);
+    check Alcotest.bool "manages admins" true
+      (Result.is_ok (Server.Auth.add_user auth owner ~name:"bob" ~role:Role.Admin ~password:"password1"));
     check Alcotest.bool "its name is taken" true
-      (Result.is_error (Server.Auth.add_user auth ~name:"Admin" ~role:Role.Reader ~password:"password1"));
+      (Result.is_error (Server.Auth.add_user auth owner ~name:"Admin" ~role:Role.Reader ~password:"password1"));
     check Alcotest.bool "password not changed here" true
-      (Result.is_error (Server.Auth.change_password ~clock auth
-         { Server.Auth.id = 0; name = "admin"; role = Role.Admin } ~session:None
+      (Result.is_error (Server.Auth.change_password ~clock auth owner ~session:None
          ~current:"from-the-flag" ~password:"password2" ~confirm:"password2"))));
 ]
 

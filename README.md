@@ -199,31 +199,37 @@ silently. On Ollama set `OLLAMA_CONTEXT_LENGTH=8192` (or `PARAMETER num_ctx
 
 ## Access
 
-There are two kinds of account. **Admins** have the admin panel: the
-pipeline, sources, and users. **Readers** read the feed. Everyone has a
-profile page, `/profile`, where they change their own password.
+There are three kinds of account:
+- **Owner:** can do everything, including managing admins.
+- **Admin:** has the admin panel (the pipeline, sources and users), but on
+  the Users tab manages readers only. An admin can't add, invite, promote,
+  demote, reset or delete an admin or an owner, so admins can't remove each
+  other.
+- **Reader:** reads the feed.
+
+Everyone has a profile page, `/profile`, where they change their own password.
 
 The feed is public unless you start dwitter with `--private`. Then only
 signed-in users can see it; everyone else is sent to the sign-in page.
 
-The first admin is created on your first visit to `/admin`. To prove you run
-the server, that page asks for a setup code printed in dwitter's log at
-startup:
+The owner is created on your first visit to `/admin`. To prove you run the
+server, that page asks for a setup code printed in dwitter's log at startup:
 
 ```
 No admin yet: open http://localhost:8080/admin and enter setup code 4fc09c1893c9
 ```
 
-After that, admins manage accounts on the **Users** tab. They can add someone
-with a temporary password, or create an invite link: a one-time link, valid
-for a week, where the person chooses their own name and password. Admins can
-also change roles, set a forgotten password, or delete an account. There is
-always at least one admin left. Changing or resetting a password signs that
-account out of its other sessions.
+After that, accounts are managed on the **Users** tab. You can add someone with
+a temporary password, or create an invite link: a one-time link, valid for a
+week, where the person chooses their own name and password. Invites give the
+reader or admin role; an owner is made by promoting an account. You can also
+change roles, set a forgotten password, or delete an account. There is always
+at least one owner left. Changing or resetting a password signs that account
+out of its other sessions.
 
-`--admin-password` adds a built-in admin named `admin` whose password is the
-flag's value. It is stored nowhere, so it always works, even if the database's
-accounts are lost.
+`--admin-password` adds a built-in owner named `admin` whose password is the
+flag's value. It is stored nowhere, so it always works, even if the
+database's accounts are lost.
 
 Passwords are stored hashed (PBKDF2-SHA256). Signing in gives the browser a
 session cookie (`HttpOnly`, `SameSite=Strict`, and `Secure` behind an HTTPS
@@ -231,7 +237,7 @@ proxy) that expires after 24 hours. Failed sign-ins are slowed to about one a
 second.
 
 Bots use a bearer token instead (`Authorization: Bearer <token>`), with an
-admin's rights. Put tokens in a file, one per line — `#` comments are
+admin's rights, not an owner's. Put tokens in a file, one per line — `#` comments are
 allowed, handy for noting which bot has which — and pass it with
 `--api-tokens-file`. Tokens need at least 32 characters; `openssl rand -hex 32`
 makes one. Outside localhost, put dwitter behind a TLS proxy, with response

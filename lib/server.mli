@@ -22,7 +22,7 @@ val broadcast_item : broker -> Store.t -> item_type:string -> int -> unit
 module Auth : sig
   type t
 
-  (* id 0: the --admin-password admin; -1: a bot's API token *)
+  (* id 0: the --admin-password owner; -1: a bot's API token (admin) *)
   type who = { id : int; name : string; role : Role.t }
 
   val create : store:Store.t -> password:string -> api_tokens:string list -> t
@@ -34,14 +34,16 @@ module Auth : sig
   val setup :
     clock:_ Eio.Time.clock -> t -> code:string -> name:string -> password:string -> confirm:string ->
     (who, string) result
-  val add_user : t -> name:string -> role:Role.t -> password:string -> (int, string) result
+  (* [actor] is who acts: accounts are managed downwards (Role.may_manage) *)
+  val add_user : t -> who -> name:string -> role:Role.t -> password:string -> (int, string) result
   val change_password :
     clock:_ Eio.Time.clock -> t -> who -> session:string option ->
     current:string -> password:string -> confirm:string -> (unit, string) result
-  val reset_password : t -> id:int -> password:string -> (unit, string) result
-  val set_role       : t -> id:int -> role:Role.t -> (unit, string) result
-  val delete_user    : t -> id:int -> (unit, string) result
-  val create_invite  : t -> role:Role.t -> string   (* the link's token *)
+  val reset_password : t -> who -> id:int -> password:string -> (unit, string) result
+  val set_role       : t -> who -> id:int -> role:Role.t -> (unit, string) result
+  val delete_user    : t -> who -> id:int -> (unit, string) result
+  val create_invite  : t -> who -> role:Role.t -> (string, string) result   (* the link's token *)
+  val delete_invite  : t -> who -> id:int -> (unit, string) result
   val accept_invite  :
     t -> token:string -> name:string -> password:string -> confirm:string -> (who, string) result
   val start_session  : t -> who -> string

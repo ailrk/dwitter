@@ -74,12 +74,15 @@ module Boost : sig
   val to_string : t -> string
 end
 
-(* What a user account may do: an admin runs the instance (the admin panel,
-   users); a reader reads the feed. *)
+(* What a user account may do.  Owners and admins run the instance (the
+   admin panel); readers read the feed.  Accounts are managed downwards: an
+   owner manages anyone, an admin only readers. *)
 module Role : sig
-  type t = Admin | Reader
-  val to_string : t -> string
-  val of_string : string -> t option
+  type t = Owner | Admin | Reader
+  val to_string     : t -> string
+  val of_string     : string -> t option
+  val runs_instance : t -> bool        (* the admin panel *)
+  val may_manage    : t -> t -> bool   (* [may_manage actor role]: create, change, delete such accounts *)
 end
 
 (* Admin actions, sent by the server and handled by the pipeline as soon as
