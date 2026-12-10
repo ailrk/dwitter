@@ -1,6 +1,8 @@
 (lang dune 3.14)
 (name dwitter)
+(version 0.1.0)
 (generate_opam_files true)
+(source (github ailrk/dwitter))
 
 (authors "Ailrk")
 (maintainers "jimmy123good@gmail.com")

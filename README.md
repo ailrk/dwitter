@@ -81,6 +81,7 @@ Every option can be a flag or an environment variable; the flag wins.
 | `--serve` | `DWITTER_SERVE` | — | Serve only: no pipeline, no LLM |
 | `--paused` | — | — | Start with the pipeline paused |
 | `--debug <file>` | — | — | Run one file through every step and exit |
+| `--version` | — | — | Print the version and exit |
 | — | `DWITTER_LLM_API_KEY` | — | Sent as a bearer token to every LLM backend |
 
 A bad value, an unknown option or a source configured twice stops dwitter at

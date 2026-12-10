@@ -1,6 +1,6 @@
 (library
  (name dwitter)
- (modules web_assets watcher source generate http_client http_server s3 task ocr llm html_text feed pipeline poster server store types util)
+ (modules version web_assets watcher source generate http_client http_server s3 task ocr llm html_text feed pipeline poster server store types util)
  (libraries
   eio
   eio.unix
@@ -11,6 +11,11 @@
   cstruct
   sqlite3
   str))
+
+; The version, from dune-project.
+(rule
+ (target version.ml)
+ (action (with-stdout-to %{target} (echo "let version = \"%{version:dwitter}\"\n"))))
 
 ; The web UI, compiled in: js/dist as an OCaml module (see tools/embed_dir.ml).
 (rule

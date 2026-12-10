@@ -119,6 +119,7 @@ let () = Arg.parse [
   flag "--paused"           (Arg.Unit   (fun () -> paused_ref         := true)) " Start with pipeline paused";
   flag "--serve"            (Arg.Unit   (fun () -> serve_ref          := true)) " Serve-only mode: no pipeline [DWITTER_SERVE]";
   flag "--debug"            (Arg.String (fun v -> debug_path_ref      := v)) " Debug a single PDF and exit";
+  flag "--version"          (Arg.Unit   (fun () -> print_endline ("dwitter " ^ Version.version); exit 0)) " Print the version and exit";
 ] (fun _ -> ())
   ("dwitter [options]\n\
     Sources (--source / DWITTER_SOURCES):\n" ^ Source.usage ())
@@ -212,6 +213,7 @@ let () = Eio_main.run @@ fun env ->
   Eio.Switch.run @@ fun sw ->
   let is_debug = !debug_path_ref <> "" in
 
+  Printf.printf "dwitter %s\n%!" Version.version;
   let llm_backends =
     let from_env = parse_llm_backends (getenv "DWITTER_LLM_BACKENDS" "") in
     let from_cli = !llm_backends_ref in

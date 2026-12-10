@@ -45,7 +45,8 @@
 
         packages.default = ocamlPkgs.buildDunePackage {
           pname   = "dwitter";
-          version = "0.1.0";
+          version = builtins.head   # one place for the version: dune-project
+            (builtins.match ".*\\(version ([^)]+)\\).*" (builtins.readFile ./dune-project));
           src     = ./.;
           buildInputs = with ocamlPkgs; [
             eio eio_main
