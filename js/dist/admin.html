@@ -119,6 +119,8 @@ header h1 {
   cursor: pointer;
 }
 .dweet-source:hover { color: #666; }
+.dweet-source .from { text-transform: none; letter-spacing: 0; color: #bbb; }
+.dweet-source .from:hover { color: #666; }
 
 .dweet-content {
   font-size: 16px;
@@ -1098,10 +1100,11 @@ function showView(view) {
 
 // ---- Filters ----
 
-const filters = { type: null, tags: new Set(), docs: new Set() };
+const filters = { type: null, tags: new Set(), docs: new Set(), sources: new Set() };
 
 function hasActiveFilters() {
-  return filters.type !== null || filters.tags.size > 0 || filters.docs.size > 0;
+  return filters.type !== null || filters.tags.size > 0 || filters.docs.size > 0
+      || filters.sources.size > 0;
 }
 
 function filtersToQuery() {
@@ -1111,6 +1114,8 @@ function filtersToQuery() {
     params.push('tags=' + [...filters.tags].map(encodeURIComponent).join(','));
   if (filters.docs.size > 0)
     params.push('docs=' + [...filters.docs].map(encodeURIComponent).join(','));
+  // one source= per source: a feed's label is a URL and may hold commas
+  filters.sources.forEach(s => params.push('source=' + encodeURIComponent(s)));
   return params.length ? '&' + params.join('&') : '';
 }
 
@@ -1146,6 +1151,21 @@ function addDocFilter(doc) {
   resetFeed();
 }
 
+// Sources reach these from inline handlers as JSON strings (a label may
+// hold any quote).
+function addSourceFilter(label) {
+  if (filters.sources.has(label)) return;
+  filters.sources.add(label);
+  renderFilterBar();
+  resetFeed();
+}
+
+function removeSourceFilter(label) {
+  filters.sources.delete(label);
+  renderFilterBar();
+  resetFeed();
+}
+
 function removeTagFilter(tag) {
   filters.tags.delete(tag);
   renderFilterBar();
@@ -1162,6 +1182,7 @@ function clearFilters() {
   filters.type = null;
   filters.tags.clear();
   filters.docs.clear();
+  filters.sources.clear();
   renderFilterBar();
   resetFeed();
 }
@@ -1175,7 +1196,10 @@ function renderFilterBar() {
   const docChips = [...filters.docs].map(d =>
     `<span class="filter-chip">${esc(d)}<button class="chip-remove" onclick="removeDocFilter('${esc(d)}')">×</button></span>`
   );
-  document.getElementById('filter-chips').innerHTML = tagChips.concat(docChips).join('');
+  const sourceChips = [...filters.sources].map(s =>
+    `<span class="filter-chip">from ${esc(s)}<button class="chip-remove" onclick="removeSourceFilter(${esc(JSON.stringify(s))})">×</button></span>`
+  );
+  document.getElementById('filter-chips').innerHTML = tagChips.concat(docChips, sourceChips).join('');
   document.getElementById('filter-clear').style.display = hasActiveFilters() ? '' : 'none';
 }
 
@@ -1276,6 +1300,12 @@ function docPositionBar(pos) {
          `<div class="doc-position-fill" style="width:${pct}%"></div></div>`;
 }
 
+// "· label" after an item's documents, one per source; a click filters by it.
+function sourceLinks(labels) {
+  return labels.map(l =>
+    ` <span class="from" onclick="addSourceFilter(${esc(JSON.stringify(l))})">· ${esc(l)}</span>`).join('');
+}
+
 function renderDweet(d, prepend) {
   const el = document.createElement('div');
   el.className = 'dweet' + (prepend ? ' new-item' : '');
@@ -1288,7 +1318,7 @@ function renderDweet(d, prepend) {
     : '';
 
   el.innerHTML = `
-    ${src ? `<div class="dweet-source" onclick="addDocFilter('${esc(src)}')">${esc(src)}</div>` : ''}
+    ${src || d.source ? `<div class="dweet-source">${src ? `<span onclick="addDocFilter('${esc(src)}')">${esc(src)}</span>` : ''}${sourceLinks(d.source ? [d.source] : [])}</div>` : ''}
     <div class="dweet-content">${buildContentHtml(d.content)}</div>
     ${d.diagram ? `<div class="dweet-diagram"><div class="mermaid">${esc(d.diagram)}</div></div>` : ''}
     ${docPositionBar(d.doc_position)}
@@ -1319,7 +1349,7 @@ function renderSynthesis(s) {
 
   el.innerHTML = `
     <div class="synthesis-label">synthesis</div>
-    ${docsHtml ? `<div class="dweet-source">${docsHtml}</div>` : ''}
+    ${docsHtml ? `<div class="dweet-source">${docsHtml}${sourceLinks(s.sources || [])}</div>` : ''}
     <div class="dweet-content">${buildContentHtml(s.content)}</div>
     ${s.diagram ? `<div class="dweet-diagram"><div class="mermaid">${esc(s.diagram)}</div></div>` : ''}
     <div class="dweet-footer">
@@ -1393,6 +1423,7 @@ es.onmessage = e => {
   }
   if (currentView !== 'feed') return;
   if (filters.type && msg.type !== filters.type) return;
+  if (filters.sources.size && !(msg.sources || [msg.source]).some(l => filters.sources.has(l))) return;
   incoming.unshift(msg);
   incomingCount++;
   banner.textContent = `${incomingCount} new item${incomingCount !== 1 ? 's' : ''} — click to show`;
@@ -2265,8 +2296,8 @@ async function doFilterSearch(q) {
   } catch { drop.style.display = 'none'; }
 }
 
-function renderFilterSearchResults({docs, tags}, drop) {
-  if (!docs.length && !tags.length) {
+function renderFilterSearchResults({docs, tags, sources = []}, drop) {
+  if (!docs.length && !tags.length && !sources.length) {
     drop.innerHTML = '<div class="fsd-empty">no matches</div>';
     drop.style.display = '';
     return;
@@ -2277,6 +2308,12 @@ function renderFilterSearchResults({docs, tags}, drop) {
     docs.forEach(d => {
       const name = d.replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '');
       html += `<div class="fsd-item fsd-doc" onmousedown="addDocFilter('${esc(d)}');closeFilterSearch()">📄 ${esc(name)}</div>`;
+    });
+  }
+  if (sources.length) {
+    html += '<div class="fsd-section">sources</div>';
+    sources.forEach(s => {
+      html += `<div class="fsd-item fsd-doc" onmousedown="addSourceFilter(${esc(JSON.stringify(s))});closeFilterSearch()">📡 ${esc(s)}</div>`;
     });
   }
   if (tags.length) {

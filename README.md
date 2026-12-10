@@ -244,18 +244,21 @@ Every item looks the same wherever it appears:
 ```json
 {"type": "dweet", "id": 2873, "cursor": "1796757698.19188_d2873",
  "content": "...", "tags": ["..."], "created_at": 1796757698.19,
- "source_doc": "book.pdf", "doc_id": 329, "diagram": "...", "doc_position": 0.25}
+ "source_doc": "book.pdf", "doc_id": 329, "source": "papers",
+ "diagram": "...", "doc_position": 0.25}
 ```
 
-A synthesis has `source_docs` and `doc_ids` (lists) instead of `source_doc` and
-`doc_id`. The `cursor` marks the item's place in publishing order.
+A synthesis has `source_docs`, `doc_ids` and `sources` (lists) instead of
+`source_doc`, `doc_id` and `source`. A source is named the way readers see it,
+never by a server path: a folder by its last segment (`papers`), a bucket as
+`bucket/prefix`, a feed by its URL without the scheme. The `cursor` marks the item's place in publishing order.
 
 | Public | |
 |---|---|
-| `GET /api/feed` | Newest first; `limit` up to 100. `before=<cursor>` pages back, `after=<cursor>` returns what was published since, oldest first. Filters: `type=dweet\|synthesis`, `tags=a,b`, `docs=name,...` |
+| `GET /api/feed` | Newest first; `limit` up to 100. `before=<cursor>` pages back, `after=<cursor>` returns what was published since, oldest first. Filters: `type=dweet\|synthesis`, `tags=a,b`, `docs=name,...`, `source=NAME` (repeatable) |
 | `GET /api/item?type=&id=` | One item |
 | `GET /api/random` | A random item |
-| `GET /api/filter-search?q=` | Document names and tags matching `q` |
+| `GET /api/filter-search?q=` | Document names, tags and sources matching `q` |
 | `GET /api/stream` | Server-sent events: each new item, with its cursor as the event id |
 
 | Admin | |
