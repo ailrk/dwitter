@@ -425,16 +425,12 @@ let set_setting store key value =
 let added_sources store =
   query store "SELECT name, spec FROM sources ORDER BY added_at" (fun s -> (text_col s 0, text_col s 1))
 
-(* -> false if a source with that name was already added *)
 let add_source store ~name ~spec =
-  exec store "INSERT OR IGNORE INTO sources (name, spec, added_at) VALUES (?, ?, ?)"
-    ~args:[Text name; Text spec; Float (Unix.gettimeofday ())];
-  changes store > 0
+  exec store "INSERT OR REPLACE INTO sources (name, spec, added_at) VALUES (?, ?, ?)"
+    ~args:[Text name; Text spec; Float (Unix.gettimeofday ())]
 
-(* -> false if no source with that name was added *)
 let remove_source store ~name =
-  exec store "DELETE FROM sources WHERE name = ?" ~args:[Text name];
-  changes store > 0
+  exec store "DELETE FROM sources WHERE name = ?" ~args:[Text name]
 
 (* --- Source entries --- *)
 

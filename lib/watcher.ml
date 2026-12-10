@@ -113,7 +113,7 @@ let holders t hash =
 let status_of (src : Source.t) = {
   src_name = src.name; src_interval = src.poll_interval;
   src_keeps = src.on_disappear = Source.Keep;
-  src_entries = 0; src_last_ok = 0.0; src_error = "" }
+  src_entries = 0; src_last_ok = 0.0; src_error = ""; src_upload = src.upload }
 
 let create ~store ~sources ~status ~hooks =
   let t = { store; sources; hooks; status; runner = None; loops = Hashtbl.create 4;

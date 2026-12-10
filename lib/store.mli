@@ -42,8 +42,8 @@ val set_setting : t -> string -> string -> unit
 
 (* --- Sources added from the admin UI --- *)
 val added_sources : t -> (string * string) list          (* (name, spec), oldest first *)
-val add_source    : t -> name:string -> spec:string -> bool   (* false: already added *)
-val remove_source : t -> name:string -> bool                 (* false: not an added one *)
+val add_source    : t -> name:string -> spec:string -> unit
+val remove_source : t -> name:string -> unit
 
 (* --- Source entries --- *)
 type source_entry = {

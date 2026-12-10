@@ -27,17 +27,8 @@ type t = {
                                       objects and feed items appear complete. *)
   list_docs     : unit -> entry list;
   fetch_doc     : entry -> string; (* -> local path; raises on failure *)
-  upload        : (name:string -> ((string -> unit) -> unit) -> (unit, upload_error) result) option;
-                                   (* add a file from the admin UI: [upload ~name
-                                      body], where [body f] feeds its bytes to [f].
-                                      Never replaces an existing file; raises on
-                                      I/O errors.  None: the source takes no
-                                      uploads (a feed). *)
+  upload        : Types.upload option;   (* None: it takes no uploads (a feed) *)
 }
-
-and upload_error =
-  | Exists             (* a file with that name is already there *)
-  | Invalid of string  (* the name or kind of file isn't accepted *)
 
 (* A file name an upload may use: one path segment, no hidden file, nothing
    a shell or a file system would trip on. *)
@@ -49,10 +40,9 @@ let check_upload_name name =
   then Error "file name can't contain '/', '\\' or control characters"
   else Ok ()
 
-(* Write [body] to a hidden temp file in [dir] (folder listings skip
-   dotfiles), then give it its name with link(2), which fails if the name is
-   taken: a file being uploaded is never seen half-written, and an existing
-   file is never replaced.  -> the temp file's SHA-256 (hex) via [on_done]. *)
+(* Write an upload's [body] to a hidden temp file in [dir] (listings skip
+   dotfiles), so it is never seen half-written.  -> (temp file, its SHA-256
+   hex).  The caller gives it its name, and removes it. *)
 let spool ~dir body =
   let tmp = Filename.concat dir (".upload-" ^ Util.random_hex 6 ^ ".part") in
   match
@@ -68,7 +58,7 @@ let spool ~dir body =
 
 let upload_checked ~name f =
   match check_upload_name name with
-  | Error e -> Error (Invalid e)
+  | Error e -> Error (Types.Upload_invalid e)
   | Ok () -> f ()
 
 let local ~watch_dir ~poll_interval = {
@@ -93,13 +83,14 @@ let local ~watch_dir ~poll_interval = {
   fetch_doc = (fun e -> e.id);
   upload = Some (fun ~name body -> upload_checked ~name (fun () ->
     let final = Filename.concat watch_dir name in
-    if Sys.file_exists final then Error Exists
+    if Sys.file_exists final then Error Types.Upload_exists
     else
       let tmp, _ = spool ~dir:watch_dir body in
       Fun.protect ~finally:(fun () -> try Sys.remove tmp with Sys_error _ -> ()) (fun () ->
+        (* link(2) fails if the name was taken meanwhile: never a replace *)
         match Unix.link tmp final with
         | () -> Ok ()
-        | exception Unix.Unix_error (Unix.EEXIST, _, _) -> Error Exists)));
+        | exception Unix.Unix_error (Unix.EEXIST, _, _) -> Error Types.Upload_exists)));
 }
 
 (* S3 key -> local filename: replace '/' with '_' to avoid collisions *)
@@ -149,7 +140,7 @@ let s3 ~env ~s3_url ~bucket ~prefix ~region ~cache_dir ~poll_interval =
        under the prefix.  Only PDFs: the listing shows nothing else. *)
     upload = Some (fun ~name body -> upload_checked ~name (fun () ->
       if not (Filename.check_suffix name ".pdf") then
-        Error (Invalid "this bucket only watches .pdf files")
+        Error (Types.Upload_invalid "this bucket only watches .pdf files")
       else
         let key = if prefix = "" || prefix.[String.length prefix - 1] = '/'
           then prefix ^ name else prefix ^ "/" ^ name in
@@ -158,7 +149,7 @@ let s3 ~env ~s3_url ~bucket ~prefix ~region ~cache_dir ~poll_interval =
           match S3.put_object ~env ~base_url ~bucket ~key ~region ~access_key ~secret_key
                   ~src:tmp ~sha256 with
           | `Created -> Ok ()
-          | `Exists  -> Error Exists)));
+          | `Exists  -> Error Types.Upload_exists)));
   }
 
 (* --- RSS / Atom ---

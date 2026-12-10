@@ -142,10 +142,10 @@ let sources env = [
     let send name data = up ~name (fun f -> f data; f "!") in
     check Alcotest.bool "stored" true (send "a.txt" "hello" = Ok ());
     check Alcotest.string "content" "hello!" (In_channel.with_open_bin (Filename.concat dir "a.txt") In_channel.input_all);
-    check Alcotest.bool "exists" true (send "a.txt" "other" = Error Source.Exists);
+    check Alcotest.bool "exists" true (send "a.txt" "other" = Error Upload_exists);
     check Alcotest.string "kept" "hello!" (In_channel.with_open_bin (Filename.concat dir "a.txt") In_channel.input_all);
     List.iter (fun name ->
-      check Alcotest.bool name true (match send name "x" with Error (Source.Invalid _) -> true | _ -> false))
+      check Alcotest.bool name true (match send name "x" with Error (Upload_invalid _) -> true | _ -> false))
       [""; ".hidden"; "../escape"; "a/b"; "tab\there"];
     check (Alcotest.list Alcotest.string) "no leftovers" ["a.txt"] (Array.to_list (Sys.readdir dir)));
 

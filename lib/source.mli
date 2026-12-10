@@ -29,17 +29,8 @@ type t = {
                                       objects and feed items appear complete. *)
   list_docs     : unit -> entry list;
   fetch_doc     : entry -> string; (* -> local path; raises on failure *)
-  upload        : (name:string -> ((string -> unit) -> unit) -> (unit, upload_error) result) option;
-                                   (* add a file from the admin UI: [upload ~name
-                                      body], where [body f] feeds its bytes to [f].
-                                      Never replaces an existing file; raises on
-                                      I/O errors.  None: the source takes no
-                                      uploads (a feed). *)
+  upload        : Types.upload option;   (* None: it takes no uploads (a feed) *)
 }
-
-and upload_error =
-  | Exists             (* a file with that name is already there *)
-  | Invalid of string  (* the name or kind of file isn't accepted *)
 
 (* Whether an upload may be called [name]. *)
 val check_upload_name : string -> (unit, string) result

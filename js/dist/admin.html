@@ -1908,7 +1908,7 @@ async function addFeed(e) {
     const data = await res.json();
     if (res.ok) {
       input.value = '';
-      setFeedMsg(`Added: ${data.items} item${data.items === 1 ? '' : 's'} in the feed now.`, 'ok');
+      setFeedMsg('Added. Its items show up below in a moment.', 'ok');
       setTimeout(loadSources, 500);
     } else setFeedMsg(data.error || 'failed', 'error');
   } catch { setFeedMsg('connection lost', 'error'); }

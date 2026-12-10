@@ -937,6 +937,27 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
     loop ()
   in
 
+  (* A source added from the admin UI (a feed).  It is listed once first, so
+     a link that isn't a feed is refused now rather than failing at every
+     poll; then watched, and stored to be watched again after a restart. *)
+  let add_source spec =
+    let ( let* ) = Result.bind in
+    let* src = Source.of_spec ~env ~data_dir:cfg.data_dir spec in
+    let* () =
+      if List.exists (fun (b : Source.t) -> b.name = src.name) (Watcher.sources watcher)
+      then Error "already watched" else Ok () in
+    let* () = match src.list_docs () with
+      | exception (Eio.Cancel.Cancelled _ as e) -> raise e
+      | exception exn ->
+        Error ("couldn't read it: " ^ (match exn with Failure m -> m | e -> Printexc.to_string e))
+      | [] -> Error "nothing found there: is it an RSS or Atom feed?"
+      | _ -> Ok () in
+    let* () = Watcher.add_source watcher src in
+    Store.add_source store ~name:src.name ~spec;
+    Gc.set_cache_dirs s.gc (cache_dirs (Watcher.sources watcher));
+    Ok src.name
+  in
+
   (* Admin actions, handled as they arrive — independent of the scan tick and
      of pause (pausing stops the runners, not bookkeeping). *)
   let handle_command (cmd : Types.command) =
@@ -948,16 +969,19 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
       if tasks <> [] then
         log ~log_fn "(dead-letter)" "retry"
           (Printf.sprintf "requeued %d failed tasks" (List.length tasks))
-    | Types.Add_source spec ->
-      (match Source.of_spec ~env ~data_dir:cfg.data_dir spec with
-       | Error e -> log ~log_fn "(admin)" "add source" ("ERROR: " ^ e)
-       | Ok src ->
-         (match Watcher.add_source watcher src with
-          | Ok () -> Gc.set_cache_dirs s.gc (cache_dirs (Watcher.sources watcher))
-          | Error e -> log ~log_fn "(admin)" "add source" ("ERROR: " ^ e)))
-    | Types.Remove_source name ->
-      if Watcher.remove_source watcher name then
-        Gc.set_cache_dirs s.gc (cache_dirs (Watcher.sources watcher))
+    | Types.Add_source (spec, reply) ->
+      (* its first listing is a network fetch: don't hold up other commands *)
+      Eio.Fiber.fork ~sw (fun () -> Eio.Promise.resolve reply (add_source spec))
+    | Types.Remove_source (name, reply) ->
+      Eio.Promise.resolve reply (
+        if not (List.mem_assoc name (Store.added_sources store)) then
+          Error "only sources added from the admin UI can be removed there"
+        else begin
+          ignore (Watcher.remove_source watcher name);
+          Store.remove_source store ~name;
+          Gc.set_cache_dirs s.gc (cache_dirs (Watcher.sources watcher));
+          Ok ()
+        end)
     | Types.Recompile_flagged ->
       List.iter (fun (doc_id, (doc : doc)) ->
         Store.set_needs_recompile store doc.hash false;

@@ -293,7 +293,7 @@ let () = Eio_main.run @@ fun env ->
     strategy = strategy_ref; llm_active_docs; llm_status = ref []; source_status = ref [];
   } in
 
-  let sources = if !serve_ref then [] else begin
+  if not !serve_ref then begin
     (* A spec that doesn't parse, or two sources with the same name, stop
        startup: watching less than configured must not go unnoticed. *)
     let specs = match !source_specs_ref with
@@ -316,7 +316,7 @@ let () = Eio_main.run @@ fun env ->
     let added = List.filter_map (fun (name, spec) ->
       if List.exists (fun (b : Source.t) -> b.name = name) sources then begin
         (* configured now: the command line owns it, the UI can't remove it *)
-        ignore (Store.remove_source store ~name);
+        Store.remove_source store ~name;
         None
       end
       else match Source.of_spec ~env:(env :> Eio_unix.Stdenv.base) ~data_dir:cfg.data_dir spec with
@@ -325,13 +325,10 @@ let () = Eio_main.run @@ fun env ->
           Some src
         | Error e -> Printf.eprintf "Warning: skipping added source %S: %s\n%!" spec e; None)
       (Store.added_sources store) in
-    sources @ added
-  end in
-  if not !serve_ref then
     Eio.Fiber.fork ~sw (fun () ->
       Pipeline.watch ~env ~sw ~cfg ~store ~on_dweet:(fun _ -> ()) ~on_synthesis
-        ~sources ~log_fn:push_log ctl)
-  else
+        ~sources:(sources @ added) ~log_fn:push_log ctl)
+  end else
     Printf.printf "Serve-only mode: pipeline disabled\n%!";
 
   let log = Pipeline.log ~log_fn:push_log in
@@ -343,7 +340,6 @@ let () = Eio_main.run @@ fun env ->
     web_dir = (if !web_dir_ref = "" then None else Some !web_dir_ref);
     auth = Server.Auth.create ~store:server_store ~password:!admin_password_ref
              ~api_tokens:(read_api_tokens !api_tokens_file_ref);
-    sources; data_dir = cfg.data_dir;
   } in
   admin_password_ref := "";
 

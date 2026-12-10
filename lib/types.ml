@@ -93,8 +93,10 @@ type command =
   | Set_boost   of int * Boost.t  (* doc id *)
   | Retry_failed of int option  (* doc id; None = every dead-lettered task *)
   | Recompile_flagged           (* a dweet was flagged: re-pass docs marked needs_recompile *)
-  | Add_source    of string     (* a spec the server checked and stored *)
-  | Remove_source of string     (* a source's name *)
+  | Add_source    of string * (string, string) result Eio.Promise.u
+      (* a spec from the admin UI: checked, watched and stored; -> its name *)
+  | Remove_source of string * (unit, string) result Eio.Promise.u
+      (* the name of a source added from the admin UI *)
 
 (* One pipeline log line, as fields: the terminal pads them into columns,
    the admin UI lays them out itself (a browser's CJK glyphs are not exactly
@@ -105,6 +107,15 @@ type log_entry = {
   log_msg : string;
 }
 
+(* Adding a file to a source from the admin UI: [upload ~name body], where
+   [body f] feeds the file's bytes to [f].  Never replaces an existing
+   file; raises on I/O errors. *)
+type upload_error =
+  | Upload_exists             (* a file with that name is already there *)
+  | Upload_invalid of string  (* the name or kind of file isn't accepted *)
+
+type upload = name:string -> ((string -> unit) -> unit) -> (unit, upload_error) result
+
 (* A configured source as the watcher last saw it, for the admin UI. *)
 type source_status = {
   src_name     : string;
@@ -113,6 +124,7 @@ type source_status = {
   src_entries  : int;            (* entries in its last successful listing *)
   src_last_ok  : float;          (* time of that listing; 0 = none yet *)
   src_error    : string;         (* "" when the last listing succeeded *)
+  src_upload   : upload option;  (* None: it takes no uploads (a feed) *)
 }
 
 (* Shared mutable state between the pipeline and server.
