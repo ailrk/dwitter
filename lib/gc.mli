@@ -10,6 +10,7 @@ type stats = {
   mutable files : int;   (* files and dirs deleted *)
   mutable bytes : int;
   mutable pages : int;   (* OCR page texts deleted *)
+  mutable db_bytes : int;  (* returned to the disk from the database file *)
 }
 
 type t

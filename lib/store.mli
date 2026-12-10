@@ -85,6 +85,12 @@ val entry_paths                  : t -> doc_hash -> string list
 val entry_owners                 : t -> (string * doc_hash) list
 val docs_with_pages              : t -> (int * doc_hash) list
 val delete_doc_pages             : t -> int -> int
+
+(* Free pages in the database file: (free, all).  [reclaim_free_space]
+   returns up to [max_pages] of them to the disk -> bytes returned (0 unless
+   the database is in incremental auto-vacuum mode, as new ones are). *)
+val db_pages                     : t -> int * int
+val reclaim_free_space           : t -> max_pages:int -> int
 val repair_lost_ocr_pages        : t -> int
 val delete_source_entries_except : t -> sources:string list -> unit
 

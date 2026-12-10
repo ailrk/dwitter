@@ -213,6 +213,11 @@ let exec_exn db sql =
 
 let open_db path =
   let db = Sqlite3.db_open path in
+  (* First, before anything writes the file: a new database is created in
+     incremental auto-vacuum mode, so the GC sweep can give free pages back
+     to the disk a little at a time ([reclaim_free_space]).  On an existing
+     one it only takes effect at the next VACUUM. *)
+  exec_exn db "PRAGMA auto_vacuum=INCREMENTAL";
   exec_exn db "PRAGMA journal_mode=WAL";
   exec_exn db "PRAGMA synchronous=NORMAL";
   exec_exn db "PRAGMA busy_timeout=5000";
@@ -548,6 +553,27 @@ let delete_doc_pages store doc_id =
   exec store "DELETE FROM doc_pages WHERE doc_id = ?" ~args:[Int doc_id];
   changes store
 
+
+(* --- Free space in the database file ---
+   Deleted rows leave free pages, which SQLite reuses but never returns to
+   the disk on its own.  In incremental auto-vacuum mode (new databases;
+   an existing one is switched by hand: PRAGMA auto_vacuum=INCREMENTAL;
+   VACUUM) they can be returned in small steps. *)
+
+(* (free pages, all pages) *)
+let db_pages store =
+  (count store "PRAGMA freelist_count", count store "PRAGMA page_count")
+
+(* Return up to [max_pages] free pages to the disk.  -> bytes returned; 0
+   unless the database is in incremental auto-vacuum mode. *)
+let reclaim_free_space store ~max_pages =
+  if count store "PRAGMA auto_vacuum" <> 2 then 0
+  else begin
+    let before, _ = db_pages store in
+    exec_exn store.db (Printf.sprintf "PRAGMA incremental_vacuum(%d)" max_pages);
+    let after, _ = db_pages store in
+    (before - after) * count store "PRAGMA page_size"
+  end
 
 (* Forget entries of sources that are no longer configured. *)
 let delete_source_entries_except store ~sources =

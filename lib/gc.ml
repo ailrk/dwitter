@@ -18,9 +18,10 @@ type stats = {
   mutable files : int;   (* files and dirs deleted *)
   mutable bytes : int;
   mutable pages : int;   (* OCR page texts deleted *)
+  mutable db_bytes : int;  (* returned to the disk from the database file *)
 }
 
-let zero () = { docs = 0; files = 0; bytes = 0; pages = 0 }
+let zero () = { docs = 0; files = 0; bytes = 0; pages = 0; db_bytes = 0 }
 
 type t = {
   store       : Store.t;
@@ -40,6 +41,7 @@ let set_cache_dirs t dirs = t.cache_dirs <- dirs
 let take_collected t =
   let c = { t.collected with docs = t.collected.docs } in
   t.collected.docs <- 0; t.collected.files <- 0; t.collected.bytes <- 0; t.collected.pages <- 0;
+  t.collected.db_bytes <- 0;
   c
 
 let in_cache_dirs t path =
@@ -101,4 +103,8 @@ let sweep t ~grace =
     List.iter (fun sub ->
       let p = Filename.concat root sub in
       if not (List.mem p t.cache_dirs) then drop st p) (ls root)) t.cache_roots;
+  (* the database file: once over a quarter of it is free, give some back
+     — 8 MB per sweep, a step of ~20 ms even when the file is fragmented *)
+  let free, all = Store.db_pages t.store in
+  if free * 4 > all then st.db_bytes <- Store.reclaim_free_space t.store ~max_pages:2048;
   st

@@ -45,6 +45,9 @@ task list as the roots: anything a task that can still run will read is
 kept. Page texts are also kept for a removed document's cancelled tasks, so
 a scan put back mid-OCR resumes where it stopped.
 
+Deleted rows leave free space in the database file. When more than a quarter
+of the file is free, each sweep gives up to 8 MB of it back to the disk.
+
 ## Quick start
 
 You need [Nix](https://nixos.org) (or OCaml 5 with opam, plus poppler-utils

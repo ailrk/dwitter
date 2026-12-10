@@ -292,6 +292,31 @@ let add_doc store name =
 let poi fact = { fact; why = "because"; hook = "why?"; tags = ["t"] }
 
 let store = [
+  case "free pages go back to the disk, a step at a time" (fun () ->
+    let dir = temp_dir "dwitter-store" in
+    let path = Filename.concat dir "test.db" in
+    let st = Store.open_db path in
+    let one sql = let r = ref "" in
+      ignore (Sqlite3.exec_not_null_no_headers st.db sql ~cb:(fun row -> r := row.(0))); !r in
+    check Alcotest.string "incremental" "2" (one "PRAGMA auto_vacuum");
+    let big = String.make 4000 'x' in
+    for i = 1 to 2000 do
+      Store.set_setting st (string_of_int i) big
+    done;
+    ignore (one "PRAGMA wal_checkpoint(TRUNCATE)");
+    let size () = (Unix.stat path).st_size in
+    let full = size () in
+    ignore (one "DELETE FROM settings");
+    let free, _ = Store.db_pages st in
+    check Alcotest.bool "pages freed" true (free > 1000);
+    let returned = Store.reclaim_free_space st ~max_pages:500 in
+    check Alcotest.int "a step" (500 * 4096) returned;
+    ignore (one "PRAGMA wal_checkpoint(TRUNCATE)");
+    check Alcotest.bool "file smaller" true (size () < full);
+    (* not in incremental mode: left alone *)
+    ignore (one "PRAGMA auto_vacuum=NONE"); ignore (one "VACUUM");
+    check Alcotest.int "none" 0 (Store.reclaim_free_space st ~max_pages:500));
+
   case "feed items carry their sources and filter by them" (fun () -> with_store (fun st ->
     let post source name =
       let hash = DocHash (Digest.to_hex (Digest.string name)) in
