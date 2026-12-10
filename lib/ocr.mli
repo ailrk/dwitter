@@ -19,3 +19,6 @@ val ocr_page :
 val looks_like_text : string -> bool
 val read_file_text  : env:Eio_unix.Stdenv.base -> string -> string
 val min_nonws       : int
+
+(* Programs run on PDFs that aren't on PATH, with the package each is in. *)
+val missing_tools   : unit -> (string * string) list

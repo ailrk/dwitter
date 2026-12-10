@@ -116,3 +116,20 @@ let read_file_text ~env path =
     Eio.Path.load Eio.Path.(Eio.Stdenv.fs env / path))
 
 let min_nonws = 300
+
+(* --- Required tools --- *)
+
+(* The programs run on PDFs, with the package each comes from. *)
+let required_tools = [
+  "pdftotext", "poppler-utils";
+  "pdfinfo",   "poppler-utils";
+  "mutool",    "mupdf";
+]
+
+let on_path prog =
+  let dirs = String.split_on_char ':' (Option.value ~default:"" (Sys.getenv_opt "PATH")) in
+  List.exists (fun d ->
+    d <> "" && (try Unix.access (Filename.concat d prog) [Unix.X_OK]; true
+                with Unix.Unix_error _ -> false)) dirs
+
+let missing_tools () = List.filter (fun (prog, _) -> not (on_path prog)) required_tools

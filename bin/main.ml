@@ -246,6 +246,18 @@ let () = Eio_main.run @@ fun env ->
     synthesize_prompt = read_prompt_file !synthesize_prompt_file Generate.default_synthesize_prompt;
   } in
 
+  (* Without these every PDF would fail, retried and set aside one by one:
+     say so once, now. *)
+  if not !serve_ref then begin
+    match Ocr.missing_tools () with
+    | [] -> ()
+    | missing ->
+      Printf.eprintf "Error: not found on PATH: %s\nInstall %s.\n%!"
+        (String.concat ", " (List.map fst missing))
+        (String.concat " and " (List.sort_uniq compare (List.map snd missing)));
+      exit 1
+  end;
+
   if is_debug then begin
     run_debug ~env ~cfg !debug_path_ref;
     exit 0
