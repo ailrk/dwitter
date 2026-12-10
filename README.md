@@ -323,4 +323,5 @@ python3 examples/bots/discord_bot.py
 ```
 
 `DWITTER_URL` (default `http://localhost:8080`) is where the bot reads from;
-`DWITTER_PUBLIC_URL` is used for the links it posts.
+`DWITTER_PUBLIC_URL` is used for the links it posts. With `--private`, give the bot one of
+your API tokens in `DWITTER_API_TOKEN`.

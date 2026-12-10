@@ -16,6 +16,7 @@ Environment:
                                                                     (required)
   DWITTER_URL          dwitter server            (default http://localhost:8080)
   DWITTER_PUBLIC_URL   base URL for item links   (default DWITTER_URL)
+  DWITTER_API_TOKEN    a token from --api-tokens-file, for a --private dwitter
   BOT_STATE_FILE       where the cursor is kept  (default ./discord_bot.cursor)
 
 Run:
@@ -33,6 +34,9 @@ import urllib.request
 
 DWITTER_URL = os.environ.get("DWITTER_URL", "http://localhost:8080").rstrip("/")
 PUBLIC_URL = os.environ.get("DWITTER_PUBLIC_URL", DWITTER_URL).rstrip("/")
+# a --private dwitter only answers those signed in: bots send an API token
+AUTH = ({"Authorization": "Bearer " + os.environ["DWITTER_API_TOKEN"]}
+        if os.environ.get("DWITTER_API_TOKEN") else {})
 STATE_FILE = os.environ.get("BOT_STATE_FILE", "discord_bot.cursor")
 
 # Discord's limits for one embed
@@ -67,7 +71,8 @@ def save_cursor(cursor):
 
 def newest_cursor():
     """Cursor of the newest item, so a first run starts from now."""
-    with urllib.request.urlopen(DWITTER_URL + "/api/feed?limit=1", timeout=30) as r:
+    req = urllib.request.Request(DWITTER_URL + "/api/feed?limit=1", headers=AUTH)
+    with urllib.request.urlopen(req, timeout=30) as r:
         items = json.load(r)
     return items[0]["cursor"] if items else None
 
@@ -148,7 +153,7 @@ def post(webhook, payload):
 
 def events(cursor):
     """Yield (event id, data) from /api/stream, resuming after [cursor]."""
-    headers = {"Accept": "text/event-stream"}
+    headers = {"Accept": "text/event-stream", **AUTH}
     if cursor:
         headers["Last-Event-ID"] = cursor
     req = urllib.request.Request(DWITTER_URL + "/api/stream", headers=headers)
