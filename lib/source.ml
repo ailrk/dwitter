@@ -160,7 +160,8 @@ let s3 ~env ~s3_url ~bucket ~prefix ~region ~cache_dir ~poll_interval =
    - the feed's own full text, when it carries enough of it;
    - otherwise the linked article, as text (a PDF link is saved as the PDF,
      for the usual extraction / OCR);
-   - otherwise (article unreachable: 403, 404, ...) the feed's summary.
+   - otherwise (article unreachable: 403, 404, ...) the feed's summary,
+     with a note saying why, which a too-short item's failure quotes.
    Items scrolling off the feed are kept ([Keep]): nothing was deleted. *)
 
 let feed_full_text_chars = 1500
@@ -182,9 +183,9 @@ let write_atomic path data =
 
 let rss ~env ~url ~poll_interval ~cache_dir =
   let items : (string, Feed.item) Hashtbl.t = Hashtbl.create 64 in
-  (* "# Title", then link and date (when known), then the text *)
-  let item_markdown (it : Feed.item) text =
-    let meta = String.concat "\n" (List.filter (( <> ) "") [it.link; it.date]) in
+  (* "# Title", then link, date and a note (when known), then the text *)
+  let item_markdown ?(note = "") (it : Feed.item) text =
+    let meta = String.concat "\n" (List.filter (( <> ) "") [it.link; it.date; note]) in
     String.concat "\n\n" (List.filter (( <> ) "") ["# " ^ it.title; meta; text]) ^ "\n" in
   (* (extension, file contents) for an item *)
   let item_file (it : Feed.item) =
@@ -198,8 +199,11 @@ let rss ~env ~url ~poll_interval ~cache_dir =
       if status = 200 && is_pdf then (".pdf", body)
       else if status = 200 then
         let page = Html_text.of_html body in
-        (".md", item_markdown it (if nonws page > nonws feed_text then page else feed_text))
-      else (".md", item_markdown it feed_text)
+        if nonws page > nonws feed_text then (".md", item_markdown it page)
+        else (".md", item_markdown it feed_text
+                       ~note:"(The linked page has no more text than the feed.)")
+      else (".md", item_markdown it feed_text
+                     ~note:(Printf.sprintf "(The linked article couldn't be read: HTTP %d.)" status))
   in
   {
     name          = "rss:" ^ url;

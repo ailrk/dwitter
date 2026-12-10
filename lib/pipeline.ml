@@ -490,7 +490,10 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
           Store.save_doc_text store doc.hash text "plaintext";
           enqueue_compile text "text file"
         end else
-          log doc.file_name "extract" "text file too short, skipping"
+          (* nothing to compile: say so, with what little there is *)
+          raise (Unusable_output (Printf.sprintf "too little text (%d characters, %d needed): %s"
+                   (Ocr.nonws text) Ocr.min_nonws
+                   (Util.clip 200 (String.concat " " (String.split_on_char '\n' (String.trim text))))))
       end else begin
         log doc.file_name "extract" "reading text...";
         let work_dir = Ocr.make_work_dir ~data_dir:cfg.data_dir doc.hash in

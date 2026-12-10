@@ -149,6 +149,24 @@ let sources env = [
       [""; ".hidden"; "../escape"; "a/b"; "tab\there"];
     check (Alcotest.list Alcotest.string) "no leftovers" ["a.txt"] (Array.to_list (Sys.readdir dir)));
 
+  case "a feed item whose article can't be read notes why" (fun () ->
+    let data_dir = temp_dir "dwitter-src" in
+    let port = 40000 + Random.int 10000 in
+    let feed = Printf.sprintf {|<?xml version="1.0"?><rss version="2.0"><channel><title>T</title>
+      <item><title>Blocked</title><guid>g1</guid><link>http://127.0.0.1:%d/article</link>
+      <description>Comments</description></item></channel></rss>|} port in
+    Eio.Switch.run @@ fun sw ->
+    Eio.Fiber.first
+      (fun () -> Http_server.run ~env ~sw ~port (fun flow (req : Http_server.request) ->
+         if req.path = "/feed" then Http_server.write_response flow 200 feed
+         else Http_server.write_response flow 403 "Forbidden"))
+      (fun () ->
+        let src = match Source.of_spec ~env ~data_dir (Printf.sprintf "rss:http://127.0.0.1:%d/feed" port) with
+          | Ok s -> s | Error e -> Alcotest.fail e in
+        let item = List.hd (src.list_docs ()) in
+        let text = In_channel.with_open_bin (src.fetch_doc item) In_channel.input_all in
+        check Alcotest.bool text true (Util.contains text "couldn't be read: HTTP 403")));
+
   case "a feed takes no uploads" (fun () ->
     let data_dir = temp_dir "dwitter-src" in
     check Alcotest.bool "none" true
@@ -552,6 +570,36 @@ let pipeline env ~port = [
     check Alcotest.int "POIs" 2 (count "SELECT COUNT(*) FROM pois");
     check Alcotest.int "text stored" 1 (count "SELECT COUNT(*) FROM doc_texts");
     check Alcotest.int "nothing failed" 0 (count "SELECT COUNT(*) FROM tasks WHERE status = 'failed'"));
+
+  case "a text too short to use fails, saying so" (fun () ->
+    let data_dir = temp_dir "dwitter-e2e" in
+    let docs = Filename.concat data_dir "docs" in
+    Sys.mkdir docs 0o755;
+    Out_channel.with_open_text (Filename.concat docs "short.txt") (fun oc -> output_string oc "Only a line.");
+    let cfg = test_cfg ~port ~data_dir in
+    let store = Store.open_db cfg.db_path in
+    let source = match Source.of_spec ~env ~data_dir ("dir:" ^ docs ^ "?interval=1") with
+      | Ok s -> s | Error e -> Alcotest.fail e in
+    let ctl = { paused = ref false; commands = Eio.Stream.create 16; strategy = ref Spread;
+                llm_active_docs = ref []; llm_status = ref []; source_status = ref [] } in
+    let clock = Eio.Stdenv.clock env in
+    let first sql = let r = ref None in
+      ignore (Sqlite3.exec_not_null_no_headers store.db sql ~cb:(fun row -> r := Some row.(0))); !r in
+    let error () = first "SELECT error FROM tasks WHERE status = 'failed'" in
+    let rec wait deadline =
+      if error () <> None then ()
+      else if Eio.Time.now clock > deadline then Alcotest.fail "not failed within 20 s"
+      else (Eio.Time.sleep clock 0.2; wait deadline) in
+    Eio.Switch.run (fun sw ->
+      Eio.Fiber.first
+        (fun () -> Pipeline.watch ~env ~sw ~cfg ~store ~on_dweet:ignore ~on_synthesis:ignore
+                     ~sources:[source] ~log_fn:ignore ctl)
+        (fun () -> wait (Eio.Time.now clock +. 20.)));
+    let e = Option.get (error ()) in
+    check Alcotest.bool ("reason: " ^ e) true
+      (Util.contains e "too little text" && Util.contains e "Only a line.");
+    check Alcotest.bool "doc failed" true
+      (first "SELECT status FROM docs" = Some "failed"));
 ]
 
 (* --- Watcher: sources added and removed while it runs --- *)
