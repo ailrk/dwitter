@@ -22,7 +22,8 @@ val get_object :
   unit
 
 (* Upload [src] as [key], only if no object has that key; [sha256] is the
-   file's SHA-256 hex.  Raises Failure on an error. *)
+   file's SHA-256 hex.  [`Refused]: S3's answer, described.  Raises if S3
+   can't be reached. *)
 val put_object :
   env:Eio_unix.Stdenv.base ->
   base_url:string option ->
@@ -33,4 +34,4 @@ val put_object :
   secret_key:string ->
   src:string ->
   sha256:string ->
-  [ `Created | `Exists ]
+  [ `Created | `Exists | `Refused of string ]

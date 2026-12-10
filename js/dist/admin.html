@@ -334,7 +334,7 @@ header h1 {
 .src-head .source-badge { font-size: 11px; }
 .src-msg { margin-top: 8px; min-height: 1em; }
 .src-state { margin-top: 6px; }
-.stat-row .src-state { margin-top: 0; white-space: nowrap; }
+.stat-row .src-state { margin-top: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 65%; }
 .src-msg.error, .src-state.error { color: #bf3a3a; }
 .src-msg.ok { color: #4a7a4a; }
 .src-head { display: flex; align-items: center; gap: 10px; }
@@ -1743,6 +1743,7 @@ function uploadOne(name, file, row) {
   const bar    = row.querySelector('.upload-bar');
   const end = (msg, ok) => {
     status.textContent = msg;
+    status.title = msg;   // the row is one line: the whole message on hover
     status.style.color = ok ? '#4a7a4a' : '#bf3a3a';
     bar.remove();
     if (ok) setTimeout(() => row.remove(), 15000);

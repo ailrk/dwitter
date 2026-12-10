@@ -167,6 +167,15 @@ let endpoint_host ~base_url ~bucket:_ ~region =
     let host = Printf.sprintf "s3.%s.amazonaws.com" region in
     (url, host)
 
+(* An S3 error response, readably: "AccessDenied: Access Denied (HTTP 403)",
+   from the <Code> and <Message> of its XML body; just the status when the
+   body is something else. *)
+let describe_error status body =
+  match extract_xml_all "Code" body, extract_xml_all "Message" body with
+  | c :: _, m :: _ -> Printf.sprintf "%s: %s (HTTP %d)" c m status
+  | c :: _, []     -> Printf.sprintf "%s (HTTP %d)" c status
+  | [], _          -> Printf.sprintf "HTTP %d" status
+
 (* --- Public API --- *)
 
 (* All (key, etag) pairs under [prefix], following continuation tokens.
@@ -186,8 +195,7 @@ let list_objects ~env ~base_url ~bucket ~prefix ~region ~access_key ~secret_key 
              |> String.concat "&" in
     match Http_client.get ~env ~base_url:url ~path:(path ^ "?" ^ qs) ~headers:hdrs with
     | (status, body) when status <> 200 ->
-      failwith (Printf.sprintf "S3 list %s/%s: HTTP %d %s" bucket prefix status
-        (if String.length body > 300 then String.sub body 0 300 else body))
+      failwith (Printf.sprintf "S3 list %s/%s: %s" bucket prefix (describe_error status body))
     | (_, body) ->
       let objs = extract_xml_all "Contents" body |> List.map (fun c ->
         (first (extract_xml_all "Key" c), first (extract_xml_all "ETag" c))) in
@@ -214,12 +222,13 @@ let get_object ~env ~base_url ~bucket ~key ~region ~access_key ~secret_key ~dest
   | exception e -> (try Sys.remove tmp with Sys_error _ -> ()); raise e
   | (200, _) -> Sys.rename tmp dest_path
   | (status, err) ->
-    failwith (Printf.sprintf "S3 get %s: HTTP %d %s" key status err)
+    failwith (Printf.sprintf "S3 get %s: %s" key (describe_error status err))
 
 (* Upload the local file [src] as [key], only if no object has that key
    (If-None-Match: *, which S3, R2 and MinIO honour): an upload never
    replaces an existing document.  [sha256]: the file's SHA-256 hex, which
-   signs the body.  Raises Failure on any other error. *)
+   signs the body.  [`Refused]: S3 said no (permissions, credentials, ...),
+   described.  Raises if S3 can't be reached. *)
 let put_object ~env ~base_url ~bucket ~key ~region ~access_key ~secret_key ~src ~sha256 =
   let (url, host) = endpoint_host ~base_url ~bucket ~region in
   let path = "/" ^ bucket ^ "/" ^ encode_key key in
@@ -230,4 +239,4 @@ let put_object ~env ~base_url ~bucket ~key ~region ~access_key ~secret_key ~src 
   match Http_client.put_file ~env ~base_url:url ~path ~headers:hdrs ~src with
   | (200 | 201), _ -> `Created
   | 412, _ -> `Exists
-  | status, err -> failwith (Printf.sprintf "S3 put %s: HTTP %d %s" key status err)
+  | status, err -> `Refused (describe_error status err)

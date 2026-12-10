@@ -100,6 +100,8 @@ type log_entry = {
 type upload_error =
   | Upload_exists             (* a file with that name is already there *)
   | Upload_invalid of string  (* the name or kind of file isn't accepted *)
+  | Upload_failed of string   (* the storage behind the source refused it or
+                                 couldn't be reached (a bucket) *)
 
 type upload = name:string -> ((string -> unit) -> unit) -> (unit, upload_error) result
 

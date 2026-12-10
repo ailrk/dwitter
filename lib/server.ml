@@ -624,10 +624,12 @@ let handle_upload (c : ctx) flow (req : Http_server.request) =
         Http_server.write_json flow 201 {|{"ok":true}|}
       | Error Upload_exists      -> json_error flow 409 (name ^ " already exists")
       | Error (Upload_invalid e) -> json_error flow 400 e
+      | Error (Upload_failed e)  -> json_error flow 502 e
       | exception (Eio.Cancel.Cancelled _ as e) -> raise e
       | exception exn ->
         Printf.eprintf "upload %s to %s: %s\n%!" name (q "source") (Printexc.to_string exn);
-        json_error flow 500 ("upload failed: " ^ Printexc.to_string exn)
+        json_error flow 500 ("upload failed: "
+                             ^ (match exn with Failure m -> m | e -> Printexc.to_string e))
 
 (* GET /api/sources: each source as /api/stats has it, plus whether the
    admin UI may remove it (it was added there). *)

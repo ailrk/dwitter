@@ -167,6 +167,33 @@ let sources env = [
         let text = In_channel.with_open_bin (src.fetch_doc item) In_channel.input_all in
         check Alcotest.bool text true (Util.contains text "couldn't be read: HTTP 403")));
 
+  case "a bucket refusing an upload says why" (fun () ->
+    let data_dir = temp_dir "dwitter-src" in
+    let port = 40000 + Random.int 10000 in
+    let bucket endpoint = match Source.of_spec ~env ~data_dir
+                                  ("s3://papers/inbox?region=r&endpoint=" ^ endpoint) with
+      | Ok { upload = Some up; _ } -> up | _ -> Alcotest.fail "no upload" in
+    let send up = up ~name:"a.pdf" (fun f -> f "%PDF-1.4 ...") in
+    Eio.Switch.run @@ fun sw ->
+    Eio.Fiber.first
+      (fun () -> Http_server.run ~env ~sw ~port (fun flow (req : Http_server.request) ->
+         req.read_body ignore;
+         Http_server.write_response flow 403
+           {|<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>|}))
+      (fun () ->
+        (match send (bucket (Printf.sprintf "http://127.0.0.1:%d" port)) with
+         | Error (Upload_failed m) ->
+           check Alcotest.string "refused" "the bucket refused it: AccessDenied: Access Denied (HTTP 403)" m
+         | _ -> Alcotest.fail "expected Upload_failed");
+        (* nothing listens on port 9 *)
+        check Alcotest.bool "unreachable" true
+          (match send (bucket "http://127.0.0.1:9") with
+           | Error (Upload_failed m) -> Util.contains m "couldn't reach the bucket"
+           | _ -> false);
+        check (Alcotest.list Alcotest.string) "staging cleaned up" []
+          (List.concat_map (fun d -> Array.to_list (Sys.readdir (Filename.concat (Filename.concat data_dir "s3") d)))
+             (Array.to_list (Sys.readdir (Filename.concat data_dir "s3"))))));
+
   case "a feed takes no uploads" (fun () ->
     let data_dir = temp_dir "dwitter-src" in
     check Alcotest.bool "none" true
