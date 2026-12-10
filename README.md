@@ -3,6 +3,8 @@
 A twitter for documents. Feed it PDFs and articles, and it turns them into a
 feed of short posts about what's interesting in them.
 
+[Website](https://ailrk.github.io/dwitter/)
+
 dwitter watches folders, S3 buckets and RSS/Atom feeds. For each document it
 extracts the text, has an LLM pick out points of interest, and writes a post
 for each one. Posts land in a SQLite database and are served through a small
