@@ -29,12 +29,11 @@ in {
     };
 
     llmBackends = lib.mkOption {
-      type        = lib.types.listOf lib.types.str;
-      default     = [ "http://localhost:11434/v1,qwen3.5:4b-q4_K_M,1" ];
-      example     = [ "http://gpu-a:8000/v1,Qwen/Qwen3-8B,4" "http://localhost:11434/v1,qwen3.5:4b-q4_K_M,1" ];
+      type        = lib.types.nonEmptyListOf lib.types.str;
+      example     = [ "http://localhost:11434/v1,qwen3.5:4b-q4_K_M,concurrency=2" "http://gpu-a:8000/v1,Qwen/Qwen3-8B,concurrency=4" ];
       description = ''
-        OpenAI-compatible endpoints as "base_url,model[,concurrency]".
-        Server-side settings (context length, reasoning mode, ...) are
+        OpenAI-compatible servers, each "base_url,model[,concurrency=N][,reasoning_effort=VALUE]"
+        (see the README).  Server-side settings (context length, ...) are
         configured on the server itself.
       '';
     };
