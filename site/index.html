@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>dwitter — a twitter for documents</title>
-<meta name="description" content="Feed dwitter PDFs and articles, and it turns them into a feed of short posts about what's interesting in them.">
+<title>dwitter — your reading list, as a feed</title>
+<meta name="description" content="The papers, books and articles you meant to read, turned into short posts you'll actually get through. Self-hosted, with the model you pick.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <style>
 :root {
@@ -167,10 +167,11 @@ footer a { color: var(--muted); }
 <main>
   <div class="wrap hero">
     <div>
-      <h1>A twitter for documents.</h1>
-      <p class="lede">Feed it PDFs and articles, and it turns them into a feed of
-        short posts about what's interesting in them. Self-hosted, and it works
-        with any OpenAI-compatible model, local or hosted.</p>
+      <h1>Your reading list, as a feed.</h1>
+      <p class="lede">The papers, books and articles you meant to read, turned into
+        short posts you'll actually get through. You choose what goes in; it runs on
+        your machine, with the model you pick. No engagement ranking, no ads, no one
+        else's agenda.</p>
       <div class="buttons">
         <a class="btn primary" href="#start">Get started</a>
         <a class="btn" href="https://github.com/ailrk/dwitter">View on GitHub</a>
@@ -233,16 +234,18 @@ footer a { color: var(--muted); }
 
   <section>
     <div class="wrap">
-      <div class="kicker">Features</div>
-      <h2>Small, self-contained, and hard to knock over.</h2>
+      <div class="kicker">Yours</div>
+      <h2>Your sources. Your model. Your server.</h2>
       <div class="features">
         <div class="feature">
-          <h3>Many sources</h3>
-          <p>Watch folders, S3-compatible buckets and RSS/Atom feeds, all at once.</p>
+          <h3>You pick the sources</h3>
+          <p>Folders, S3-compatible buckets and RSS/Atom feeds. Nothing goes in that you
+            didn't add.</p>
         </div>
         <div class="feature">
-          <h3>Any model</h3>
-          <p>Ollama, vLLM, llama.cpp or a hosted API. Spread work across several servers.</p>
+          <h3>Your model, your prompts</h3>
+          <p>Any OpenAI-compatible server, local or hosted. The prompts that decide
+            what's interesting are yours to read and replace.</p>
         </div>
         <div class="feature">
           <h3>Resumes anywhere</h3>
@@ -254,8 +257,9 @@ footer a { color: var(--muted); }
           <p>Renames and duplicates cost nothing: a document is its content, not its name.</p>
         </div>
         <div class="feature">
-          <h3>One binary</h3>
-          <p>The web UI is built in, and everything it keeps lives in one data directory.</p>
+          <h3>Runs on your machine</h3>
+          <p>One binary with the web UI built in, and everything in one data directory.
+            No account, no tracking.</p>
         </div>
         <div class="feature">
           <h3>Open APIs</h3>
