@@ -36,6 +36,25 @@ left off. A failed task is retried after 30 s, 5 min and 30 min, then set
 aside until you retry it from the admin panel. Waiting for an LLM server that
 is down doesn't count as a failure.
 
+### Cleanup
+
+Working on a document leaves things behind: downloaded copies, rendered
+pages, the text of each OCR'd page. dwitter keeps each one exactly as long
+as some task may still read it.
+
+It works like a tracing garbage collector, with the task list as its
+stack. Every task that can still run is a root: pending, running and failed
+tasks will run, cancelled ones (from a removed document) only if the
+document comes back. Each kind of task declares what it reads, and anything
+no root reaches is deleted, right after each task and in a sweep every
+minute.
+
+Cheap things, like downloads and page images, are kept only for tasks that
+will run, since they can be fetched or rendered again. Page texts cost a
+model call each, so they're kept for cancelled tasks too: remove a scan
+halfway through OCR, put it back, and it picks up where it stopped. Once a
+document's full text is stored, its page texts are no longer needed.
+
 ## Quick start
 
 You need [Nix](https://nixos.org) (or OCaml 5 with opam, plus `pdftotext` and
@@ -119,13 +138,9 @@ item's full content when the feed includes it, otherwise the linked article
 (or PDF). Items that fall off the feed are kept, and an item is fetched again
 only when the feed marks it as updated.
 
-dwitter never touches the files in your folders. What it downloads or
-renders goes to the data directory and is kept exactly as long as a task
-that can still run needs it: garbage collection traces what each pending,
-running, failed or cancelled task reads, right after every task and in a
-sweep every minute. Downloads and page images are re-created on demand, so
-they go as soon as no runnable task needs them; OCR page texts cost a model
-call each, so a removed document keeps them until it comes back.
+dwitter never touches the files in your folders. What it downloads goes to
+the data directory and is deleted once nothing needs it (see
+[Cleanup](#cleanup)).
 
 ### LLM backends
 
