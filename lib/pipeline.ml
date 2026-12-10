@@ -914,6 +914,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
   in
 
   (* Periodic sweep (see Gc): whatever collection right after tasks missed.
+     The first runs at startup, for what a crash or hard stop left behind.
      One log line per run that freed anything. *)
   let gc_interval = 60.0 and gc_grace = 120.0 in
   let gc_total = ref 0 in   (* bytes freed since start *)
@@ -933,8 +934,8 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
   in
   let gc_loop () =
     let rec loop () =
-      Eio.Time.sleep clock gc_interval;
       guarded "(gc)" sweep;
+      Eio.Time.sleep clock gc_interval;
       loop ()
     in
     loop ()
