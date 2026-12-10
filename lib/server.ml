@@ -164,7 +164,7 @@ module Auth = struct
        | None -> false)
     | _ -> false
 
-  let env_owner = { id = 0; name = "admin"; role = Role.Owner }
+  let env_owner = { id = 0; name = "owner"; role = Role.Owner }
   let bot       = { id = -1; name = "bot"; role = Role.Admin }
 
   let create ~store ~password ~api_tokens =
@@ -177,7 +177,7 @@ module Auth = struct
   let has_users t = t.env_hash <> None || Store.count_users t.store > 0
   let setup_code t = t.setup_code
   let who_of (u : Store.user) = { id = u.user_id; name = u.user_name; role = u.user_role }
-  let is_env_admin t name = t.env_hash <> None && String.lowercase_ascii name = "admin"
+  let is_env_owner t name = t.env_hash <> None && String.lowercase_ascii name = env_owner.name
 
   let start_session t (w : who) =
     let now = Unix.gettimeofday () in
@@ -227,7 +227,7 @@ module Auth = struct
     let ok c = match c with 'a'..'z' | 'A'..'Z' | '0'..'9' | '.' | '_' | '-' -> true | _ -> false in
     if name = "" || String.length name > 32 || not (String.for_all ok name) then
       Error "a name is 1 to 32 letters, digits, '.', '_' or '-'"
-    else if is_env_admin t name then Error "the name admin is the --admin-password account"
+    else if is_env_owner t name then Error "the name owner is the --admin-password account"
     else Ok ()
 
   let check_password ~password ~confirm =
@@ -239,7 +239,7 @@ module Auth = struct
   let login ~clock t ~name ~password =
     if not (has_users t) then Error `No_users
     else
-      let account = if is_env_admin t name then Option.map (fun h -> (env_owner, h)) t.env_hash
+      let account = if is_env_owner t name then Option.map (fun h -> (env_owner, h)) t.env_hash
         else Option.map (fun (u, h) -> (who_of u, h)) (Store.user_login t.store name) in
       guarded ~clock t (fun () -> match account with
         | Some (w, h) when matches h password -> Ok w

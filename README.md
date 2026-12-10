@@ -227,7 +227,7 @@ change roles, set a forgotten password, or delete an account. There is always
 at least one owner left. Changing or resetting a password signs that account
 out of its other sessions.
 
-`--admin-password` adds a built-in owner named `admin` whose password is the
+`--admin-password` adds a built-in owner named `owner` whose password is the
 flag's value. It is stored nowhere, so it always works, even if the
 database's accounts are lost.
 

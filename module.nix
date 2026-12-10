@@ -61,7 +61,7 @@ in {
       default     = null;
       description = ''
         File containing the password (plain text, one line) of a built-in
-        owner account named "admin", stored nowhere.  Without it, the owner
+        owner account named "owner", stored nowhere.  Without it, the owner
         account is created from /admin on first visit, with the setup code
         from the service's log (journalctl -u dwitter).
       '';

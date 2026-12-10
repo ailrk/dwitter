@@ -899,14 +899,14 @@ let accounts env = [
     let clock = Eio.Stdenv.clock env in
     let auth = Server.Auth.create ~store:st ~password:"from-the-flag" ~api_tokens:[] in
     check Alcotest.bool "an owner exists" true (Server.Auth.has_users auth);
-    let owner = match Server.Auth.login ~clock auth ~name:"admin" ~password:"from-the-flag" with
+    let owner = match Server.Auth.login ~clock auth ~name:"owner" ~password:"from-the-flag" with
       | Ok w -> check Alcotest.int "stored nowhere" 0 w.id; w
       | Error _ -> Alcotest.fail "sign in" in
     check Alcotest.bool "owner" true (owner.role = Role.Owner);
     check Alcotest.bool "manages admins" true
       (Result.is_ok (Server.Auth.add_user auth owner ~name:"bob" ~role:Role.Admin ~password:"password1"));
     check Alcotest.bool "its name is taken" true
-      (Result.is_error (Server.Auth.add_user auth owner ~name:"Admin" ~role:Role.Reader ~password:"password1"));
+      (Result.is_error (Server.Auth.add_user auth owner ~name:"Owner" ~role:Role.Reader ~password:"password1"));
     check Alcotest.bool "password not changed here" true
       (Result.is_error (Server.Auth.change_password ~clock auth owner ~session:None
          ~current:"from-the-flag" ~password:"password2" ~confirm:"password2"))));

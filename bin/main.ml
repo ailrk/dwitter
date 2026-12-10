@@ -107,7 +107,7 @@ let () = Arg.parse [
   flag "--source"           (Arg.String (fun v -> source_specs_ref := !source_specs_ref @ [v]))
     " Document source, repeatable [DWITTER_SOURCES, ';'-separated; default dir:DATA_DIR/docs]";
   flag "--web-dir"          (Arg.String (fun v -> web_dir_ref         := v)) " Serve the web UI from this directory instead of the copy built in, to work on it without rebuilding (e.g. js/dist) [DWITTER_WEB_DIR]";
-  flag "--admin-password"   (Arg.String (fun v -> admin_password_ref  := v)) " Password of a built-in admin account named admin, stored nowhere; without it, create the first admin from /admin [DWITTER_ADMIN_PASSWORD]";
+  flag "--admin-password"   (Arg.String (fun v -> admin_password_ref  := v)) " Password of a built-in owner account named owner, stored nowhere; without it, create the owner from /admin [DWITTER_ADMIN_PASSWORD]";
   flag "--api-tokens-file"  (Arg.String (fun v -> api_tokens_file_ref := v)) " File of bearer tokens for bots, one per line [DWITTER_API_TOKENS_FILE]";
   flag "--ocr-model"        (Arg.String (fun v -> ocr_model_ref       := v)) " Vision model for scanned PDFs [DWITTER_OCR_MODEL, default glm-ocr:latest]";
   flag "--local-concurrency" (Arg.Int   (fun v -> local_concurrency_ref := v)) " Parallel non-LLM tasks: text extraction, page rendering [DWITTER_LOCAL_CONCURRENCY, default 2]";

@@ -1937,7 +1937,7 @@ async function loadUsers() {
   let data;
   try { data = await fetch('/api/users').then(r => r.json()); } catch { return; }
   document.getElementById('users-list').innerHTML =
-    (data.admin_password_account ? `<div class="stat-row"><span class="stat-label">admin</span>
+    (data.admin_password_account ? `<div class="stat-row"><span class="stat-label">owner</span>
        <span class="src-state">owner · --admin-password</span></div>` : '') +
     data.users.map(u => `
       <div class="stat-row">
