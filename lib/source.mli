@@ -45,6 +45,7 @@ val cache_roots : data_dir:string -> string list
 val usage       : unit -> string
 val of_spec     : env:Eio_unix.Stdenv.base -> data_dir:string -> string -> (t, string) result
 
-(* A source's name as readers of the public feed see it: no server paths
-   ("dir:/srv/papers" -> "papers", "rss:https://x.org/feed" -> "x.org/feed"). *)
+(* A source's name as readers of the public feed see it, kind first, no
+   server paths ("dir:/srv/papers" -> "dir papers",
+   "rss:https://x.org/feed" -> "rss x.org/feed"). *)
 val label       : string -> string

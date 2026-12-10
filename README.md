@@ -244,14 +244,15 @@ Every item looks the same wherever it appears:
 ```json
 {"type": "dweet", "id": 2873, "cursor": "1796757698.19188_d2873",
  "content": "...", "tags": ["..."], "created_at": 1796757698.19,
- "source_doc": "book.pdf", "doc_id": 329, "source": "papers",
+ "source_doc": "book.pdf", "doc_id": 329, "source": "dir papers",
  "diagram": "...", "doc_position": 0.25}
 ```
 
 A synthesis has `source_docs`, `doc_ids` and `sources` (lists) instead of
-`source_doc`, `doc_id` and `source`. A source is named the way readers see it,
-never by a server path: a folder by its last segment (`papers`), a bucket as
-`bucket/prefix`, a feed by its URL without the scheme. The `cursor` marks the item's place in publishing order.
+`source_doc`, `doc_id` and `source`. A source is named the way readers see it:
+its kind, then never a server path but a folder's last segment (`dir papers`),
+a bucket's `bucket/prefix` (`s3 papers/inbox`), or a feed's URL without the
+scheme (`rss example.org/feed`). The `cursor` marks the item's place in publishing order.
 
 | Public | |
 |---|---|

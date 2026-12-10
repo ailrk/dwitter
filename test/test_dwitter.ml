@@ -310,8 +310,16 @@ let store = [
     check Alcotest.(list string) "one" ["b.txt"] (contents (feed ~sources:["rss:https://ex.org/feed?a=1,2"] ()));
     check Alcotest.(list string) "sources" ["dir:/srv/papers"]
       (List.concat_map (fun (i : Store.feed_item) -> if i.fi_content = "a.txt" then i.fi_sources else []) (feed ()));
-    check Alcotest.(list string) "labels hide paths" ["papers"; "ex.org/feed?a=1,2"]
-      (List.map Source.label ["dir:/srv/papers"; "rss:https://ex.org/feed?a=1,2"])));
+    check Alcotest.(list string) "labels hide paths" ["dir papers"; "rss ex.org/feed?a=1,2"]
+      (List.map Source.label ["dir:/srv/papers"; "rss:https://ex.org/feed?a=1,2"]);
+    (* searching for a kind finds every source of it, ahead of chance matches *)
+    post "rss:https://other.net/x" "c.txt";
+    post "dir:/srv/resources" "d.txt";
+    let hits q = (Store.search_filters st ~cache:(ref None) ~query:q).hit_sources in
+    check Alcotest.(list string) "rss first"
+      ["rss ex.org/feed?a=1,2"; "rss other.net/x"]
+      (List.sort compare (List.filteri (fun i _ -> i < 2) (hits "rss")));
+    check Alcotest.(list string) "dir" ["dir papers"; "dir resources"] (List.sort compare (hits "dir"))));
 
   case "settings" (fun () -> with_store (fun st ->
     check Alcotest.(option string) "unset" None (Store.get_setting st "k");

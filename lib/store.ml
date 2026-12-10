@@ -913,7 +913,7 @@ let search_filters store ~cache ~query =
       |> List.map snd
     in
     { hit_docs = top_n 15 all.hit_docs; hit_tags = top_n 15 all.hit_tags;
-      hit_sources = top_n 5 all.hit_sources }
+      hit_sources = top_n 15 all.hit_sources }
   end
 
 (* Names of the sources docs are in: for turning a label back into them. *)
