@@ -293,7 +293,7 @@ let () = Eio_main.run @@ fun env ->
     strategy = strategy_ref; llm_active_docs; llm_status = ref []; source_status = ref [];
   } in
 
-  if not !serve_ref then begin
+  let sources = if !serve_ref then [] else begin
     (* A spec that doesn't parse, or two sources with the same name, stop
        startup: watching less than configured must not go unnoticed. *)
     let specs = match !source_specs_ref with
@@ -311,10 +311,13 @@ let () = Eio_main.run @@ fun env ->
       Printf.printf "Source: %s  (every %.0fs%s)\n%!" src.name src.poll_interval
         (if src.on_disappear = Source.Keep then ", keeps items that leave the listing" else ""))
       sources;
+    sources
+  end in
+  if not !serve_ref then
     Eio.Fiber.fork ~sw (fun () ->
       Pipeline.watch ~env ~sw ~cfg ~store ~on_dweet:(fun _ -> ()) ~on_synthesis
         ~sources ~log_fn:push_log ctl)
-  end else
+  else
     Printf.printf "Serve-only mode: pipeline disabled\n%!";
 
   let log = Pipeline.log ~log_fn:push_log in
@@ -326,6 +329,7 @@ let () = Eio_main.run @@ fun env ->
     web_dir = (if !web_dir_ref = "" then None else Some !web_dir_ref);
     auth = Server.Auth.create ~store:server_store ~password:!admin_password_ref
              ~api_tokens:(read_api_tokens !api_tokens_file_ref);
+    sources;
   } in
   admin_password_ref := "";
 

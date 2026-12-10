@@ -20,6 +20,13 @@ val get_to_file :
   headers:(string * string) list ->
   dest:string ->
   int * string
+val put_file :
+  env:Eio_unix.Stdenv.base ->
+  base_url:string ->
+  path:string ->
+  headers:(string * string) list ->
+  src:string ->
+  int * string
 val fetch_url :
   env:Eio_unix.Stdenv.base ->
   ?headers:(string * string) list ->

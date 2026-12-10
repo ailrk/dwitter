@@ -19,12 +19,17 @@ let url_decode s =
   done;
   Buffer.contents buf
 
+(* A request's body is read before the handler runs ([body]) — except on
+   the routes [run]'s [streamed] picks (uploads), where [body] is "" and the
+   handler pulls it with [read_body], chunk by chunk, never all in memory. *)
 type request = {
-  meth    : string;
-  path    : string;
-  query   : (string * string) list;
-  headers : (string * string) list;
-  body    : string;
+  meth        : string;
+  path        : string;
+  query       : (string * string) list;
+  headers     : (string * string) list;
+  body        : string;
+  body_length : int;                            (* Content-Length; 0 if none *)
+  read_body   : (string -> unit) -> unit;      (* each chunk, in order *)
 }
 
 let content_type path =
@@ -72,8 +77,8 @@ let write_json flow status json =
 let write_redirect flow location =
   write_response flow 302 "" ~headers:["Location", location]
 
-(* Parse request line + headers + body from an incoming connection. *)
-let parse_request reader =
+(* Parse request line + headers from an incoming connection. *)
+let parse_head reader =
   let request_line = Eio.Buf_read.line reader in
   let parts = String.split_on_char ' ' (String.trim request_line) in
   let meth     = List.nth_opt parts 0 |> Option.value ~default:"GET" in
@@ -103,22 +108,41 @@ let parse_request reader =
       | [] -> read_headers acc
   in
   let headers = read_headers [] in
-  let body =
-    match List.assoc_opt "content-length" headers with
-    | Some n -> Eio.Buf_read.take (int_of_string (String.trim n)) reader
-    | None   -> ""
-  in
-  { meth; path; query; headers; body }
+  let body_length = match List.assoc_opt "content-length" headers with
+    | Some n -> (match int_of_string_opt (String.trim n) with
+        | Some n when n >= 0 -> n
+        | _ -> failwith "bad Content-Length")
+    | None -> 0 in
+  { meth; path; query; headers; body = ""; body_length; read_body = (fun _ -> ()) }
 
 (* A client gets this long to send its whole request (line, headers, body);
-   idle or trickling connections are dropped.  Responses — including
-   long-lived SSE streams — are not limited. *)
+   idle or trickling connections are dropped.  A streamed body instead gets
+   this long for each chunk.  Responses — including long-lived SSE streams —
+   are not limited. *)
 let request_timeout = 30.0
 
-let handle_connection ~clock handler flow =
+let chunk_size = 65536
+
+let handle_connection ~clock ~streamed handler flow =
   match
     let reader = Eio.Buf_read.of_flow flow ~max_size:(8 * 1024 * 1024) in
-    Eio.Time.with_timeout_exn clock request_timeout (fun () -> parse_request reader)
+    Eio.Time.with_timeout_exn clock request_timeout (fun () ->
+      let req = parse_head reader in
+      if streamed req.meth req.path then
+        let read_body f =
+          let rec go left =
+            if left > 0 then begin
+              let chunk = Eio.Time.with_timeout_exn clock request_timeout (fun () ->
+                Eio.Buf_read.ensure reader 1;
+                Eio.Buf_read.take (min left (min chunk_size (Eio.Buf_read.buffered_bytes reader))) reader) in
+              f chunk;
+              go (left - String.length chunk)
+            end in
+          go req.body_length in
+        { req with read_body }
+      else
+        let body = Eio.Buf_read.take req.body_length reader in
+        { req with body; read_body = (fun f -> if body <> "" then f body) })
   with
   | exception (Eio.Cancel.Cancelled _ as e) -> raise e
   | exception _  -> ()   (* bad request — just close *)
@@ -130,14 +154,14 @@ let handle_connection ~clock handler flow =
 
 (* accept_fork runs each connection in its own fiber and closes its socket
    when the handler returns or raises. *)
-let run ~env ~sw ~port handler =
+let run ?(streamed = fun _ _ -> false) ~env ~sw ~port handler =
   let net    = Eio.Stdenv.net env in
   let socket = Eio.Net.listen net ~sw ~reuse_addr:true ~backlog:128
     (`Tcp (Eio.Net.Ipaddr.V4.any, port))
   in
   let rec accept_loop () =
     Eio.Net.accept_fork ~sw socket ~on_error:ignore
-      (fun flow _addr -> handle_connection ~clock:(Eio.Stdenv.clock env) handler flow);
+      (fun flow _addr -> handle_connection ~clock:(Eio.Stdenv.clock env) ~streamed handler flow);
     accept_loop ()
   in
   accept_loop ()

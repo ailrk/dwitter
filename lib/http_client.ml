@@ -263,22 +263,31 @@ let line_splitter ~on_line =
 
 (* Send one request; hand the status and body stream to [k].
    Runs in its own switch so the connection is closed on return. *)
-let request ~env ?timeout ~meth (u : url) ~path ~headers ~body k =
+(* [body_file]: send that file's contents as the body (streamed, not read
+   into memory) instead of [body]. *)
+let request ~env ?timeout ?body_file ~meth (u : url) ~path ~headers ~body k =
   Eio.Switch.run @@ fun sw ->
   let run () =
     let flow = connect ~sw ~env u in
     let host_hdr =
       if (u.https && u.port = 443) || (not u.https && u.port = 80) then u.host
       else Printf.sprintf "%s:%d" u.host u.port in
+    let length = match body_file with
+      | Some f -> (Unix.stat f).st_size
+      | None   -> String.length body in
     let hdrs =
       [("Host", host_hdr); ("Connection", "close")]
-      @ (if body = "" && meth = "GET" then []
-         else [("Content-Length", string_of_int (String.length body))])
+      @ (if length = 0 && meth = "GET" then []
+         else [("Content-Length", string_of_int length)])
       @ headers in
-    let req =
-      Printf.sprintf "%s %s HTTP/1.1\r\n%s\r\n%s" meth path
-        (String.concat "" (List.map (fun (k, v) -> k ^ ": " ^ v ^ "\r\n") hdrs)) body in
-    Eio.Flow.copy_string req flow;
+    let head =
+      Printf.sprintf "%s %s HTTP/1.1\r\n%s\r\n" meth path
+        (String.concat "" (List.map (fun (k, v) -> k ^ ": " ^ v ^ "\r\n") hdrs)) in
+    Eio.Flow.copy_string head flow;
+    (match body_file with
+     | None   -> Eio.Flow.copy_string body flow
+     | Some f -> Eio.Path.with_open_in Eio.Path.(Eio.Stdenv.fs env / f)
+                   (fun src -> Eio.Flow.copy src flow));
     let reader = Eio.Buf_read.of_flow flow ~max_size:(256 * 1024 * 1024) in
     let status  = read_status reader in
     let chunked, length, resp_headers = parse_headers reader in
@@ -316,6 +325,12 @@ let get_to_file ~env ~base_url ~path ~headers ~dest =
           (fun out -> iter ~on_data:(fun d -> Eio.Flow.copy_string d out));
         (status, "")
       end)
+
+(* PUT the file [src] to [path] on [base_url]'s host, streamed.  Returns
+   (status, the start of the response body). *)
+let put_file ~env ~base_url ~path ~headers ~src =
+  request ~env ~timeout:3600.0 ~body_file:src ~meth:"PUT" (parse_url base_url) ~path ~headers ~body:""
+    (fun status _ iter -> (status, Util.utf8_prefix (collect iter) 300))
 
 (* --- Fetching arbitrary URLs (feeds, articles) --- *)
 

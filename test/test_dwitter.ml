@@ -133,6 +133,50 @@ let sources env = [
     List.iter (fun spec ->
       check Alcotest.bool spec true (Result.is_error (Source.of_spec ~env ~data_dir spec)))
       ["nope:x"; "dir:"; "dir:x?interval=0"; "dir:x?colour=red"; "s3://"; "rss:ftp://x"; "noscheme"]);
+
+  case "a folder takes uploads, never replacing a file" (fun () ->
+    let data_dir = temp_dir "dwitter-src" in
+    let dir = Filename.concat data_dir "papers" in
+    let up = match Source.of_spec ~env ~data_dir ("dir:" ^ dir) with
+      | Ok { upload = Some up; _ } -> up | _ -> Alcotest.fail "no upload" in
+    let send name data = up ~name (fun f -> f data; f "!") in
+    check Alcotest.bool "stored" true (send "a.txt" "hello" = Ok ());
+    check Alcotest.string "content" "hello!" (In_channel.with_open_bin (Filename.concat dir "a.txt") In_channel.input_all);
+    check Alcotest.bool "exists" true (send "a.txt" "other" = Error Source.Exists);
+    check Alcotest.string "kept" "hello!" (In_channel.with_open_bin (Filename.concat dir "a.txt") In_channel.input_all);
+    List.iter (fun name ->
+      check Alcotest.bool name true (match send name "x" with Error (Source.Invalid _) -> true | _ -> false))
+      [""; ".hidden"; "../escape"; "a/b"; "tab\there"];
+    check (Alcotest.list Alcotest.string) "no leftovers" ["a.txt"] (Array.to_list (Sys.readdir dir)));
+
+  case "a feed takes no uploads" (fun () ->
+    let data_dir = temp_dir "dwitter-src" in
+    check Alcotest.bool "none" true
+      (match Source.of_spec ~env ~data_dir "rss:https://example.org/feed" with
+       | Ok { upload = None; _ } -> true | _ -> false));
+]
+
+(* --- HTTP --- *)
+
+let http env ~port = [
+  case "a streamed body larger than the read buffer arrives whole" (fun () ->
+    let file = Filename.concat (temp_dir "dwitter-http") "big" in
+    let data = String.init (20 * 1024 * 1024) (fun i -> Char.chr (i * 7 mod 251)) in
+    Out_channel.with_open_bin file (fun oc -> Out_channel.output_string oc data);
+    let got = Buffer.create (String.length data) in
+    Eio.Switch.run @@ fun sw ->
+    Eio.Fiber.first
+      (fun () ->
+        Http_server.run ~env ~sw ~port ~streamed:(fun m _ -> m = "PUT")
+          (fun flow (req : Http_server.request) ->
+            req.read_body (Buffer.add_string got);
+            Http_server.write_json flow 201 "{}"))
+      (fun () ->
+        let status, _ = Http_client.put_file ~env ~base_url:(Printf.sprintf "http://127.0.0.1:%d" port)
+                          ~path:"/up" ~headers:[] ~src:file in
+        check Alcotest.int "status" 201 status;
+        check Alcotest.int "length" (String.length data) (Buffer.length got);
+        check Alcotest.bool "bytes" true (Buffer.contents got = data)));
 ]
 
 (* --- Store --- *)
@@ -470,6 +514,7 @@ let () =
         "task",     task;
         "config",   config;
         "sources",  sources env;
+        "http",     http env ~port:(port + 1);
         "store",    store;
         "liveness", liveness;
         "gc",       gc_tests;

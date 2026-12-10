@@ -41,14 +41,13 @@ let utc_datetime () =
 (* --- AWS Signature V4 --- *)
 
 (* Returns the Authorization header value for a request. *)
-let sign_v4 ~access_key ~secret_key ~region ~service
-    ~datetime ~method_ ~path ~query_params ~req_headers =
+let sign_v4 ?(payload_hash = sha256_hex "") ~access_key ~secret_key ~region ~service
+    ~datetime ~method_ ~path ~query_params ~req_headers () =
   let date = String.sub datetime 0 8 in
-  let empty_hash = sha256_hex "" in
   (* Canonical headers: sorted, lowercase name, trimmed value *)
   let all_headers =
     req_headers @
-    [("x-amz-content-sha256", empty_hash); ("x-amz-date", datetime)]
+    [("x-amz-content-sha256", payload_hash); ("x-amz-date", datetime)]
     |> List.map (fun (k, v) -> (String.lowercase_ascii k, String.trim v))
     |> List.sort (fun (a, _) (b, _) -> compare a b)
   in
@@ -65,7 +64,7 @@ let sign_v4 ~access_key ~secret_key ~region ~service
     |> String.concat "&"
   in
   let canonical_request = String.concat "\n"
-    [method_; path; canonical_qs; canonical_headers; signed_headers; empty_hash]
+    [method_; path; canonical_qs; canonical_headers; signed_headers; payload_hash]
   in
   let credential_scope =
     String.concat "/" [date; region; service; "aws4_request"]
@@ -86,12 +85,14 @@ let sign_v4 ~access_key ~secret_key ~region ~service
       access_key credential_scope signed_headers signature
   , all_headers )
 
-(* Build the full header list for an authenticated GET request. *)
-let auth_headers ~access_key ~secret_key ~region ~host ~datetime ~path ~query_params =
+(* Build the full header list for an authenticated request (GET unless
+   [method_] says otherwise; [payload_hash]: SHA-256 hex of the body). *)
+let auth_headers ?(method_ = "GET") ?payload_hash ?(extra = [])
+    ~access_key ~secret_key ~region ~host ~datetime ~path ~query_params () =
   let (auth, computed) =
-    sign_v4 ~access_key ~secret_key ~region ~service:"s3"
-      ~datetime ~method_:"GET" ~path ~query_params
-      ~req_headers:[("host", host)]
+    sign_v4 ?payload_hash ~access_key ~secret_key ~region ~service:"s3"
+      ~datetime ~method_ ~path ~query_params
+      ~req_headers:(("host", host) :: extra) ()
   in
   ("authorization", auth) :: computed
 
@@ -180,7 +181,7 @@ let list_objects ~env ~base_url ~bucket ~prefix ~region ~access_key ~secret_key 
              @ (match token with Some t -> [("continuation-token", t)] | None -> []) in
     let qp = List.sort compare qp in  (* SigV4 wants sorted query params *)
     let hdrs = auth_headers ~access_key ~secret_key ~region ~host
-                 ~datetime:(utc_datetime ()) ~path ~query_params:qp in
+                 ~datetime:(utc_datetime ()) ~path ~query_params:qp () in
     let qs = List.map (fun (k, v) -> url_encode k ^ "=" ^ url_encode v) qp
              |> String.concat "&" in
     match Http_client.get ~env ~base_url:url ~path:(path ^ "?" ^ qs) ~headers:hdrs with
@@ -205,7 +206,7 @@ let get_object ~env ~base_url ~bucket ~key ~region ~access_key ~secret_key ~dest
   let (url, host) = endpoint_host ~base_url ~bucket ~region in
   let path = "/" ^ bucket ^ "/" ^ encode_key key in
   let hdrs = auth_headers ~access_key ~secret_key ~region ~host ~datetime ~path
-               ~query_params:[] in
+               ~query_params:[] () in
   (* Stream into a .part file, then rename: a failed or truncated download
      never leaves a file that would later be mistaken for the object. *)
   let tmp = dest_path ^ ".part" in
@@ -214,3 +215,19 @@ let get_object ~env ~base_url ~bucket ~key ~region ~access_key ~secret_key ~dest
   | (200, _) -> Sys.rename tmp dest_path
   | (status, err) ->
     failwith (Printf.sprintf "S3 get %s: HTTP %d %s" key status err)
+
+(* Upload the local file [src] as [key], only if no object has that key
+   (If-None-Match: *, which S3, R2 and MinIO honour): an upload never
+   replaces an existing document.  [sha256]: the file's SHA-256 hex, which
+   signs the body.  Raises Failure on any other error. *)
+let put_object ~env ~base_url ~bucket ~key ~region ~access_key ~secret_key ~src ~sha256 =
+  let (url, host) = endpoint_host ~base_url ~bucket ~region in
+  let path = "/" ^ bucket ^ "/" ^ encode_key key in
+  let extra = [("if-none-match", "*")] in
+  let hdrs = auth_headers ~method_:"PUT" ~payload_hash:sha256 ~extra
+               ~access_key ~secret_key ~region ~host ~datetime:(utc_datetime ()) ~path
+               ~query_params:[] () in
+  match Http_client.put_file ~env ~base_url:url ~path ~headers:hdrs ~src with
+  | (200 | 201), _ -> `Created
+  | 412, _ -> `Exists
+  | status, err -> failwith (Printf.sprintf "S3 put %s: HTTP %d %s" key status err)

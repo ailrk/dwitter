@@ -27,7 +27,49 @@ type t = {
                                       objects and feed items appear complete. *)
   list_docs     : unit -> entry list;
   fetch_doc     : entry -> string; (* -> local path; raises on failure *)
+  upload        : (name:string -> ((string -> unit) -> unit) -> (unit, upload_error) result) option;
+                                   (* add a file from the admin UI: [upload ~name
+                                      body], where [body f] feeds its bytes to [f].
+                                      Never replaces an existing file; raises on
+                                      I/O errors.  None: the source takes no
+                                      uploads (a feed). *)
 }
+
+and upload_error =
+  | Exists             (* a file with that name is already there *)
+  | Invalid of string  (* the name or kind of file isn't accepted *)
+
+(* A file name an upload may use: one path segment, no hidden file, nothing
+   a shell or a file system would trip on. *)
+let check_upload_name name =
+  if name = "" then Error "empty file name"
+  else if String.length name > 200 then Error "file name too long (200 bytes at most)"
+  else if name.[0] = '.' then Error "file name can't start with '.'"
+  else if String.exists (fun c -> c = '/' || c = '\\' || Char.code c < 32 || c = '\127') name
+  then Error "file name can't contain '/', '\\' or control characters"
+  else Ok ()
+
+(* Write [body] to a hidden temp file in [dir] (folder listings skip
+   dotfiles), then give it its name with link(2), which fails if the name is
+   taken: a file being uploaded is never seen half-written, and an existing
+   file is never replaced.  -> the temp file's SHA-256 (hex) via [on_done]. *)
+let spool ~dir body =
+  let tmp = Filename.concat dir (".upload-" ^ Util.random_hex 6 ^ ".part") in
+  match
+    Out_channel.with_open_bin tmp (fun oc ->
+      let ctx = ref Digestif.SHA256.empty in
+      body (fun chunk ->
+        Out_channel.output_string oc chunk;
+        ctx := Digestif.SHA256.feed_string !ctx chunk);
+      Digestif.SHA256.(to_hex (get !ctx)))
+  with
+  | sha -> tmp, sha
+  | exception e -> (try Sys.remove tmp with Sys_error _ -> ()); raise e
+
+let upload_checked ~name f =
+  match check_upload_name name with
+  | Error e -> Error (Invalid e)
+  | Ok () -> f ()
 
 let local ~watch_dir ~poll_interval = {
   name          = "dir:" ^ watch_dir;
@@ -49,6 +91,15 @@ let local ~watch_dir ~poll_interval = {
            | _ -> None
            | exception Unix.Unix_error _ -> None));
   fetch_doc = (fun e -> e.id);
+  upload = Some (fun ~name body -> upload_checked ~name (fun () ->
+    let final = Filename.concat watch_dir name in
+    if Sys.file_exists final then Error Exists
+    else
+      let tmp, _ = spool ~dir:watch_dir body in
+      Fun.protect ~finally:(fun () -> try Sys.remove tmp with Sys_error _ -> ()) (fun () ->
+        match Unix.link tmp final with
+        | () -> Ok ()
+        | exception Unix.Unix_error (Unix.EEXIST, _, _) -> Error Exists)));
 }
 
 (* S3 key -> local filename: replace '/' with '_' to avoid collisions *)
@@ -94,6 +145,20 @@ let s3 ~env ~s3_url ~bucket ~prefix ~region ~cache_dir ~poll_interval =
         S3.get_object ~env ~base_url ~bucket ~key:e.id ~region ~access_key ~secret_key
           ~dest_path:local_path;
       local_path);
+    (* Staged in the cache dir (to sign the body with its hash), then PUT
+       under the prefix.  Only PDFs: the listing shows nothing else. *)
+    upload = Some (fun ~name body -> upload_checked ~name (fun () ->
+      if not (Filename.check_suffix name ".pdf") then
+        Error (Invalid "this bucket only watches .pdf files")
+      else
+        let key = if prefix = "" || prefix.[String.length prefix - 1] = '/'
+          then prefix ^ name else prefix ^ "/" ^ name in
+        let tmp, sha256 = spool ~dir:cache_dir body in
+        Fun.protect ~finally:(fun () -> try Sys.remove tmp with Sys_error _ -> ()) (fun () ->
+          match S3.put_object ~env ~base_url ~bucket ~key ~region ~access_key ~secret_key
+                  ~src:tmp ~sha256 with
+          | `Created -> Ok ()
+          | `Exists  -> Error Exists)));
   }
 
 (* --- RSS / Atom ---
@@ -173,6 +238,7 @@ let rss ~env ~url ~poll_interval ~cache_dir =
           let path = existing ext in
           write_atomic path data;
           path);
+    upload = None;   (* a feed's items come from the feed *)
   }
 
 (* --- Specs and the registry of source kinds ---

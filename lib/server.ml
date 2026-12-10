@@ -225,6 +225,7 @@ type ctx = {
   serve_mode   : bool;
   web_dir      : string option;   (* None: the copy built into the binary *)
   auth         : Auth.t;
+  sources      : Source.t list;   (* watched since startup: the ones taking uploads *)
 }
 
 let form_fields (req : Http_server.request) =
@@ -583,6 +584,39 @@ let handle_retry (c : ctx) flow (req : Http_server.request) =
   | Some _, Some id   -> send_command c flow (Types.Retry_failed (Some id))
   | Some _, None      -> Http_server.write_json flow 400 {|{"error":"bad id"}|}
 
+(* --- Sources --- *)
+
+let max_upload = 1 lsl 30   (* 1 GiB *)
+
+let json_error flow status msg =
+  Http_server.write_json flow status (Yojson.Basic.to_string (`Assoc [("error", `String msg)]))
+
+(* PUT /api/sources/upload?source=NAME&file=FILE_NAME, the file as the body
+   (streamed to its destination, never held in memory).  The watcher picks
+   the file up on its source's next listing. *)
+let handle_upload (c : ctx) flow (req : Http_server.request) =
+  let q k = Option.value ~default:"" (List.assoc_opt k req.query) in
+  match List.find_opt (fun (src : Source.t) -> src.name = q "source") c.sources with
+  | None -> json_error flow 404 "no such source"
+  | Some { upload = None; _ } -> json_error flow 400 "this source takes no uploads"
+  | Some { upload = Some upload; _ } ->
+    if not (List.mem_assoc "content-length" req.headers) then json_error flow 411 "Content-Length required"
+    else if req.body_length = 0 then json_error flow 400 "empty file"
+    else if req.body_length > max_upload then
+      json_error flow 413 (Printf.sprintf "file too large (%s at most)" (fmt_size max_upload))
+    else
+      let name = q "file" in
+      match upload ~name req.read_body with
+      | Ok () ->
+        Printf.printf "  uploaded %s to %s (%s)\n%!" name (q "source") (fmt_size req.body_length);
+        Http_server.write_json flow 201 {|{"ok":true}|}
+      | Error Source.Exists     -> json_error flow 409 (name ^ " already exists")
+      | Error (Source.Invalid e) -> json_error flow 400 e
+      | exception (Eio.Cancel.Cancelled _ as e) -> raise e
+      | exception exn ->
+        Printf.eprintf "upload %s to %s: %s\n%!" name (q "source") (Printexc.to_string exn);
+        json_error flow 500 ("upload failed: " ^ Printexc.to_string exn)
+
 let handle_filter_search ~store ~filter_cache flow (req : Http_server.request) =
   let q = List.assoc_opt "q" req.query |> Option.value ~default:"" in
   let (docs, tags) = Store.search_filters store ~cache:filter_cache ~query:q in
@@ -769,10 +803,11 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "POST", "/api/retry"        -> guard_api (fun () -> handle_retry c flow req)
   | "POST", "/api/flag"         -> guard_api (fun () -> handle_flag c       ~store:c.store flow req)
   | "POST", "/api/reset-feed"   -> guard_api (fun () -> handle_reset_feed   ~store:c.store flow)
+  | "PUT",  "/api/sources/upload" -> guard_api (fun () -> handle_upload c flow req)
   | "GET",  "/api/strategy"     -> guard_api (fun () -> handle_get_strategy ~strategy_ref:c.ctl.strategy flow)
   | "POST", "/api/strategy"     -> guard_api (fun () -> handle_set_strategy ~strategy_ref:c.ctl.strategy flow req)
   (* Anything else under /api is a JSON error, never a static file *)
-  | ("GET" | "POST"), path when String.starts_with ~prefix:"/api/" path ->
+  | ("GET" | "POST" | "PUT"), path when String.starts_with ~prefix:"/api/" path ->
     Http_server.write_json flow 404 {|{"error":"not found"}|}
   | _, path when String.starts_with ~prefix:"/api/" path ->
     Http_server.write_json flow 405 {|{"error":"method not allowed"}|}
@@ -800,3 +835,4 @@ let start ~env ~sw ~cfg (c : ctx) =
       cfg.port c.auth.setup_code;
   Printf.printf "Listening on http://localhost:%d\n%!" cfg.port;
   Http_server.run ~env ~sw ~port:cfg.port (make_handler ~env c)
+    ~streamed:(fun meth path -> meth = "PUT" && path = "/api/sources/upload")
