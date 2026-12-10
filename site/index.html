@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>dwitter — a twitter for documents</title>
 <meta name="description" content="Feed dwitter PDFs and articles, and it turns them into a feed of short posts about what's interesting in them.">
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%233a3028'/><text x='16' y='23' font-family='Georgia,serif' font-size='20' font-weight='700' fill='%23f7f4ef' text-anchor='middle'>d</text></svg>">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
 <style>
 :root {
   --paper: #f7f4ef;
@@ -88,9 +88,6 @@ nav a:hover { color: var(--ink); }
   padding: 12px 20px; border-bottom: 1px solid var(--line);
   font-weight: 700; font-size: 18px; letter-spacing: -.4px;
 }
-.live { font-family: var(--sans); font-size: 12px; font-weight: 500; color: var(--accent); display: flex; align-items: center; gap: 6px; }
-.live::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: pulse 2s infinite; }
-@keyframes pulse { 50% { opacity: .3; } }
 .dweet { padding: 20px 20px 16px; border-bottom: 1px solid var(--line); }
 .dweet:last-child { border-bottom: 0; }
 .src {
@@ -181,7 +178,7 @@ footer a { color: var(--muted); }
     </div>
 
     <div class="feed" aria-label="Example feed">
-      <div class="feed-head">dwitter <span class="live">live</span></div>
+      <div class="feed-head">dwitter</div>
       <article class="dweet">
         <div class="src">On the Origin of Species.pdf</div>
         <p>Before publishing his theory, Darwin spent <strong>eight years on barnacles</strong>.

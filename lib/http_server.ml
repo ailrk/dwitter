@@ -37,6 +37,7 @@ let content_type path =
   | ".woff"  -> "font/woff"
   | ".woff2" -> "font/woff2"
   | ".ttf"   -> "font/ttf"
+  | ".svg"   -> "image/svg+xml"
   | _        -> "application/octet-stream"
 
 let write_response ?(headers = []) flow status body =
