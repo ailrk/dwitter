@@ -315,10 +315,13 @@ let store = [
     (* searching for a kind finds every source of it, ahead of chance matches *)
     post "rss:https://other.net/x" "c.txt";
     post "dir:/srv/resources" "d.txt";
+    (* a feed whose docs have no posts yet is found too *)
+    Store.insert_doc st ~source:"rss:https://quiet.org/f"
+      { file_name = "q"; file_path = "/q"; hash = DocHash "quiet" };
     let hits q = (Store.search_filters st ~cache:(ref None) ~query:q).hit_sources in
     check Alcotest.(list string) "rss first"
-      ["rss ex.org/feed?a=1,2"; "rss other.net/x"]
-      (List.sort compare (List.filteri (fun i _ -> i < 2) (hits "rss")));
+      ["rss ex.org/feed?a=1,2"; "rss other.net/x"; "rss quiet.org/f"]
+      (List.sort compare (List.filteri (fun i _ -> i < 3) (hits "rss")));
     check Alcotest.(list string) "dir" ["dir papers"; "dir resources"] (List.sort compare (hits "dir"))));
 
   case "settings" (fun () -> with_store (fun st ->

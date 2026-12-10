@@ -869,8 +869,8 @@ let fuzzy_score query target =
 
 let filter_cache_ttl = 60.0
 
-(* What the filter search offers: doc names, tags, and source labels
-   (Source.label), of items in the feed or about to be. *)
+(* What the filter search offers: doc names and tags of items in the feed
+   or about to be, and the labels (Source.label) of every source with docs. *)
 type filter_hits = {
   hit_docs    : string list;
   hit_tags    : string list;
@@ -886,9 +886,11 @@ let load_filter_candidates store =
   let tags = query store
       {|SELECT DISTINCT je.value FROM dweets, json_each(dweets.tags) AS je
         WHERE dweets.status IN ('posted','queued')|} (fun s -> text_col s 0) in
+  (* every source holding a doc, posts or not yet: searching for one (or for
+     its kind) finds it as soon as it is added *)
   let sources = query store
-      {|SELECT DISTINCT dc.source FROM dweets d JOIN docs dc ON dc.id = d.doc_id
-        WHERE d.status IN ('posted','queued') AND dc.source <> ''|} (fun s -> text_col s 0) in
+      "SELECT DISTINCT source FROM docs WHERE status <> 'removed' AND source <> ''"
+      (fun s -> text_col s 0) in
   (* reversed: equal fuzzy scores keep the order the search has always used *)
   { hit_docs = List.rev docs; hit_tags = List.rev tags;
     hit_sources = List.sort_uniq compare (List.map Source.label sources) }
