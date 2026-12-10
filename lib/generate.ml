@@ -159,9 +159,9 @@ let strip_code_fence s =
   in
   s |> drop_prefix "```json" |> drop_prefix "```" |> drop_suffix "```"
 
-(* If the LLM embeds a ```mermaid...``` block inside the content string,
-   extract it into the diagram field and strip it from content. *)
-let extract_mermaid_from_content content =
+(* The first ```mermaid...``` block in [content]: (content without it, its
+   code if not empty); None when there is no block. *)
+let extract_one_mermaid content =
   let open_tag  = "```mermaid" in
   let close_tag = "```" in
   let otlen = String.length open_tag in
@@ -176,7 +176,7 @@ let extract_mermaid_from_content content =
     else find_open (i + 1)
   in
   match find_open 0 with
-  | None -> (content, None)
+  | None -> None
   | Some open_pos ->
     let j = ref (open_pos + otlen) in
     while !j < slen && (content.[!j] = ' ' || content.[!j] = '\r' || content.[!j] = '\n') do incr j done;
@@ -197,7 +197,16 @@ let extract_mermaid_from_content content =
       | "",  a -> a
       | b,   a -> b ^ "\n\n" ^ a
     in
-    (clean, if mermaid_code = "" then None else Some mermaid_code)
+    Some (clean, if mermaid_code = "" then None else Some mermaid_code)
+
+(* If the LLM embeds ```mermaid...``` blocks inside the content string, they
+   all come out of it; the first becomes the diagram (a post has one). *)
+let extract_mermaid_from_content content =
+  let rec go content first =
+    match extract_one_mermaid content with
+    | None -> (content, first)
+    | Some (content, code) -> go content (if first = None then code else first) in
+  go content None
 
 (* --- Diagram cleanup ---
    Models write mermaid that renders as an empty box: labels with
@@ -384,42 +393,42 @@ let clean_diagram raw =
     else Some (String.concat "\n" (header :: List.map (fun (l, _, _) -> "    " ^ l) quoted))
   | _ -> None
 
-(* Returns true if the text shows obvious repetition — a sign the LLM looped.
-   Splits into sentences and flags if any sentence appears more than once. *)
+(* Returns true if the text shows obvious repetition — a sign the LLM looped:
+   more than a third of its segments (lines, and sentences within them) are
+   duplicates.  Sentences end at . ! ? before whitespace, or at the
+   full-width 。！？ — so a loop is caught whatever the language, and in
+   repeated diagram code too, which has no sentences at all. *)
 let is_repetitive text =
-  let slen = String.length text in
-  if slen < 100 then false
+  if String.length text < 100 then false
   else begin
-    (* Split on ". " or ".\n" to get sentences *)
-    let sentences = ref [] in
-    let buf = Buffer.create 80 in
+    let segments = ref [] and buf = Buffer.create 80 in
     let flush () =
       let s = String.trim (Buffer.contents buf) in
-      if String.length s > 20 then sentences := s :: !sentences;
-      Buffer.clear buf
-    in
-    for i = 0 to slen - 1 do
-      let c = text.[i] in
-      if c = '.' && i + 1 < slen
-         && (text.[i+1] = ' ' || text.[i+1] = '\n')
-      then (Buffer.add_char buf c; flush ())
-      else Buffer.add_char buf c
-    done;
+      if String.length s > 20 then segments := String.lowercase_ascii s :: !segments;
+      Buffer.clear buf in
+    let n = String.length text in
+    let at i p = i + String.length p <= n && String.sub text i (String.length p) = p in
+    let rec go i =
+      if i < n then
+        match List.find_opt (at i) ["\u{3002}"; "\u{FF01}"; "\u{FF1F}"] with   (* 。！？ *)
+        | Some p -> Buffer.add_string buf p; flush (); go (i + String.length p)
+        | None ->
+          let c = text.[i] in
+          if c = '\n' then (flush (); go (i + 1))
+          else begin
+            Buffer.add_char buf c;
+            if (c = '.' || c = '!' || c = '?') && (i + 1 = n || text.[i + 1] = ' ') then flush ();
+            go (i + 1)
+          end in
+    go 0;
     flush ();
-    let ss = !sentences in
-    let n  = List.length ss in
-    if n < 3 then false
-    else begin
-      let seen = Hashtbl.create 16 in
-      let dups = ref 0 in
-      List.iter (fun s ->
-        let k = String.lowercase_ascii (String.trim s) in
-        if Hashtbl.mem seen k then incr dups
-        else Hashtbl.add seen k ()
-      ) ss;
-      (* Flag if more than a third of sentences are duplicates *)
-      !dups * 3 > n
-    end
+    let segs = !segments in
+    let total = List.length segs in
+    total >= 3 &&
+    let seen = Hashtbl.create 16 in
+    let dups = List.fold_left (fun d s ->
+      if Hashtbl.mem seen s then d + 1 else (Hashtbl.add seen s (); d)) 0 segs in
+    dups * 3 > total
   end
 
 (* Slice the first JSON object out of [text]: from the first '{' to its
@@ -561,7 +570,10 @@ let merge_pois (a : poi) (b : poi) : poi =
 (* One streamed JSON chat with [backend].  In verbose (debug) mode the
    prompt, the user message and the reply are printed under [stage].
    Returns the reply with any reasoning block dropped. *)
-let chat ~env ~cfg ~(backend : llm_backend) ~stage ~temperature ~system user =
+(* [whole]: a reply the server cut off at its output limit is an error
+   (a post must be complete); otherwise what arrived is used (compile
+   salvages the POIs of a cut-off reply). *)
+let chat ~env ~cfg ~(backend : llm_backend) ~stage ~temperature ~whole ~system user =
   if cfg.verbose then begin
     Printf.printf "\n\027[2m[%s] system prompt:\027[0m\n%s\n" stage system;
     Printf.printf "\n\027[2m[%s] user message (%d chars):\027[0m\n%s\n%!"
@@ -572,9 +584,12 @@ let chat ~env ~cfg ~(backend : llm_backend) ~stage ~temperature ~system user =
           ~model:backend.model ~temperature ~verbose:cfg.verbose ~on_token
           [("system", system); ("user", user)] with
   | Error e -> Error ("LLM: " ^ e)
-  | Ok reply ->
-    if cfg.verbose then Printf.printf "\n\027[2m[%s] raw response:\027[0m\n%s\n%!" stage reply;
-    Ok (strip_think reply)
+  | Ok { cut_off = true; text } when whole ->
+    Error (Printf.sprintf "LLM: reply cut off at the server's output limit after %d characters"
+             (String.length text))
+  | Ok { text; _ } ->
+    if cfg.verbose then Printf.printf "\n\027[2m[%s] raw response:\027[0m\n%s\n%!" stage text;
+    Ok (strip_think text)
 
 (* A post the model wrote — (content, tags, diagram) — for dweets and
    syntheses alike.  Read from the reply's JSON object; when that doesn't
@@ -626,7 +641,7 @@ let compile_chunk ~env ~cfg ~backend ~corrections ~lang chunk =
     else "\n\nPrior corrections for this section:\n"
          ^ String.concat "\n" (List.map (fun c -> "- " ^ c) corrections)
   in
-  chat ~env ~cfg ~backend ~stage:"compile" ~temperature:0.0
+  chat ~env ~cfg ~backend ~stage:"compile" ~temperature:0.0 ~whole:false
     ~system:(with_lang cfg.compile_prompt lang)
     ("<document>\n" ^ chunk ^ "\n</document>" ^ corr_section)
   |> Fun.flip Result.bind parse_pois
@@ -665,7 +680,7 @@ or with a diagram (newlines escaped as \n; replace every ... with real content):
 {"content":"...","tags":["..."],"diagram":"flowchart LR\n    A[\"...\"] --> B[\"...\"]\n    B --> C[\"...\"]"}|}
 
 let generate_dweet ~env ~cfg ~backend ~source_doc ~lang (p : poi) =
-  chat ~env ~cfg ~backend ~stage:"generate" ~temperature:0.6
+  chat ~env ~cfg ~backend ~stage:"generate" ~temperature:0.6 ~whole:true
     ~system:(with_lang cfg.dweet_prompt lang)
     (Printf.sprintf "Fact: %s\nWhy it matters: %s\nAngle: %s\nTags: %s"
        p.fact p.why p.hook (String.concat ", " p.tags))
@@ -718,7 +733,7 @@ let generate_synthesis ~env ~cfg ~backend ~lang (sources : (poi * string * strin
     Printf.sprintf "[Source %d — %s]\nFact: %s\nWhy it matters: %s\nPassage:\"\"\"\n%s\n\"\"\""
       (i + 1) (Filename.remove_extension doc_name) p.fact p.why passage
   ) |> String.concat "\n\n" in
-  chat ~env ~cfg ~backend ~stage:"synthesize" ~temperature:0.3
+  chat ~env ~cfg ~backend ~stage:"synthesize" ~temperature:0.3 ~whole:true
     ~system:(with_lang cfg.synthesize_prompt lang) user
   |> Fun.flip Result.bind (parse_post ~min_chars:50)
   |> Result.map (fun (content, tags, diagram) ->

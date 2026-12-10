@@ -116,12 +116,15 @@ let vision ~env ep ~model ~prompt ~image_b64 =
     ]
   ]
 
+type reply = { text : string; cut_off : bool }
+
 (* Streamed chat constrained to a JSON object (response_format json_object;
    the shape itself is described by the prompt).  [on_token] sees each piece
    of content as it arrives.  The stream is server-sent events:
      data: {"choices":[{"delta":{"content":"..."},"finish_reason":null}]}
      data: [DONE]
-   A stream that stops before [DONE]/finish_reason is an error (truncated). *)
+   A stream that stops before [DONE]/finish_reason is an error (truncated);
+   one the server ends at its output limit is a reply marked [cut_off]. *)
 let chat_json ~env ep ?reasoning_effort ~model ~temperature ~verbose ~on_token messages =
   let body = `Assoc ([
     ("model",           `String model);
@@ -136,6 +139,7 @@ let chat_json ~env ep ?reasoning_effort ~model ~temperature ~verbose ~on_token m
   let buf      = Buffer.create 4096 in
   let events   = ref 0 in
   let finished = ref false in
+  let cut_off  = ref false in
   let failure  = ref None in
   let log_line l =
     if verbose then Printf.eprintf "[llm] event %d: %s\n%!" !events
@@ -162,9 +166,7 @@ let chat_json ~env ep ?reasoning_effort ~model ~temperature ~verbose ~on_token m
                | `String tok -> Buffer.add_string buf tok; on_token tok
                | _ -> ());
               (match choice |> member "finish_reason" with
-               | `String "length" ->
-                 Printf.eprintf "[llm] reply hit the server's length limit\n%!";
-                 finished := true
+               | `String "length" -> cut_off := true; finished := true
                | `String _ -> finished := true
                | _ -> ())
             | _ -> ()
@@ -180,4 +182,4 @@ let chat_json ~env ep ?reasoning_effort ~model ~temperature ~verbose ~on_token m
     | None when not !finished ->
       Error (Printf.sprintf "stream ended early (%d events, %d chars) — truncated"
                !events (Buffer.length buf))
-    | None -> Ok (Buffer.contents buf))
+    | None -> Ok { text = Buffer.contents buf; cut_off = !cut_off })

@@ -9,6 +9,10 @@ val chunk_text                : string -> string list
 val settled_chunks            : string -> string list
 val similar                   : string -> string -> bool
 val merge_pois                : poi -> poi -> poi
+
+(* A post the model looped on: over a third of its lines and sentences
+   repeat (any language; diagram code too). *)
+val is_repetitive             : string -> bool
 val compile_chunk :
   env:Eio_unix.Stdenv.base ->
   cfg:config ->

@@ -17,6 +17,14 @@ let repeat n s = String.concat "" (List.init n (fun _ -> s))
 (* --- Generate: chunking --- *)
 
 let generate = [
+  case "repetition loops are caught in any language, and in diagram code" (fun () ->
+    check Alcotest.bool "chinese loop" true (Generate.is_repetitive (repeat 12 "知识必须通过行动才能获得真正的认识。"));
+    let block = "```mermaid\nflowchart LR\n    A[\"口头论述\"] -->|\"缺乏行动支撑\"| B[\"虚假的知\"]\n    C[\"实际行动\"] -->|\"完成认知过程\"| D[\"真正的知\"]\n```\n" in
+    check Alcotest.bool "repeated diagram" true
+      (Generate.is_repetitive ("王阳明提出知是行的另一种过程，强调行以求知。他反对脱离实践的泛泛空谈。\n\n" ^ repeat 30 block));
+    check Alcotest.bool "chinese prose" false (Generate.is_repetitive
+      "王阳明提出知是行的另一种过程，强调行以求知。他反对脱离实践的泛泛空谈。这种观点纠正了当时学者只重口耳讲说的弊端。\n\n它确立了从实际行动中获取真知的认识论基础。真正的知体现在行动之中。虚假的知停留在口头论述上。"));
+
   case "short text is one chunk" (fun () ->
     check Alcotest.(list string) "chunks" ["hello"] (Generate.chunk_text "hello"));
 
@@ -477,7 +485,11 @@ let store = [
 let next_reply : string option ref = ref None
 let requests = ref 0
 
+let next_finish = ref "stop"   (* finish_reason of the next reply *)
+
 let sse content =
+  let finish = !next_finish in
+  next_finish := "stop";
   let event c = Printf.sprintf "data: %s\n\n"
       (Yojson.Basic.to_string (`Assoc ["choices", `List [`Assoc [
          "delta", `Assoc ["content", `String c]; "finish_reason", `Null]]])) in
@@ -485,7 +497,7 @@ let sse content =
   event (String.sub content 0 half) ^ event (String.sub content half (String.length content - half))
   ^ Printf.sprintf "data: %s\n\ndata: [DONE]\n\n"
       (Yojson.Basic.to_string (`Assoc ["choices", `List [`Assoc [
-         "delta", `Assoc []; "finish_reason", `String "stop"]]]))
+         "delta", `Assoc []; "finish_reason", `String finish]]]))
 
 let model_reply system =
   let has s = Util.contains system s in
@@ -690,6 +702,25 @@ let llm env ~port =
 
     case "dweet: a repetition loop is an error" (fun () ->
       check Alcotest.bool "error" true (Result.is_error (dweet (repeat 12 "the same sentence again. "))));
+
+    case "a reply cut off at the output limit: an error for a post, salvaged by compile" (fun () ->
+      next_finish := "length";
+      check Alcotest.bool "post" true
+        (Result.is_error (dweet {|{"content":"A complete looking post about the fact, long enough.","tags":[]}|}));
+      next_finish := "length";
+      check Alcotest.bool "compile" true
+        (Result.is_ok (compile {|{"pois":[{"fact":"F","why":"W","hook":"H","tags":[]}]}|})));
+
+    case "dweet: every diagram block leaves the text; the first is the diagram" (fun () ->
+      let block n = Printf.sprintf "```mermaid\nflowchart LR\n    A[\"%s\"] --> B[\"B\"]\n```" n in
+      let content = "A clear post about the fact, long enough to stand.\n\n"
+                    ^ String.concat "\n" [block "First"; block "Second"; block "Third"] in
+      match dweet (Yojson.Basic.to_string (`Assoc ["content", `String content; "tags", `List []])) with
+      | Ok d ->
+        check Alcotest.bool "no block left" false (Util.contains d.content "```");
+        check Alcotest.bool "first kept" true
+          (match d.diagram with Some g -> Util.contains g "First" | None -> false)
+      | Error e -> Alcotest.fail e);
 
     case "dweet: empty content is an error" (fun () ->
       check Alcotest.bool "error" true (Result.is_error (dweet {|{"content":"","tags":[]}|})));
