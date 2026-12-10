@@ -18,5 +18,4 @@ val ocr_page :
   (string, string) result
 val looks_like_text : string -> bool
 val read_file_text  : env:Eio_unix.Stdenv.base -> string -> string
-val rm_rf           : env:Eio_unix.Stdenv.base -> string -> unit
 val min_nonws       : int

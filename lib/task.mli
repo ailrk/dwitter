@@ -28,6 +28,7 @@ module Status : sig
 
   val all       : t list
   val to_string : t -> string
+  val of_string : string -> t option
 end
 
 val needs_llm : kind -> bool

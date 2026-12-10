@@ -29,6 +29,8 @@ module Status = struct
   let to_string = function
     | Pending -> "pending" | Running -> "running" | Done -> "done"
     | Failed -> "failed" | Cancelled -> "cancelled"
+
+  let of_string s = List.find_opt (fun t -> to_string t = s) all
 end
 
 (* Which resource a task needs: an LLM slot, or only local CPU / processes

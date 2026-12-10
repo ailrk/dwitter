@@ -340,22 +340,6 @@ let resolve_lang cfg detected =
   | Some l -> l
   | None   -> script_lang detected
 
-(* What garbage collection freed (see [collect_doc] and [sweep]). *)
-type gc_stats = {
-  mutable docs  : int;   (* docs collected as soon as their text was stored / they were removed *)
-  mutable files : int;   (* files and dirs deleted *)
-  mutable bytes : int;
-  mutable pages : int;   (* OCR page texts deleted from the DB *)
-}
-
-let gc_zero () = { docs = 0; files = 0; bytes = 0; pages = 0 }
-
-(* A copy of [g], which is reset to zero. *)
-let gc_take g =
-  let c = { g with docs = g.docs } in
-  g.docs <- 0; g.files <- 0; g.bytes <- 0; g.pages <- 0;
-  c
-
 (* Internal worker state; created by watch, passed down to execute/worker. *)
 type state = {
   store           : Store.t;
@@ -367,9 +351,7 @@ type state = {
   log_fn          : Types.log_entry -> unit;
   llm_active_docs : int list ref;
   breaker         : Breaker.t;
-  tmp_dir         : string;        (* OCR work dirs, one per doc hash *)
-  cache_dirs      : string list;   (* sources' cache dirs: their files are ours to delete *)
-  collected       : gc_stats;      (* freed by [collect_doc] since the last sweep's report *)
+  gc              : Gc.t;          (* collects what a finished task left dead *)
   clock           : float Eio.Time.clock_ty Eio.Resource.t;
 }
 
@@ -447,32 +429,6 @@ let verify_source (doc : doc) =
   | _ -> raise (Source_pending (doc.file_path ^ " no longer holds this doc's content"))
   | exception Sys_error e -> raise (Source_pending e)
 
-(* --- Garbage: files nothing will read again ---
-   A doc's OCR work dir (page images), its OCR page texts and the local
-   copies its sources downloaded are only read until its text is stored.
-   [collect_doc] deletes them as soon as that happens, or when the doc is
-   removed; [sweep] (in [watch]) catches the rest.  Only files under
-   the tmp dir and the sources' own cache dirs are ever deleted — never a
-   file a dir: source watches. *)
-
-let in_cache_dirs (s : state) path =
-  List.exists (fun d -> String.starts_with ~prefix:(d ^ "/") path) s.cache_dirs
-
-(* [also]: copies no longer listed in source_entries (an entry that just
-   disappeared from its source). *)
-let collect_doc ?(also = []) (s : state) ~doc_id (DocHash h as hash) =
-  let c = s.collected in
-  let drop p =
-    if Sys.file_exists p then begin
-      c.bytes <- c.bytes + Util.remove_tree p;
-      c.files <- c.files + 1
-    end in
-  drop (Filename.concat s.tmp_dir h);
-  c.pages <- c.pages + Store.delete_doc_pages s.store doc_id;
-  List.iter (fun p -> if in_cache_dirs s p then drop p)
-    (also @ Store.entry_paths s.store hash);
-  c.docs <- c.docs + 1
-
 let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
   let { store; fan_in_mutex; queue;
         on_dweet; on_synthesis; log_fn; _ } = s in
@@ -491,7 +447,6 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
       let total  = List.length chunks in
       log doc.file_name "extract" (Printf.sprintf "cache hit — %s, %d chunks"
         (fmt_size (String.length text)) total);
-      collect_doc s ~doc_id doc.hash;
       enqueue_many store queue doc doc_id (compile_kinds chunks)
     | None ->
       let enqueue_compile text method_label =
@@ -507,19 +462,15 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
         let text = Ocr.read_file_text ~env doc.file_path in
         if Ocr.nonws text >= Ocr.min_nonws then begin
           Store.save_doc_text store doc.hash text "plaintext";
-          collect_doc s ~doc_id doc.hash;
           enqueue_compile text "text file"
-        end else begin
-          log doc.file_name "extract" "text file too short, skipping";
-          collect_doc s ~doc_id doc.hash     (* nothing will read it again *)
-        end
+        end else
+          log doc.file_name "extract" "text file too short, skipping"
       end else begin
         log doc.file_name "extract" "reading text...";
         let work_dir = Ocr.make_work_dir ~data_dir:cfg.data_dir doc.hash in
         let text = Ocr.extract_text ~env ~pdf_path:doc.file_path ~out_dir:work_dir in
         if Ocr.nonws text >= Ocr.min_nonws then begin
           Store.save_doc_text store doc.hash text "native";
-          collect_doc s ~doc_id doc.hash;
           enqueue_compile text "text PDF"
         end else begin
           log doc.file_name "extract" "scanned PDF — needs vision OCR";
@@ -584,12 +535,10 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
             let reason = Printf.sprintf
               "OCR found text on too few of %d pages; the scans are unreadable \
                to the OCR model — retry OCRs every page again" (List.length pages) in
-            Ocr.rm_rf ~env (Ocr.make_work_dir ~data_dir:cfg.data_dir doc.hash);
             Store.reset_ocr_as_failed store doc_id ~error:reason;
             raise (Unusable_output reason)
           end;
           Store.save_doc_text store doc.hash text "vision";
-          collect_doc s ~doc_id doc.hash;
           let chunks = Generate.chunk_text text in
           log doc.file_name "ocr" (Printf.sprintf "complete — %s, %d chunks"
             (fmt_size (String.length text)) (List.length chunks));
@@ -757,6 +706,14 @@ let handle_task_failure ~sw ~clock (s : state) (task : Task.t) msg =
     check_doc_complete s task
 
 (* Run one popped task to completion and record the outcome. *)
+(* Garbage collection happens here, once a task has ended: whatever it (or
+   its doc) held may have just died — not inside the task, which, still
+   running, is itself a root keeping everything it reads alive. *)
+let collect_after (s : state) (task : Task.t) =
+  try Gc.collect s.gc ~doc_id:task.doc_id task.doc.hash with
+  | Eio.Cancel.Cancelled _ as e -> raise e
+  | exn -> log ~log_fn:s.log_fn task.doc.file_name "gc" ("ERROR: " ^ Printexc.to_string exn)
+
 let run_task ~env ~sw ~cfg (s : state) ~slot (task : Task.t) =
   (* The doc's name/path can change while a task waits (rename in the
      source); always run against the current row, not the queued copy. *)
@@ -766,9 +723,10 @@ let run_task ~env ~sw ~cfg (s : state) ~slot (task : Task.t) =
   in
   (* Tasks of a removed doc can still surface: children enqueued by a task
      that was running at removal, or a retry waiting out its backoff. *)
-  if Store.get_doc_status s.store task.doc_id = Some Doc_status.Removed then
-    Store.mark_task_cancelled s.store task.id
-  else
+  if Store.get_doc_status s.store task.doc_id = Some Doc_status.Removed then begin
+    Store.mark_task_cancelled s.store task.id;
+    collect_after s task
+  end else
   match
     Store.mark_task_running s.store task.id;
     execute ~env ~cfg s ~slot task
@@ -778,7 +736,8 @@ let run_task ~env ~sw ~cfg (s : state) ~slot (task : Task.t) =
     (try check_doc_complete s task
      with exn ->
        log ~log_fn:s.log_fn task.doc.file_name "re-pass"
-         (Printf.sprintf "ERROR: %s" (Printexc.to_string exn)))
+         (Printf.sprintf "ERROR: %s" (Printexc.to_string exn)));
+    collect_after s task
   | exception (Eio.Cancel.Cancelled _ as e) -> raise e
   | exception Llm.Unavailable _ ->
     (* The backend is down, not the task: requeue without charging an
@@ -790,7 +749,8 @@ let run_task ~env ~sw ~cfg (s : state) ~slot (task : Task.t) =
        guard replaces its doc's page tasks with one failed Render task) *)
     Store.mark_task_dead s.store task.id reason;
     log ~log_fn:s.log_fn task.doc.file_name (Task.kind_name task.kind) ("FAILED: " ^ reason);
-    check_doc_complete s task
+    check_doc_complete s task;
+    collect_after s task
   | exception Source_pending reason ->
     (* Not the task's fault either: wait for the watcher, attempt-free.  The
        source is the doc's, so the whole doc waits: parked, its tasks are
@@ -881,12 +841,16 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
             on_dweet; on_synthesis; paused = ctl.paused;
             log_fn; llm_active_docs = ctl.llm_active_docs;
             breaker; clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t);
-            tmp_dir = Ocr.tmp_dir ~data_dir:cfg.data_dir;
-            cache_dirs = List.filter_map (fun (b : Source.t) -> b.cache_dir) sources;
-            collected = gc_zero () } in
+            gc = Gc.create ~store ~tmp_dir:(Ocr.tmp_dir ~data_dir:cfg.data_dir)
+                   ~cache_dirs:(List.filter_map (fun (b : Source.t) -> b.cache_dir) sources)
+                   ~cache_roots:(Source.cache_roots ~data_dir:cfg.data_dir) } in
 
   Eio.Fiber.yield ();  (* let server start accepting before we do heavy startup work *)
   Store.reset_running_tasks store;
+  (match Store.repair_lost_ocr_pages store with
+   | 0 -> ()
+   | n -> log ~log_fn "(startup)" "repair"
+            (Printf.sprintf "%d OCR pages marked done had lost their text: read again" n));
 
   let resumed = Store.load_pending_tasks store in
   let resume_counts = Hashtbl.create 64 in
@@ -908,7 +872,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
       requeue = (fun doc_id tasks -> PQueue.push_many queue doc_id tasks);
       drop    = (fun doc_id hash ~also ->
                    PQueue.remove_doc queue doc_id;
-                   collect_doc ~also s ~doc_id hash);
+                   Gc.collect ~also s.gc ~doc_id hash);
     } in
 
   (* Per item, so one failure is logged and the loop goes on. *)
@@ -919,48 +883,21 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
     | exception exn -> log ~log_fn label "error" (Printexc.to_string exn)
   in
 
-  (* Periodic sweep for garbage the immediate collection missed: crashes,
-     removals mid-work, stale versions, interrupted downloads, sources no
-     longer configured.  Files younger than [gc_grace] are left alone: one
-     may be a download not registered yet. *)
+  (* Periodic sweep (see Gc): whatever collection right after tasks missed.
+     One log line per run that freed anything. *)
   let gc_interval = 60.0 and gc_grace = 120.0 in
   let gc_total = ref 0 in   (* bytes freed since start *)
   let sweep () =
-    let now = Unix.gettimeofday () in
-    let old_enough p = match Unix.lstat p with
-      | { Unix.st_mtime; _ } -> now -. st_mtime > gc_grace
-      | exception Unix.Unix_error _ -> false in
-    let ls dir = try Array.to_list (Sys.readdir dir) with Sys_error _ -> [] in
-    let swept = gc_zero () in
-    let drop p = swept.bytes <- swept.bytes + Util.remove_tree p; swept.files <- swept.files + 1 in
-    (* OCR work dirs no extraction / rendering / OCR will use *)
-    let busy = Store.work_dir_hashes store in
-    List.iter (fun h -> if not (List.mem h busy) then drop (Filename.concat s.tmp_dir h))
-      (ls s.tmp_dir);
-    (* cached copies no doc will read *)
-    let needed = Hashtbl.create 64 in
-    List.iter (fun p -> Hashtbl.replace needed p ()) (Store.needed_entry_paths store);
-    List.iter (fun dir ->
-      List.iter (fun f ->
-        let p = Filename.concat dir f in
-        if not (Hashtbl.mem needed p) && old_enough p then drop p) (ls dir)) s.cache_dirs;
-    (* caches of sources that are no longer configured *)
-    List.iter (fun root ->
-      List.iter (fun sub ->
-        let p = Filename.concat root sub in
-        if not (List.mem p s.cache_dirs) then drop p) (ls root)) (Source.cache_roots ~data_dir:cfg.data_dir);
-    swept.pages <- Store.prune_doc_pages store;
-    (* one line per run that removed anything: what [collect_doc] freed
-       since the last run, what this sweep freed, and the running total *)
-    let c = gc_take s.collected in
+    let swept = Gc.sweep s.gc ~grace:gc_grace in
+    let c = Gc.take_collected s.gc in
     gc_total := !gc_total + c.bytes + swept.bytes;
-    let part label (g : gc_stats) =
+    let part label (g : Gc.stats) =
       Printf.sprintf "%s %d files/dirs (%s), %d page texts" label g.files (fmt_size g.bytes) g.pages in
     if c.files + c.pages + swept.files + swept.pages > 0 then
       log ~log_fn "(gc)" "run"
         (Printf.sprintf "freed %s; %s; %s; %s since start"
            (fmt_size (c.bytes + swept.bytes))
-           (part (Printf.sprintf "%d docs done:" c.docs) c)
+           (part (Printf.sprintf "after %d tasks:" c.docs) c)
            (part "sweep:" swept)
            (fmt_size !gc_total))
   in

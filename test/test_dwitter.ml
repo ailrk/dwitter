@@ -251,6 +251,136 @@ let test_cfg ~port ~data_dir = {
 
 (* --- LLM replies --- *)
 
+(* --- Liveness: the rule GC follows --- *)
+
+let live_t = Alcotest.testable
+    (fun ppf (l : Liveness.live) -> Format.fprintf ppf "{copy=%b; work_dir=%b; page_texts=%b}"
+        l.source_copy l.work_dir l.page_texts) ( = )
+
+let live ~copy ~work_dir ~pages : Liveness.live =
+  { source_copy = copy; work_dir; page_texts = pages }
+
+let liveness = Task.[
+  case "a doc removed mid-OCR keeps its page texts, not its files" (fun () ->
+    check live_t "weak roots"
+      (live ~copy:false ~work_dir:false ~pages:true)
+      (Liveness.of_roots ~has_text:false
+         [OcrPage { page_n = 5 }, Status.Cancelled; CompileChunk { chunk_idx = 0 }, Status.Cancelled]));
+
+  case "OCR that will run keeps the PDF, the work dir and the page texts" (fun () ->
+    check live_t "strong roots"
+      (live ~copy:true ~work_dir:true ~pages:true)
+      (Liveness.of_roots ~has_text:false [OcrPage { page_n = 3 }, Status.Running]));
+
+  case "a dead-lettered extraction keeps its source for the retry" (fun () ->
+    check live_t "failed is strong"
+      (live ~copy:true ~work_dir:true ~pages:false)
+      (Liveness.of_roots ~has_text:false [Extract, Status.Failed]));
+
+  case "once the text is stored, page texts are superseded" (fun () ->
+    check live_t "compile reads the stored text"
+      Liveness.nothing
+      (Liveness.of_roots ~has_text:true
+         [CompileChunk { chunk_idx = 2 }, Status.Pending; Synthesize { poi_id = 1 }, Status.Pending]));
+
+  case "a scan still being read: compile and OCR both reach the page texts" (fun () ->
+    check live_t "mixed"
+      (live ~copy:true ~work_dir:true ~pages:true)
+      (Liveness.of_roots ~has_text:false
+         [CompileChunk { chunk_idx = 0 }, Status.Pending; OcrPage { page_n = 9 }, Status.Pending]));
+
+  case "nothing runnable, nothing live" (fun () ->
+    check live_t "no roots" Liveness.nothing (Liveness.of_roots ~has_text:false []);
+    check live_t "dweets read only POIs" Liveness.nothing
+      (Liveness.of_roots ~has_text:false [GenerateDweet { poi_id = 3 }, Status.Pending]));
+]
+
+(* --- Gc: the collector, on a real store and real files --- *)
+
+(* A doc held by a cached copy in a source's cache dir, with a work dir. *)
+let with_gc f = with_store (fun st ->
+  let dir = temp_dir "dwitter-gc" in
+  let cache = Filename.concat dir "s3/abc" and tmp = Filename.concat dir "tmp" in
+  Util.mkdir_p cache; Util.mkdir_p tmp;
+  let gc = Gc.create ~store:st ~tmp_dir:tmp ~cache_dirs:[cache] ~cache_roots:[Filename.concat dir "s3"] in
+  let doc_id, (DocHash h as hash) = add_doc st "scan.pdf" in
+  let copy = Filename.concat cache "scan.pdf" and work = Filename.concat tmp h in
+  Out_channel.with_open_bin copy (fun oc -> output_string oc "%PDF-");
+  Util.mkdir_p work;
+  Store.save_source_entry st ~source:"s3:abc"
+    { se_id = "scan.pdf"; se_name = "scan.pdf"; se_fingerprint = "e1"; se_hash = hash; se_path = copy };
+  f st gc ~dir ~doc_id ~hash ~copy ~work)
+
+let pages st doc_id = List.length (Store.get_page_texts st doc_id)
+
+let gc_tests = [
+  case "removed mid-OCR: files go, page texts stay, and come back needed" (fun () ->
+    with_gc (fun st gc ~dir:_ ~doc_id ~hash ~copy ~work ->
+      let ids = Store.insert_tasks st ~doc_id (List.init 5 (fun i -> Task.OcrPage { page_n = i + 1 })) in
+      List.iteri (fun i id ->
+        if i < 3 then begin
+          ignore (Store.save_page_text st doc_id (i + 1) "page text");
+          Store.mark_task_done st id
+        end) ids;
+      ignore (Store.mark_doc_removed st doc_id);        (* pages 4-5: cancelled *)
+      Gc.collect gc ~doc_id hash;
+      check Alcotest.int "page texts kept" 3 (pages st doc_id);
+      check Alcotest.bool "copy collected" false (Sys.file_exists copy);
+      check Alcotest.bool "work dir collected" false (Sys.file_exists work);
+      ignore (Store.revive_doc st doc_id);              (* the content is back *)
+      check Alcotest.bool "copy needed again (the watcher re-fetches it)" true
+        (Liveness.trace st hash).source_copy;
+      check Alcotest.int "still 3 pages, none re-OCR'd" 3 (pages st doc_id)));
+
+  case "a finished doc loses its copy, work dir and page texts" (fun () ->
+    with_gc (fun st gc ~dir:_ ~doc_id ~hash ~copy ~work ->
+      let ids = Store.insert_tasks st ~doc_id Task.[OcrPage { page_n = 1 }; CompileChunk { chunk_idx = 0 }] in
+      ignore (Store.save_page_text st doc_id 1 "page");
+      Store.save_doc_text st hash "page" "vision";
+      List.iter (Store.mark_task_done st) ids;
+      Gc.collect gc ~doc_id hash;
+      check Alcotest.bool "copy" false (Sys.file_exists copy);
+      check Alcotest.bool "work dir" false (Sys.file_exists work);
+      check Alcotest.int "page texts" 0 (pages st doc_id)));
+
+  case "a dead-lettered task keeps what its retry will read" (fun () ->
+    with_gc (fun st gc ~dir:_ ~doc_id ~hash ~copy ~work ->
+      (match Store.insert_tasks st ~doc_id Task.[Extract] with
+       | [id] -> Store.mark_task_dead st id "boom"
+       | _ -> Alcotest.fail "one task");
+      Gc.collect gc ~doc_id hash;
+      check Alcotest.bool "copy kept" true (Sys.file_exists copy);
+      check Alcotest.bool "work dir kept" true (Sys.file_exists work)));
+
+  case "the sweep: dead owners, old orphans and removed sources go; fresh orphans stay" (fun () ->
+    with_gc (fun _st gc ~dir ~doc_id:_ ~hash:_ ~copy ~work:_ ->
+      let cache = Filename.dirname copy in
+      let touch p = Out_channel.with_open_bin p (fun oc -> output_string oc "x") in
+      let old_orphan = Filename.concat cache "old.part" and fresh = Filename.concat cache "new.part" in
+      touch old_orphan; touch fresh;
+      Unix.utimes old_orphan 1000.0 1000.0;   (* 0.0 would mean "now" *)
+      let gone_source = Filename.concat dir "s3/removed-source" in
+      Util.mkdir_p gone_source; touch (Filename.concat gone_source "x.pdf");
+      ignore (Gc.sweep gc ~grace:60.0);
+      check Alcotest.bool "copy of a doc with no task" false (Sys.file_exists copy);
+      check Alcotest.bool "old orphan" false (Sys.file_exists old_orphan);
+      check Alcotest.bool "fresh orphan (a download in progress)" true (Sys.file_exists fresh);
+      check Alcotest.bool "cache of a source no longer configured" false (Sys.file_exists gone_source)));
+
+  case "startup repair: done OCR pages whose text was lost run again" (fun () ->
+    with_store (fun st ->
+      let a, _ = add_doc st "a.pdf" and b, _ = add_doc st "b.pdf" in
+      let one doc_id = match Store.insert_tasks st ~doc_id Task.[OcrPage { page_n = 1 }; OcrPage { page_n = 2 }] with
+        | [p1; p2] -> ignore (Store.save_page_text st doc_id 1 "kept");
+          Store.mark_task_done st p1; Store.mark_task_done st p2
+        | _ -> Alcotest.fail "two tasks" in
+      one a; one b;
+      ignore (Store.mark_doc_removed st b);
+      check Alcotest.int "one lost page per doc" 2 (Store.repair_lost_ocr_pages st);
+      check Alcotest.int "live doc: page 2 pending again" 1 (Store.pending_task_count st a);
+      check Alcotest.int "removed doc: page 2 cancelled, not run" 0 (Store.pending_task_count st b)));
+]
+
 let llm env ~port =
   let cfg = test_cfg ~port ~data_dir:(temp_dir "dwitter-llm") in
   let backend = List.hd cfg.llm_backends in
@@ -341,6 +471,8 @@ let () =
         "config",   config;
         "sources",  sources env;
         "store",    store;
+        "liveness", liveness;
+        "gc",       gc_tests;
         "llm",      llm env ~port;
         "pipeline", pipeline env ~port;
       ])

@@ -442,57 +442,75 @@ let delete_source_entry store ~source ~entry_id =
   exec store "DELETE FROM source_entries WHERE source = ? AND entry_id = ?"
     ~args:[Text source; Text entry_id]
 
-(* Will anything still read this content's source file?  Only extraction
-   (and, for scans, page counting and per-page OCR, which renders each page
-   from the PDF) does, and only before the text is stored: while such a task
-   is pending, running, or dead-lettered awaiting a retry — or not queued
-   yet.  Every later stage reads the text from the DB; removed docs, and
-   docs whose extraction ran but found too little text, need nothing. *)
-let needs_source_sql = {|
-  d.status <> 'removed'
-  AND NOT EXISTS (SELECT 1 FROM doc_texts t WHERE t.doc_hash = d.hash)
-  AND (NOT EXISTS (SELECT 1 FROM tasks k WHERE k.doc_id = d.id)
-       OR EXISTS (SELECT 1 FROM tasks k WHERE k.doc_id = d.id
-                  AND k.kind IN ('extract', 'render', 'ocr_page')
-                  AND k.status IN ('pending', 'running', 'failed')))|}
+(* --- Garbage collection: what Liveness traces from, what Gc deletes ---
+   The rules for what may be deleted live in Liveness; these are only its
+   inputs (the tasks that can still run) and the deletions. *)
 
-let doc_needs_source store (DocHash h) =
-  exists store ("SELECT 1 FROM docs d WHERE d.hash = ? AND " ^ needs_source_sql) ~args:[Text h]
+(* A task that can still run, with its doc — a root for Liveness. *)
+type root_task = {
+  rt_doc_id   : int;
+  rt_hash     : doc_hash;
+  rt_has_text : bool;          (* the doc's full text is stored *)
+  rt_kind     : Task.kind;
+  rt_status   : Task.Status.t;
+}
 
-(* --- Garbage collection --- *)
+(* Every task not done (pending, running, failed, cancelled), of every doc or
+   of the doc with [hash]. *)
+let root_tasks ?hash store =
+  let where, args = match hash with
+    | Some (DocHash h) -> " AND d.hash = ?", [Text h]
+    | None -> "", [] in
+  query store
+    ({|SELECT d.id, d.hash, EXISTS (SELECT 1 FROM doc_texts x WHERE x.doc_hash = d.hash),
+              k.kind, k.payload, k.status
+       FROM tasks k JOIN docs d ON d.id = k.doc_id
+       WHERE k.status <> 'done'|} ^ where) ~args
+    (fun s -> (int_col s 0, text_col s 1, int_col s 2 = 1, text_col s 3, text_col s 4, text_col s 5))
+  |> List.filter_map (fun (id, h, has_text, kind, payload, status) ->
+       match Task.kind_of_name_payload kind payload, Task.Status.of_string status with
+       | Some rt_kind, Some rt_status ->
+         Some { rt_doc_id = id; rt_hash = DocHash h; rt_has_text = has_text; rt_kind; rt_status }
+       | _ -> None)
 
 (* Local files of the entries holding [hash]. *)
 let entry_paths store (DocHash h) =
   query store "SELECT path FROM source_entries WHERE hash = ?" ~args:[Text h] (fun s -> text_col s 0)
 
-(* Local files some doc will still read. *)
-let needed_entry_paths store =
-  query store
-    ("SELECT e.path FROM source_entries e JOIN docs d ON d.hash = e.hash WHERE " ^ needs_source_sql)
-    (fun s -> text_col s 0)
+(* Every entry's local file with the content it holds: which doc a cached
+   copy belongs to. *)
+let entry_owners store =
+  query store "SELECT path, hash FROM source_entries" (fun s -> (text_col s 0, DocHash (text_col s 1)))
 
-(* Hashes whose OCR work dir is in use: extraction / rendering / OCR pending
-   or running, or rendering / OCR dead-lettered and waiting for a retry. *)
-let work_dir_hashes store =
+(* Docs that have OCR page texts, with their hashes. *)
+let docs_with_pages store =
   query store
-    {|SELECT DISTINCT d.hash FROM docs d JOIN tasks k ON k.doc_id = d.id
-      WHERE (k.kind IN ('extract', 'render', 'ocr_page') AND k.status IN ('pending', 'running'))
-         OR (k.kind IN ('render', 'ocr_page') AND k.status = 'failed')|}
-    (fun s -> text_col s 0)
+    "SELECT DISTINCT p.doc_id, d.hash FROM doc_pages p JOIN docs d ON d.id = p.doc_id"
+    (fun s -> (int_col s 0, DocHash (text_col s 1)))
+
+(* Startup repair: an OCR page task marked done must have its page text
+   until the doc's full text is stored.  One whose text is missing (lost to
+   a crash or a hand-edited database) is run again — or, for a removed doc,
+   cancelled, so it runs again if the doc comes back.  -> tasks repaired *)
+let repair_lost_ocr_pages store =
+  exec store
+    {|UPDATE tasks SET
+        status = CASE WHEN (SELECT d.status FROM docs d WHERE d.id = tasks.doc_id) = 'removed'
+                      THEN 'cancelled' ELSE 'pending' END,
+        updated_at = unixepoch()
+      WHERE kind = ? AND status = 'done'
+        AND NOT EXISTS (SELECT 1 FROM docs d JOIN doc_texts x ON x.doc_hash = d.hash
+                        WHERE d.id = tasks.doc_id)
+        AND NOT EXISTS (SELECT 1 FROM doc_pages p WHERE p.doc_id = tasks.doc_id
+                        AND p.page_n = CAST(json_extract(tasks.payload, '$.page_n') AS INTEGER))|}
+    ~args:[Text Task.Name.ocr_page];
+  changes store
 
 (* -> number of page texts deleted *)
 let delete_doc_pages store doc_id =
   exec store "DELETE FROM doc_pages WHERE doc_id = ?" ~args:[Int doc_id];
   changes store
 
-(* Page texts of docs whose full text is stored, or that were removed. *)
-let prune_doc_pages store =
-  exec store
-    {|DELETE FROM doc_pages WHERE doc_id IN (
-        SELECT d.id FROM docs d
-        WHERE d.status = 'removed'
-           OR EXISTS (SELECT 1 FROM doc_texts t WHERE t.doc_hash = d.hash))|};
-  changes store
 
 (* Forget entries of sources that are no longer configured. *)
 let delete_source_entries_except store ~sources =

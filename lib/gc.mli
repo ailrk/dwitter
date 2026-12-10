@@ -1,0 +1,27 @@
+(* The collector: deletes what [Liveness] says nothing will read again —
+   one doc right after its task finishes ([collect]), or everything now and
+   then ([sweep]).  Only files under the tmp dir and the sources' cache dirs
+   are ever deleted. *)
+
+open Types
+
+type stats = {
+  mutable docs  : int;   (* docs collected right after their tasks *)
+  mutable files : int;   (* files and dirs deleted *)
+  mutable bytes : int;
+  mutable pages : int;   (* OCR page texts deleted *)
+}
+
+type t
+
+val create :
+  store:Store.t -> tmp_dir:string -> cache_dirs:string list -> cache_roots:string list -> t
+
+(* One doc; [also]: copies no longer recorded as source entries. *)
+val collect : ?also:string list -> t -> doc_id:int -> doc_hash -> unit
+
+(* Everything; orphaned cached files only once older than [grace] seconds. *)
+val sweep : t -> grace:float -> stats
+
+(* What [collect] freed since the last call; resets it. *)
+val take_collected : t -> stats

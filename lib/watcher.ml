@@ -243,10 +243,10 @@ let scan t (src : Source.t) =
       match Hashtbl.find_opt t.tracked key with
       | Some h when h.fp = e.fingerprint ->
         (* unchanged at the source.  A missing local copy (collected, or
-           the cache cleared) is fetched again only while the doc still
-           needs it — otherwise a waiting task would never resume, but a
-           finished doc must not be re-downloaded. *)
-        if Sys.file_exists h.path || not (Store.doc_needs_source t.store h.hash) then None
+           the cache cleared) is fetched again only while a task that will
+           run reads it (Liveness) — otherwise a waiting task would never
+           resume, but a finished doc must not be re-downloaded. *)
+        if Sys.file_exists h.path || not (Liveness.trace t.store h.hash).source_copy then None
         else Some (e, Some h)
       | _ when src.settle && Hashtbl.find_opt t.pending key <> Some e.fingerprint ->
         Hashtbl.replace t.pending key e.fingerprint;   (* new/changed: settle first *)

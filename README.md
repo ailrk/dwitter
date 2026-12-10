@@ -119,9 +119,13 @@ item's full content when the feed includes it, otherwise the linked article
 (or PDF). Items that fall off the feed are kept, and an item is fetched again
 only when the feed marks it as updated.
 
-dwitter never touches the files in your folders. What it downloads goes to
-the data directory, and is deleted once a document's text is stored; a sweep
-every minute removes anything left over.
+dwitter never touches the files in your folders. What it downloads or
+renders goes to the data directory and is kept exactly as long as a task
+that can still run needs it: garbage collection traces what each pending,
+running, failed or cancelled task reads, right after every task and in a
+sweep every minute. Downloads and page images are re-created on demand, so
+they go as soon as no runnable task needs them; OCR page texts cost a model
+call each, so a removed document keeps them until it comes back.
 
 ### LLM backends
 

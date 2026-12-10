@@ -52,14 +52,24 @@ type source_entry = {
 val load_source_entries : t -> source:string -> source_entry list
 val save_source_entry   : t -> source:string -> source_entry -> unit
 val delete_source_entry : t -> source:string -> entry_id:string -> unit
-val doc_needs_source    : t -> doc_hash -> bool
 
-(* --- Garbage collection --- *)
+(* --- Garbage collection: Liveness's inputs, Gc's deletions --- *)
+
+(* A task that can still run, with its doc: a root for Liveness. *)
+type root_task = {
+  rt_doc_id   : int;
+  rt_hash     : doc_hash;
+  rt_has_text : bool;            (* the doc's full text is stored *)
+  rt_kind     : Task.kind;
+  rt_status   : Task.Status.t;   (* never Done *)
+}
+
+val root_tasks                   : ?hash:doc_hash -> t -> root_task list
 val entry_paths                  : t -> doc_hash -> string list
-val needed_entry_paths           : t -> string list
-val work_dir_hashes              : t -> string list
+val entry_owners                 : t -> (string * doc_hash) list
+val docs_with_pages              : t -> (int * doc_hash) list
 val delete_doc_pages             : t -> int -> int
-val prune_doc_pages              : t -> int
+val repair_lost_ocr_pages        : t -> int
 val delete_source_entries_except : t -> sources:string list -> unit
 
 (* --- Doc lifecycle --- *)

@@ -115,15 +115,4 @@ let read_file_text ~env path =
   Util.ignore_errors ~default:"" (fun () ->
     Eio.Path.load Eio.Path.(Eio.Stdenv.fs env / path))
 
-(* --- Cleanup --- *)
-
-let rm_rf ~env dir =
-  Eio.Switch.run @@ fun sw ->
-  let mgr = Eio.Stdenv.process_mgr env in
-  let fs  = Eio.Stdenv.fs env in
-  let null = Eio.Path.open_out ~sw ~append:false
-               ~create:`Never Eio.Path.(fs / "/dev/null") in
-  Util.ignore_errors ~default:() (fun () ->
-    Eio.Process.run mgr ~stdout:null ~stderr:null ["rm"; "-rf"; dir])
-
 let min_nonws = 300
