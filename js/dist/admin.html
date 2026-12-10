@@ -55,8 +55,8 @@ header h1 {
 
 /* ---- Shared control base (all toolbar buttons + search inputs) ---- */
 .nav-btn, .sort-btn, .strategy-btn, .pause-btn,
-.filter-type-btn, .more-btn, .random-btn,
-.pipeline-search, .filter-search-input {
+.filter-type-btn, .more-btn, .random-btn, .src-btn,
+.pipeline-search, .filter-search-input, .src-input {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-size: 13px;
   padding: 5px 14px;
@@ -314,82 +314,31 @@ header h1 {
 .stat-value.warn { color: #bf3a3a; }
 .stat-value.active { color: #2a7abf; }
 
-/* ---- Sources ---- */
+/* ---- Sources ----
+   Cards and the feed form are .stats-section, file rows .stat-row, the
+   kind .source-badge; buttons and inputs share the control base above. */
 
-.src-add {
-  padding: 22px 24px 18px;
-  border-bottom: 1px solid #ddd8d0;
-}
 .src-add-row { display: flex; gap: 6px; }
-.src-input {
-  flex: 1;
-  min-width: 0;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  font-size: 14px;
-  padding: 6px 14px;
-  border: 1px solid #ccc8c0;
-  border-radius: 20px;
-  background: #fff;
-  color: #1a1a1a;
-  outline: none;
-}
-.src-input:focus { border-color: #888; }
-.src-btn {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  font-size: 13px;
-  padding: 5px 14px;
-  border: 1px solid #ccc8c0;
-  border-radius: 20px;
-  background: transparent;
-  color: #555;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.src-btn:hover:not(:disabled) { background: #ede9e1; color: #1a1a1a; }
+.src-input { flex: 1; min-width: 0; color: #333; cursor: text; }
+.src-input:focus { border-color: #aaa; }
+.src-btn:hover:not(:disabled) { background: #ede9e1; color: #333; }
 .src-btn:disabled { opacity: 0.5; cursor: default; }
 .src-btn.primary { background: #1a1a1a; color: #f7f4ef; border-color: #1a1a1a; }
-.src-btn.primary:hover:not(:disabled) { background: #333; color: #fff; }
-.src-btn.danger { color: #bf3a3a; border-color: #e0b0b0; }
-.src-btn.danger:hover:not(:disabled) { background: #fbeaea; color: #bf3a3a; }
-.src-msg {
+.src-btn.danger { margin-left: auto; color: #bf3a3a; border-color: #e0b0b0; }
+.src-btn.danger:hover:not(:disabled) { background: #fbeaea; }
+.src-msg, .src-state, .files-toggle, .files-more, .src-head .source-badge, .file-status {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-size: 13px;
   color: #888;
-  margin-top: 8px;
-  min-height: 1em;
 }
-.src-msg.error { color: #bf3a3a; }
-.src-msg.ok    { color: #4a7a4a; }
-
-.src-card {
-  padding: 20px 24px 16px;
-  border-bottom: 1px solid #ddd8d0;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-}
+.src-head .source-badge { font-size: 11px; }
+.src-msg { margin-top: 8px; min-height: 1em; }
+.src-state { margin-top: 6px; }
+.stat-row .src-state { margin-top: 0; white-space: nowrap; }
+.src-msg.error, .src-state.error { color: #bf3a3a; }
+.src-msg.ok { color: #4a7a4a; }
 .src-head { display: flex; align-items: center; gap: 10px; }
-.src-kind {
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.8px;
-  text-transform: uppercase;
-  color: #8a857c;
-  border: 1px solid #ddd8d0;
-  border-radius: 4px;
-  padding: 2px 6px;
-  flex-shrink: 0;
-}
-.src-name {
-  flex: 1;
-  min-width: 0;
-  font-size: 14px;
-  font-weight: 600;
-  color: #1a1a1a;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.src-state { font-size: 13px; color: #888; margin-top: 6px; }
-.src-state.error { color: #bf3a3a; }
+.src-head .stat-label { font-weight: 600; color: #1a1a1a; }
 
 .dropzone {
   margin-top: 14px;
@@ -397,38 +346,19 @@ header h1 {
   border-radius: 10px;
   padding: 18px;
   text-align: center;
-  font-size: 14px;
+  font: 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #888;
   cursor: pointer;
-  transition: background 0.15s, border-color 0.15s, color 0.15s;
 }
 .dropzone:hover { border-color: #aaa; color: #555; }
 .dropzone.over { background: #eef2ee; border-color: #5a7a5a; color: #4a7a4a; }
-.dropzone u { text-decoration: underline; text-underline-offset: 2px; }
 .dropzone .hint { display: block; font-size: 12px; color: #aaa; margin-top: 4px; }
-
-.uploads { margin-top: 10px; }
-.upload-row { font-size: 13px; padding: 5px 0; }
-.upload-top { display: flex; justify-content: space-between; gap: 12px; }
-.upload-name { color: #333; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.upload-status { color: #888; white-space: nowrap; flex-shrink: 0; }
-.upload-row.error .upload-status { color: #bf3a3a; }
-.upload-row.done  .upload-status { color: #4a7a4a; }
-.upload-bar { height: 3px; background: #ede9e1; border-radius: 2px; margin-top: 4px; overflow: hidden; }
+.upload-bar { height: 3px; background: #ede9e1; border-radius: 2px; overflow: hidden; }
 .upload-bar div { height: 100%; background: #2a7abf; width: 0; transition: width 0.2s; }
-.upload-row.done .upload-bar, .upload-row.error .upload-bar { display: none; }
 
-.files-toggle {
-  margin-top: 12px;
-  font-size: 13px;
-  color: #888;
-  background: none;
-  border: none;
-  padding: 0;
-  cursor: pointer;
-}
+.files-toggle { margin-top: 12px; background: none; border: none; padding: 0; cursor: pointer; }
 .files-toggle:hover { color: #333; }
-.files-filter { margin-top: 10px; width: 100%; font-size: 13px; padding: 5px 12px; }
+.files-filter { margin-top: 10px; width: 100%; }
 .files {
   margin-top: 8px;
   max-height: 320px;
@@ -438,23 +368,12 @@ header h1 {
   border-radius: 8px;
   padding: 0 12px;
 }
-.file-row {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  padding: 5px 0;
-  border-bottom: 1px solid #f0ece6;
-  font-size: 13px;
-}
-.file-row:last-child { border-bottom: none; }
-.file-name { flex: 1; min-width: 0; color: #333; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.file-posts { color: #aaa; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.files .stat-label, .uploads .stat-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 12px; }
+.files-more { padding: 6px 0; font-size: 12px; color: #aaa; }
 .file-status { font-size: 11px; border-radius: 10px; padding: 1px 8px; white-space: nowrap; background: #f0ece6; color: #888; }
 .file-status.done       { background: #e8f0e8; color: #4a7a4a; }
 .file-status.processing { background: #e6eef6; color: #2a7abf; }
 .file-status.failed     { background: #fbeaea; color: #bf3a3a; }
-.file-status.removed    { background: #f3f1ed; color: #bbb; }
-.files-more { font-size: 12px; color: #aaa; padding: 6px 0; }
 
 /* ---- Pipeline ---- */
 
@@ -1106,7 +1025,7 @@ header h1 {
 
 <div id="view-sources" style="display:none">
   <div class="page">
-    <div class="src-add">
+    <div class="stats-section">
       <div class="stats-heading">Add a feed</div>
       <form class="src-add-row" onsubmit="addFeed(event)">
         <input id="feed-url" class="src-input" type="url" placeholder="paste an RSS or Atom link" required>
@@ -1654,98 +1573,70 @@ async function loadStats() {
 
 
 // ---- Sources ----
-// One card per source.  Cards are built once per set of sources and then
-// updated in place (state line, open file lists), so a refresh never
-// clears what is being typed, dropped or read.
+// One card per source, built once per set of sources and then updated in
+// place (state line, open file lists), so a refresh never clears what is
+// being typed, dropped or read.
 
-let sourcesData = null;   // last /api/sources
-const srcCards  = new Map();   // name -> { el, src, open, filter }
+let sourcesData = null;        // last /api/sources
+const srcCards = new Map();    // name -> { el, src, open, filter, files, filesKey }
 
 function fmtBytes(n) {
-  if (n < 1024) return n + ' B';
-  if (n < 1048576) return (n / 1024).toFixed(0) + ' KB';
-  if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
-  return (n / 1073741824).toFixed(1) + ' GB';
-}
-
-function srcKind(name) {
-  if (name.startsWith('dir:')) return 'folder';
-  if (name.startsWith('s3:'))  return 's3';
-  if (name.startsWith('rss:')) return 'feed';
-  return name.split(':')[0];
-}
-
-// What a card is titled: a long folder path keeps its end, the part that
-// tells folders apart (the full name is in the tooltip).
-function srcTarget(name) {
-  const t = name.slice(name.indexOf(':') + 1);
-  if (!name.startsWith('dir:') || t.length <= 48) return t;
-  const segs = t.split('/');
-  let out = segs.pop();
-  while (segs.length && out.length + segs[segs.length - 1].length < 44) out = segs.pop() + '/' + out;
-  return '…/' + out;
-}
-
-function srcState(src) {
-  if (!src.watched) return { text: src.docs + ' docs · not watched', error: false };
-  const parts = [src.docs + ' docs'];
-  if (src.error) return { text: 'listing failed: ' + src.error, error: true };
-  parts.push(src.last_ok ? 'listed ' + reltime(src.last_ok) : 'listing…');
-  parts.push('every ' + fmtInterval(src.interval));
-  return { text: parts.join(' · '), error: false };
+  const u = ['B', 'KB', 'MB', 'GB'];
+  let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return (i ? n.toFixed(1) : n) + ' ' + u[i];
 }
 
 function fmtInterval(s) {
-  if (s < 60) return s + 's';
-  if (s < 3600) return Math.round(s / 60) + ' min';
-  return Math.round(s / 3600) + ' h';
+  return s < 60 ? s + 's' : s < 3600 ? Math.round(s / 60) + ' min' : Math.round(s / 3600) + ' h';
+}
+
+function srcState(src) {
+  if (!src.watched) return [src.docs + ' docs · not watched', false];
+  if (src.error)    return ['listing failed: ' + src.error, true];
+  return [[src.docs + ' docs', src.last_ok ? 'listed ' + reltime(src.last_ok) : 'listing…',
+           'every ' + fmtInterval(src.interval)].join(' · '), false];
 }
 
 async function loadSources() {
   let data;
-  try { data = await fetch('/api/sources').then(r => r.json()); }
-  catch { return; }
-  data.sources.forEach(src => { src.kind = srcKind(src.name); });
+  try { data = await fetch('/api/sources').then(r => r.json()); } catch { return; }
   sourcesData = data;
-  const add = document.getElementById('feed-add');
-  const url = document.getElementById('feed-url');
-  add.disabled = url.disabled = data.serve_mode;
+  document.getElementById('feed-add').disabled =
+    document.getElementById('feed-url').disabled = data.serve_mode;
   if (data.serve_mode) setFeedMsg('Serve-only mode: sources are not watched.', '');
-  const names = data.sources.map(s => s.name).join('\n');
   const list  = document.getElementById('sources-list');
+  const names = data.sources.map(s => s.name).join('\n');
   if (list.dataset.names !== names) {
     list.dataset.names = names;
-    list.innerHTML = '';
-    for (const name of [...srcCards.keys()]) if (!data.sources.some(s => s.name === name)) srcCards.delete(name);
-    if (!data.sources.length) list.innerHTML = '<div class="empty"><p>No sources.</p></div>';
+    list.innerHTML = data.sources.length ? '' : '<div class="empty"><p>No sources.</p></div>';
+    for (const name of [...srcCards.keys()])
+      if (!data.sources.some(s => s.name === name)) srcCards.delete(name);
     data.sources.forEach(src => {
-      let card = srcCards.get(src.name);
-      if (!card) { card = { el: buildSourceCard(src), src, open: false, filter: '' }; srcCards.set(src.name, card); }
-      list.appendChild(card.el);
+      if (!srcCards.has(src.name))
+        srcCards.set(src.name, { el: buildSourceCard(src), open: false, filter: '' });
+      list.appendChild(srcCards.get(src.name).el);
     });
   }
   data.sources.forEach(src => {
     const card = srcCards.get(src.name);
     card.src = src;
-    const st = srcState(src);
+    const [text, error] = srcState(src);
     const line = card.el.querySelector('.src-state');
-    line.textContent = st.text;
-    line.classList.toggle('error', st.error);
-    line.title = src.error || '';
-    card.el.querySelector('.files-toggle').textContent =
-      (card.open ? '▾ hide ' : '▸ show ') + (src.kind === 'feed' ? 'items' : 'files');
+    line.textContent = text;
+    line.classList.toggle('error', error);
     if (card.open) loadSourceFiles(src.name);
   });
 }
 
 function buildSourceCard(src) {
-  const kind = src.kind;
+  const { kind, short } = sourceParts(src.name);
   const el = document.createElement('div');
-  el.className = 'src-card';
+  el.className = 'stats-section';
   el.innerHTML = `
     <div class="src-head">
-      <span class="src-kind">${esc(kind)}</span>
-      <span class="src-name" title="${esc(src.name)}">${esc(srcTarget(src.name))}</span>
+      <span class="source-badge">${esc(kind)}</span>
+      <span class="stat-label source-name" title="${esc(src.name)}">${esc(short)}</span>
       ${src.removable ? `<button class="src-btn danger">Remove</button>` : ''}
     </div>
     <div class="src-state"></div>
@@ -1756,13 +1647,13 @@ function buildSourceCard(src) {
       </div>
       <input type="file" multiple hidden ${kind === 's3' ? 'accept=".pdf,application/pdf"' : ''}>
       <div class="uploads"></div>` : ''}
-    <button class="files-toggle"></button>
+    <button class="files-toggle">▸ show ${kind === 'rss' ? 'items' : 'files'}</button>
     <div class="files-box" style="display:none">
       <input class="files-filter src-input" type="search" placeholder="filter…">
       <div class="files"></div>
     </div>`;
   const name = src.name;
-  const rm = el.querySelector('.src-btn.danger');
+  const rm = el.querySelector('.danger');
   if (rm) rm.onclick = () => removeSource(rm, name);
   el.querySelector('.files-toggle').onclick = () => toggleFiles(name);
   el.querySelector('.files-filter').oninput = e => {
@@ -1777,11 +1668,7 @@ function buildSourceCard(src) {
     input.onchange = () => { uploadFiles(name, [...input.files]); input.value = ''; };
     dz.ondragenter = dz.ondragover = e => { e.preventDefault(); dz.classList.add('over'); };
     dz.ondragleave = e => { if (!dz.contains(e.relatedTarget)) dz.classList.remove('over'); };
-    dz.ondrop = e => {
-      e.preventDefault();
-      dz.classList.remove('over');
-      uploadFiles(name, [...e.dataTransfer.files]);
-    };
+    dz.ondrop = e => { e.preventDefault(); dz.classList.remove('over'); uploadFiles(name, [...e.dataTransfer.files]); };
   }
   return el;
 }
@@ -1795,8 +1682,8 @@ function toggleFiles(name) {
   const card = srcCards.get(name);
   card.open = !card.open;
   card.el.querySelector('.files-box').style.display = card.open ? '' : 'none';
-  card.el.querySelector('.files-toggle').textContent =
-    (card.open ? '▾ hide ' : '▸ show ') + (card.src.kind === 'feed' ? 'items' : 'files');
+  const btn = card.el.querySelector('.files-toggle');
+  btn.textContent = (card.open ? '▾ hide' : '▸ show') + btn.textContent.slice(btn.textContent.lastIndexOf(' '));
   if (card.open) loadSourceFiles(name);
 }
 
@@ -1820,70 +1707,66 @@ function renderSourceFiles(name) {
   const card = srcCards.get(name);
   const box  = card.el.querySelector('.files');
   const all  = card.files || [];
-  const f    = card.filter;
-  let rows = f ? all.filter(x => x.name.toLowerCase().includes(f)) : all;
-  if (card.src.kind !== 'feed') rows = [...rows].sort((a, b) => a.name.localeCompare(b.name));
+  let rows = card.filter ? all.filter(x => x.name.toLowerCase().includes(card.filter)) : all;
+  if (sourceParts(name).kind !== 'rss') rows = [...rows].sort((a, b) => a.name.localeCompare(b.name));
   card.el.querySelector('.files-filter').style.display = all.length > 10 ? '' : 'none';
-  if (!all.length) { box.innerHTML = `<div class="files-more">nothing here yet</div>`; return; }
   const top = box.scrollTop;
-  box.innerHTML = rows.slice(0, FILES_SHOWN).map(x => `
-    <div class="file-row">
-      <span class="file-name" title="${esc(x.name)}">${esc(x.name)}</span>
-      <span class="file-posts">${x.posts ? x.posts + ' posts' : ''}</span>
-      <span class="file-status ${esc(x.status)}">${esc(x.status)}</span>
-    </div>`).join('') +
+  box.innerHTML = !all.length ? '<div class="files-more">nothing here yet</div>' :
+    rows.slice(0, FILES_SHOWN).map(x => `
+      <div class="stat-row">
+        <span class="stat-label" title="${esc(x.name)}">${esc(x.name)}</span>
+        <span class="files-more">${x.posts ? x.posts + ' posts' : ''}</span>
+        <span class="file-status ${esc(x.status)}">${esc(x.status)}</span>
+      </div>`).join('') +
     (rows.length > FILES_SHOWN ? `<div class="files-more">${rows.length - FILES_SHOWN} more — filter to find one</div>` : '') +
-    (f && !rows.length ? `<div class="files-more">no match</div>` : '');
+    (card.filter && !rows.length ? '<div class="files-more">no match</div>' : '');
   box.scrollTop = top;
 }
 
 // Uploads go one at a time per source, each with its own progress row.
-const uploadQueues = new Map();   // name -> Promise (the tail of its queue)
+const uploadQueues = new Map();   // name -> the tail of its queue (a Promise)
 
 function uploadFiles(name, files) {
-  const card = srcCards.get(name);
-  const box  = card.el.querySelector('.uploads');
+  const box = srcCards.get(name).el.querySelector('.uploads');
   files.forEach(file => {
     const row = document.createElement('div');
-    row.className = 'upload-row';
-    row.innerHTML = `<div class="upload-top"><span class="upload-name"></span><span class="upload-status">waiting</span></div>
+    row.innerHTML = `<div class="stat-row"><span class="stat-label"></span><span class="src-state">waiting</span></div>
                      <div class="upload-bar"><div></div></div>`;
-    row.querySelector('.upload-name').textContent = file.name;
+    row.querySelector('.stat-label').textContent = file.name;
     box.appendChild(row);
-    const tail = (uploadQueues.get(name) || Promise.resolve()).then(() => uploadOne(name, file, row));
-    uploadQueues.set(name, tail);
+    uploadQueues.set(name, (uploadQueues.get(name) || Promise.resolve()).then(() => uploadOne(name, file, row)));
   });
 }
 
 function uploadOne(name, file, row) {
-  const status = row.querySelector('.upload-status');
-  const bar    = row.querySelector('.upload-bar div');
-  const fail = msg => { row.classList.add('error'); status.textContent = msg; };
-  if (file.size === 0) { fail('empty file'); return; }
-  if (file.size > sourcesData.max_upload) { fail('too large'); return; }
+  const status = row.querySelector('.src-state');
+  const bar    = row.querySelector('.upload-bar');
+  const end = (msg, ok) => {
+    status.textContent = msg;
+    status.style.color = ok ? '#4a7a4a' : '#bf3a3a';
+    bar.remove();
+    if (ok) setTimeout(() => row.remove(), 15000);
+  };
+  if (file.size === 0) return end('empty file');
+  if (file.size > sourcesData.max_upload) return end('too large');
   return new Promise(resolve => {
-    const xhr = new XMLHttpRequest();
+    const xhr = new XMLHttpRequest();   // fetch can't report upload progress
     xhr.open('PUT', '/api/sources/upload?source=' + encodeURIComponent(name) +
                     '&file=' + encodeURIComponent(file.name));
     xhr.upload.onprogress = e => {
       if (!e.lengthComputable) return;
-      bar.style.width = (100 * e.loaded / e.total).toFixed(1) + '%';
+      bar.firstChild.style.width = (100 * e.loaded / e.total).toFixed(1) + '%';
       status.textContent = fmtBytes(e.loaded) + ' / ' + fmtBytes(e.total);
     };
     xhr.onload = () => {
       if (xhr.status === 401) { window.location.href = '/login'; return; }
-      if (xhr.status === 201) {
-        row.classList.add('done');
-        status.textContent = 'uploaded · appears on the next listing';
-        setTimeout(() => row.remove(), 15000);
-      } else {
-        let msg = 'failed (HTTP ' + xhr.status + ')';
-        try { msg = JSON.parse(xhr.responseText).error || msg; } catch {}
-        fail(msg);
-      }
+      let msg = 'failed (HTTP ' + xhr.status + ')';
+      try { msg = JSON.parse(xhr.responseText).error || msg; } catch {}
+      if (xhr.status === 201) end('uploaded · appears on the next listing', true);
+      else end(msg);
       resolve();
     };
-    xhr.onerror = () => { fail('connection lost'); resolve(); };
+    xhr.onerror = () => { end('connection lost'); resolve(); };
     status.textContent = 'uploading…';
     xhr.send(file);
   });
@@ -1899,12 +1782,10 @@ async function addFeed(e) {
   e.preventDefault();
   const input = document.getElementById('feed-url');
   const btn   = document.getElementById('feed-add');
-  const url   = input.value.trim();
-  if (!url) return;
   btn.disabled = true;
   setFeedMsg('Reading the feed…', '');
   try {
-    const res  = await fetch('/api/sources/feed', { method: 'POST', body: url });
+    const res  = await fetch('/api/sources/feed', { method: 'POST', body: input.value.trim() });
     const data = await res.json();
     if (res.ok) {
       input.value = '';
@@ -1916,17 +1797,16 @@ async function addFeed(e) {
 }
 
 async function removeSource(btn, name) {
-  if (!confirm(`Stop watching ${srcTarget(name)}?\n\nIts documents are removed unless another source holds them; their posts stay.`)) return;
+  if (!confirm(`Stop watching ${name}?\n\nIts documents are removed unless another source holds them; their posts stay.`)) return;
   btn.disabled = true;
-  try {
-    const res = await fetch('/api/sources/remove?source=' + encodeURIComponent(name), { method: 'POST' });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      alert(data.error || 'failed');
-      btn.disabled = false;
-      return;
-    }
-  } catch { btn.disabled = false; return; }
+  const res = await fetch('/api/sources/remove?source=' + encodeURIComponent(name), { method: 'POST' })
+    .catch(() => null);
+  if (!res || !res.ok) {
+    const data = res ? await res.json().catch(() => ({})) : {};
+    alert(data.error || 'failed');
+    btn.disabled = false;
+    return;
+  }
   setTimeout(loadSources, 500);
 }
 
@@ -2019,12 +1899,19 @@ function renderBar(j) {
   return `<div class="progress-track">${segs.join('')}</div>`;
 }
 
-// "dir:/srv/papers" -> "dir papers", "s3:bucket/inbox" -> "s3 bucket/inbox"
-function sourceLabel(src) {
+// "dir:/srv/papers" -> { kind: 'dir', short: 'papers' }; other kinds keep
+// their whole target ("s3:bucket/inbox" -> 's3', 'bucket/inbox').
+function sourceParts(src) {
   const i = src.indexOf(':');
-  if (i < 0) return src;
+  if (i < 0) return { kind: '', short: src };
   const kind = src.slice(0, i), target = src.slice(i + 1);
-  return kind + ' ' + (kind === 'dir' ? target.replace(/\/+$/, '').split('/').pop() : target);
+  return { kind, short: kind === 'dir' ? target.replace(/\/+$/, '').split('/').pop() : target };
+}
+
+// "dir:/srv/papers" -> "dir papers"
+function sourceLabel(src) {
+  const { kind, short } = sourceParts(src);
+  return kind ? kind + ' ' + short : short;
 }
 
 function renderJobCard(j, rank) {
