@@ -21,4 +21,5 @@
   (ssl            (>= 0.7))
   (digestif       (>= 1.0))
   (cstruct        (>= 6.0))
+  (decompress     (>= 1.5))
   (alcotest       (and :with-test (>= 1.7)))))

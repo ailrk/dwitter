@@ -4,6 +4,8 @@
  (libraries
   eio
   eio.unix
+  decompress.gz
+  decompress.zl
   yojson
   base64
   digestif

@@ -1,6 +1,6 @@
 (* Plain text from HTML: enough to read an article, not a browser.
-   - The main region is picked: the largest <article>, else <main>, else
-     <body>, else everything.
+   - The main region is picked: <main> (its article, when it holds just
+     one), else the largest <article>, else <body>, else everything.
    - Scripts, styles, navigation, asides, footers, forms and comments are
      dropped with their content.
    - Block elements become line breaks, headings "#" lines, list items "- ".
@@ -102,36 +102,39 @@ let block = ["p"; "div"; "br"; "section"; "article"; "main"; "header"; "blockquo
 
 (* --- Main region --- *)
 
-(* Content of the largest <tag>...</tag> in [s], if any. *)
-let largest_region s tag =
+(* Contents of each <tag>...</tag> in [s], in order. *)
+let regions s tag =
   let lower = String.lowercase_ascii s in
   let open_ = "<" ^ tag and close = "</" ^ tag in
-  let rec go from best =
+  let rec go from acc =
     match find_ci lower open_ from with
-    | None -> best
+    | None -> List.rev acc
     | Some i ->
       let after = i + String.length open_ in
-      if after < String.length s && is_name_char s.[after] then go after best  (* <articles> *)
+      if after < String.length s && is_name_char s.[after] then go after acc  (* <articles> *)
       else
         let body_start = tag_end s i in
         match find_ci lower close body_start with
-        | None -> best
-        | Some j ->
-          let region = String.sub s body_start (j - body_start) in
-          let best = match best with
-            | Some b when String.length b >= String.length region -> Some b
-            | _ -> Some region in
-          go (j + String.length close) best
+        | None -> List.rev acc
+        | Some j -> go (j + String.length close) (String.sub s body_start (j - body_start) :: acc)
   in
-  go 0 None
+  go 0 []
 
+let largest = function
+  | [] -> None
+  | r :: rs -> Some (List.fold_left (fun a b -> if String.length b > String.length a then b else a) r rs)
+
+(* <main> is the page's dominant content; an <article> is any
+   self-contained piece — the post, or each card of a listing.  So: the one
+   article in <main>; <main> itself when it holds several (a post with
+   related-post cards) or none; without a <main>, the largest article. *)
 let main_region s =
-  match largest_region s "article" with
-  | Some r -> r
+  match largest (regions s "main") with
+  | Some m -> (match regions m "article" with [a] -> a | _ -> m)
   | None ->
-    match largest_region s "main" with
-    | Some r -> r
-    | None -> Option.value (largest_region s "body") ~default:s
+    match largest (regions s "article") with
+    | Some a -> a
+    | None -> Option.value (largest (regions s "body")) ~default:s
 
 (* --- Conversion --- *)
 

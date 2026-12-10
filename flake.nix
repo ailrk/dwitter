@@ -21,7 +21,7 @@
           buildInputs = with ocamlPkgs; [
             eio eio_main
             yojson base64 digestif ssl
-            ocaml_sqlite3 cstruct
+            ocaml_sqlite3 cstruct decompress
           ];
           nativeBuildInputs = [ pkgs.makeWrapper ];
           # the PDF tools dwitter runs: pdftotext, pdfinfo (poppler), mutool (mupdf)
@@ -51,6 +51,7 @@
             ssl
             ocaml_sqlite3
             cstruct
+            decompress
             alcotest
           ] ++ [
             pkgs.pkg-config

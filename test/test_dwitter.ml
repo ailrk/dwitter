@@ -156,9 +156,63 @@ let sources env = [
        | Ok { upload = None; _ } -> true | _ -> false));
 ]
 
+(* --- HTML to text: which region is the article --- *)
+
+let html_text = [
+  case "main region: its one article, all of it beside cards, else the largest article" (fun () ->
+    let page body = "<html><body><nav>Menu</nav>" ^ body ^ "<footer>Foot</footer></body></html>" in
+    let has text s = Util.contains (Html_text.of_html (page s)) text in
+    let post = "<p>The post itself.</p>" and card n = "<article>Card " ^ n ^ "</article>" in
+    (* a post with related-post cards: the post is in <main>, not an <article> *)
+    let p = "<main>" ^ post ^ card "a" ^ card "b" ^ "</main>" in
+    check Alcotest.bool "post kept" true (has "The post itself." p);
+    (* the one article in <main>: comments beside it are left out *)
+    let p = "<main><article>" ^ post ^ "</article><section>A comment</section></main>" in
+    check Alcotest.bool "article" true (has "The post itself." p);
+    check Alcotest.bool "comments out" false (has "A comment" p);
+    (* no <main>: the largest article *)
+    let p = card "x" ^ "<article>" ^ post ^ "</article>" in
+    check Alcotest.bool "largest" true (has "The post itself." p);
+    check Alcotest.bool "nav out" false (has "Menu" p));
+]
+
 (* --- HTTP --- *)
 
+let of_hex h = String.init (String.length h / 2) (fun i -> Char.chr (int_of_string ("0x" ^ String.sub h (2 * i) 2)))
+
+(* "hello gzip " x 2000, compressed by Python's gzip and zlib modules *)
+let gzipped  = of_hex "1f8b0800000000000203edc6b10d00200800b05778ce880989ce5ecf0fccedd45c5537f63f2f52555555555555555555555555555555555555555555555555555555555555555555555555555555555555e76d17d00508f0550000"
+let zlibbed  = of_hex "789cedc6b10d00200800b05778ce880989ce5ecf0fccedd45c5537f63f2f52555555555555555555555555555555555555555555555555555555555555555555555555555555555555e76df786af32"
+
 let http env ~port = [
+  case "compressed responses are decoded; an unknown encoding is an error" (fun () ->
+    let expected = String.concat "" (List.init 2000 (fun _ -> "hello gzip ")) in
+    Eio.Switch.run @@ fun sw ->
+    Eio.Fiber.first
+      (fun () ->
+        Http_server.run ~env ~sw ~port (fun flow (req : Http_server.request) ->
+          match req.path with
+          | "/gz-bytes" ->
+            (* chunked, a byte per chunk: a server's gzip header can arrive
+               split like this *)
+            Eio.Flow.copy_string
+              ("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n"
+               ^ String.concat "" (List.init (String.length gzipped) (fun i ->
+                   Printf.sprintf "1\r\n%c\r\n" gzipped.[i]))
+               ^ "0\r\n\r\n") flow
+          | path ->
+            let coding, body = match path with
+              | "/gz" -> "gzip", gzipped | "/zl" -> "deflate", zlibbed | _ -> "br", "x" in
+            Http_server.write_response flow 200 body ~headers:["Content-Encoding", coding]))
+      (fun () ->
+        let get path = Http_client.get ~env ~base_url:(Printf.sprintf "http://127.0.0.1:%d" port)
+                         ~path ~headers:[] in
+        check Alcotest.string "gzip" expected (snd (get "/gz"));
+        check Alcotest.string "deflate" expected (snd (get "/zl"));
+        check Alcotest.string "gzip, byte by byte" expected (snd (get "/gz-bytes"));
+        check Alcotest.bool "br refused" true
+          (match get "/br" with _ -> false | exception Failure _ -> true)));
+
   case "a streamed body larger than the read buffer arrives whole" (fun () ->
     let file = Filename.concat (temp_dir "dwitter-http") "big" in
     let data = String.init (20 * 1024 * 1024) (fun i -> Char.chr (i * 7 mod 251)) in
@@ -543,6 +597,7 @@ let () =
         "task",     task;
         "config",   config;
         "sources",  sources env;
+        "html",     html_text;
         "http",     http env ~port:(port + 1);
         "watcher",  watcher env;
         "store",    store;

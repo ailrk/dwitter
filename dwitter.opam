@@ -18,6 +18,7 @@ depends: [
   "ssl" {>= "0.7"}
   "digestif" {>= "1.0"}
   "cstruct" {>= "6.0"}
+  "decompress" {>= "1.5"}
   "alcotest" {with-test & >= "1.7"}
   "odoc" {with-doc}
 ]

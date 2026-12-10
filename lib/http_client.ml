@@ -242,6 +242,78 @@ let iter_body reader ~chunked ~length ~on_data =
     go ()
   end
 
+(* --- Content-Encoding ---
+   A body arrives as sent: compressed if the server chose to, which some do
+   even when the request didn't offer it.  gzip and deflate are decoded as
+   they stream in; any other encoding is an error, never parsed as is. *)
+
+module type INFLATE = sig
+  type decoder
+  val decode  : decoder -> [ `Await of decoder | `Flush of decoder | `End of decoder | `Malformed of string ]
+  val src     : decoder -> De.bigstring -> int -> int -> decoder
+  val flush   : decoder -> decoder
+  val dst_rem : decoder -> int
+end
+
+(* A sink for compressed chunks that passes the decoded bytes to [on_data];
+   [finish] checks the stream ended where it should.  Input is handed to
+   the decoder in [De.io_buffer_size] blocks, as its own channel source
+   does: it mis-decodes input split much finer (a server sending a byte per
+   chunk). *)
+module Inflate (D : INFLATE) = struct
+  let sink (d0 : D.decoder) ~o ~on_data =
+    let d = ref d0 and ended = ref false and got_input = ref false in
+    let pending = Buffer.create De.io_buffer_size in
+    let i = De.bigstring_create De.io_buffer_size in
+    let emit dec =
+      let n = De.io_buffer_size - D.dst_rem dec in
+      if n > 0 then on_data (String.init n (Bigarray.Array1.unsafe_get o)) in
+    let rec run dec = match D.decode dec with
+      | `Await dec -> dec
+      | `Flush dec -> emit dec; run (D.flush dec)
+      | `End dec   -> emit dec; ended := true; dec
+      | `Malformed e -> failwith ("bad compressed body: " ^ e) in
+    (* the first [n] pending bytes, as one input block *)
+    let give n =
+      let block = Buffer.sub pending 0 n in
+      let rest = Buffer.sub pending n (Buffer.length pending - n) in
+      Buffer.clear pending; Buffer.add_string pending rest;
+      String.iteri (Bigarray.Array1.unsafe_set i) block;
+      if not !ended then d := run (D.src !d i 0 n) in
+    let feed s =
+      if s <> "" then got_input := true;
+      Buffer.add_string pending s;
+      while Buffer.length pending >= De.io_buffer_size do give De.io_buffer_size done in
+    let finish () =
+      if Buffer.length pending > 0 then give (Buffer.length pending);
+      if !got_input && not !ended then begin
+        d := run (D.src !d i 0 0);   (* end of input *)
+        if not !ended then raise (Truncated "compressed body ended early")
+      end in
+    feed, finish
+end
+
+module Gunzip  = Inflate (Gz.Inf)
+module Inflate_zlib = Inflate (Zl.Inf)
+
+(* The body stream [iter], decoded per the response's Content-Encoding. *)
+let decode_body headers iter =
+  let coding = String.lowercase_ascii (String.trim
+                 (Option.value ~default:"" (List.assoc_opt "content-encoding" headers))) in
+  let inflating sink = fun ~on_data ->
+    let o = De.bigstring_create De.io_buffer_size in
+    let feed, finish = sink ~o ~on_data in
+    iter ~on_data:feed;
+    finish () in
+  match coding with
+  | "" | "identity" -> iter
+  | "gzip" | "x-gzip" ->
+    inflating (fun ~o -> Gunzip.sink (Gz.Inf.decoder `Manual ~o) ~o)
+  | "deflate" ->
+    inflating (fun ~o -> Inflate_zlib.sink
+                  (Zl.Inf.decoder `Manual ~o ~allocate:(fun bits -> De.make_window ~bits)) ~o)
+  | c -> fun ~on_data:_ -> failwith ("unsupported Content-Encoding: " ^ c)
+
 (* Split a body stream into trimmed, non-empty lines. *)
 let line_splitter ~on_line =
   let pending = Buffer.create 512 in
@@ -291,7 +363,7 @@ let request ~env ?timeout ?body_file ~meth (u : url) ~path ~headers ~body k =
     let reader = Eio.Buf_read.of_flow flow ~max_size:(256 * 1024 * 1024) in
     let status  = read_status reader in
     let chunked, length, resp_headers = parse_headers reader in
-    k status resp_headers (iter_body reader ~chunked ~length)
+    k status resp_headers (decode_body resp_headers (iter_body reader ~chunked ~length))
   in
   match timeout with
   | None -> run ()
