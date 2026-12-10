@@ -145,7 +145,16 @@ item's full content when the feed includes it, otherwise the linked article
 (or PDF). Items that fall off the feed are kept, and an item is fetched again
 only when the feed marks it as updated.
 
-dwitter never touches the files in your folders. What it downloads goes to
+The admin panel's **Sources** tab lists what each source holds and how far
+each document has got. Drop files onto a folder or bucket there to add them
+(up to 1 GB each; buckets take PDFs), or paste a feed's link to follow it. An
+upload never replaces a file of the same name. Feeds added this way are kept
+in the database and watched again after a restart; removing one is like
+removing it from the configuration: its documents are removed unless another
+source holds them, and their posts stay.
+
+dwitter never touches the files in your folders, except to add the ones you
+upload. What it downloads goes to
 the data directory and is deleted once nothing needs it (see
 [Cleanup](#cleanup)).
 
@@ -258,6 +267,10 @@ A synthesis has `source_docs` and `doc_ids` (lists) instead of `source_doc` and
 | `POST /api/retry[?id=]` | Retry failed tasks, of one document or all |
 | `POST /api/flag?id=` | Flag a post; the body is an optional correction |
 | `POST /api/post` | Publish the next post now |
+| `GET /api/sources`, `/api/sources/files?source=` | Sources, and what one holds |
+| `PUT /api/sources/upload?source=&file=` | Add a file to a folder or bucket; the body is the file |
+| `POST /api/sources/feed` | Follow a feed; the body is its URL |
+| `POST /api/sources/remove?source=` | Stop following a feed added here |
 
 To follow the feed without missing anything, keep the cursor of the last item
 you handled and reconnect to `/api/stream` with it in the `Last-Event-ID`
