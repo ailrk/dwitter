@@ -167,7 +167,7 @@ let http env ~port = [
     Eio.Switch.run @@ fun sw ->
     Eio.Fiber.first
       (fun () ->
-        Http_server.run ~env ~sw ~port ~streamed:(fun m _ -> m = "PUT")
+        Http_server.run ~env ~sw ~port
           (fun flow (req : Http_server.request) ->
             req.read_body (Buffer.add_string got);
             Http_server.write_json flow 201 "{}"))
@@ -274,7 +274,7 @@ let fake_llm ~env ~sw ~port =
     let system =
       try
         let open Yojson.Basic.Util in
-        Yojson.Basic.from_string req.body |> member "messages" |> to_list
+        Yojson.Basic.from_string (req.body ()) |> member "messages" |> to_list
         |> List.map (fun m -> m |> member "content" |> to_string) |> String.concat "\n"
       with _ -> "" in
     let reply = match !next_reply with

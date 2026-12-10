@@ -3,16 +3,16 @@
 
 val url_decode : string -> string
 
-(* [body] is read before the handler runs, except on the routes [run]'s
-   [streamed] picks: there [body] is "" and the handler pulls the body with
-   [read_body], chunk by chunk (each within the request timeout). *)
+(* The body is read when the handler asks: whole with [body ()] (at most
+   8 MiB, within the request timeout), or streamed with [read_body], chunk
+   by chunk (each within the request timeout). *)
 type request = {
   meth        : string;
   path        : string;
   query       : (string * string) list;
   headers     : (string * string) list;
-  body        : string;
   body_length : int;                         (* Content-Length; 0 if none *)
+  body        : unit -> string;
   read_body   : (string -> unit) -> unit;
 }
 
@@ -22,10 +22,8 @@ val write_response : ?headers:(string * string) list -> [> Eio.Flow.sink_ty ] Ei
 val write_json     : [> Eio.Flow.sink_ty ] Eio.Resource.t -> int -> string -> unit
 val write_redirect : [> Eio.Flow.sink_ty ] Eio.Resource.t -> string -> unit
 
-(* Serve [port] until cancelled.  [streamed meth path]: requests whose body
-   the handler reads itself (default: none). *)
+(* Serve [port] until cancelled. *)
 val run :
-  ?streamed:(string -> string -> bool) ->
   env:Eio_unix.Stdenv.base ->
   sw:Eio.Switch.t ->
   port:int ->

@@ -230,7 +230,7 @@ type ctx = {
 }
 
 let form_fields (req : Http_server.request) =
-  String.split_on_char '&' req.body
+  String.split_on_char '&' (req.body ())
   |> List.filter_map (fun s ->
      match String.index_opt s '=' with
      | None -> None
@@ -652,7 +652,7 @@ let handle_source_files (c : ctx) flow (req : Http_server.request) =
    every 15 minutes; then it is stored (and watched again after a restart)
    and handed to the pipeline. *)
 let handle_add_feed (c : ctx) ~env flow (req : Http_server.request) =
-  let url = String.trim req.body in
+  let url = String.trim (req.body ()) in
   (* a fragment is never sent to the server; after '#' come dwitter's own
      parameters in a spec *)
   let url = match String.index_opt url '#' with Some i -> String.sub url 0 i | None -> url in
@@ -744,7 +744,7 @@ let handle_flag (c : ctx) ~store flow (req : Http_server.request) =
   if id <= 0 then
     Http_server.write_json flow 400 {|{"error":"missing id"}|}
   else begin
-    let comment = String.trim req.body in
+    let comment = String.trim (req.body ()) in
     Store.flag_dweet store id comment;
     (* The flag is stored; outside serve mode, have the pipeline act on it
        now (otherwise it is picked up at the next pipeline start). *)
@@ -915,4 +915,3 @@ let start ~env ~sw ~cfg (c : ctx) =
       cfg.port c.auth.setup_code;
   Printf.printf "Listening on http://localhost:%d\n%!" cfg.port;
   Http_server.run ~env ~sw ~port:cfg.port (make_handler ~env c)
-    ~streamed:(fun meth path -> meth = "PUT" && path = "/api/sources/upload")

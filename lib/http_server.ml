@@ -1,5 +1,6 @@
 (* Minimal HTTP/1.1 server over raw eio TCP.
-   Parses method + path, reads body, hands off to a handler.
+   Parses method + path + headers and hands off to a handler, which reads
+   the body as it needs it: whole, or streamed.
    The handler receives the raw flow for SSE connections that need
    to stay open and stream. *)
 
@@ -19,17 +20,18 @@ let url_decode s =
   done;
   Buffer.contents buf
 
-(* A request's body is read before the handler runs ([body]) — except on
-   the routes [run]'s [streamed] picks (uploads), where [body] is "" and the
-   handler pulls it with [read_body], chunk by chunk, never all in memory. *)
+(* The body is left on the connection until the handler asks for it: all
+   at once with [body ()] (bounded in size and time, like the head), or
+   streamed with [read_body] (an upload: any size, each chunk within the
+   request timeout). *)
 type request = {
   meth        : string;
   path        : string;
   query       : (string * string) list;
   headers     : (string * string) list;
-  body        : string;
-  body_length : int;                            (* Content-Length; 0 if none *)
-  read_body   : (string -> unit) -> unit;      (* each chunk, in order *)
+  body_length : int;                         (* Content-Length; 0 if none *)
+  body        : unit -> string;
+  read_body   : (string -> unit) -> unit;   (* each chunk, in order *)
 }
 
 let content_type path =
@@ -113,36 +115,37 @@ let parse_head reader =
         | Some n when n >= 0 -> n
         | _ -> failwith "bad Content-Length")
     | None -> 0 in
-  { meth; path; query; headers; body = ""; body_length; read_body = (fun _ -> ()) }
+  meth, path, query, headers, body_length
 
-(* A client gets this long to send its whole request (line, headers, body);
-   idle or trickling connections are dropped.  A streamed body instead gets
-   this long for each chunk.  Responses — including long-lived SSE streams —
-   are not limited. *)
+(* A client gets this long to send its request's head, and its body when
+   read whole; a streamed body gets this long for each chunk.  Idle or
+   trickling connections are dropped.  Responses — including long-lived SSE
+   streams — are not limited. *)
 let request_timeout = 30.0
 
+let max_body = 8 * 1024 * 1024   (* read whole *)
 let chunk_size = 65536
 
-let handle_connection ~clock ~streamed handler flow =
+let handle_connection ~clock handler flow =
   match
-    let reader = Eio.Buf_read.of_flow flow ~max_size:(8 * 1024 * 1024) in
-    Eio.Time.with_timeout_exn clock request_timeout (fun () ->
-      let req = parse_head reader in
-      if streamed req.meth req.path then
-        let read_body f =
-          let rec go left =
-            if left > 0 then begin
-              let chunk = Eio.Time.with_timeout_exn clock request_timeout (fun () ->
-                Eio.Buf_read.ensure reader 1;
-                Eio.Buf_read.take (min left (min chunk_size (Eio.Buf_read.buffered_bytes reader))) reader) in
-              f chunk;
-              go (left - String.length chunk)
-            end in
-          go req.body_length in
-        { req with read_body }
-      else
-        let body = Eio.Buf_read.take req.body_length reader in
-        { req with body; read_body = (fun f -> if body <> "" then f body) })
+    let reader = Eio.Buf_read.of_flow flow ~max_size:max_body in
+    let meth, path, query, headers, body_length =
+      Eio.Time.with_timeout_exn clock request_timeout (fun () -> parse_head reader) in
+    let timed f = Eio.Time.with_timeout_exn clock request_timeout f in
+    let read_body f =
+      let rec go left =
+        if left > 0 then begin
+          let chunk = timed (fun () ->
+            Eio.Buf_read.ensure reader 1;
+            Eio.Buf_read.take (min left (min chunk_size (Eio.Buf_read.buffered_bytes reader))) reader) in
+          f chunk;
+          go (left - String.length chunk)
+        end in
+      go body_length in
+    let whole = lazy (
+      if body_length > max_body then failwith "request body too large";
+      timed (fun () -> Eio.Buf_read.take body_length reader)) in
+    { meth; path; query; headers; body_length; read_body; body = (fun () -> Lazy.force whole) }
   with
   | exception (Eio.Cancel.Cancelled _ as e) -> raise e
   | exception _  -> ()   (* bad request — just close *)
@@ -154,14 +157,14 @@ let handle_connection ~clock ~streamed handler flow =
 
 (* accept_fork runs each connection in its own fiber and closes its socket
    when the handler returns or raises. *)
-let run ?(streamed = fun _ _ -> false) ~env ~sw ~port handler =
+let run ~env ~sw ~port handler =
   let net    = Eio.Stdenv.net env in
   let socket = Eio.Net.listen net ~sw ~reuse_addr:true ~backlog:128
     (`Tcp (Eio.Net.Ipaddr.V4.any, port))
   in
   let rec accept_loop () =
     Eio.Net.accept_fork ~sw socket ~on_error:ignore
-      (fun flow _addr -> handle_connection ~clock:(Eio.Stdenv.clock env) ~streamed handler flow);
+      (fun flow _addr -> handle_connection ~clock:(Eio.Stdenv.clock env) handler flow);
     accept_loop ()
   in
   accept_loop ()
