@@ -923,16 +923,22 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
     let c = Gc.take_collected s.gc in
     gc_total := !gc_total + c.bytes + swept.bytes + swept.db_bytes;
     let part label (g : Gc.stats) =
-      Printf.sprintf "%s %d files/dirs (%s), %d page texts" label g.files (fmt_size g.bytes) g.pages in
-    if c.files + c.pages + swept.files + swept.pages + swept.db_bytes + swept.evicted > 0 then
+      if g.files + g.pages = 0 then None
+      else Some (Printf.sprintf "%s %d files/dirs (%s), %d page texts"
+                   label g.files (fmt_size g.bytes) g.pages) in
+    let parts = List.filter_map Fun.id [
+      part (Printf.sprintf "after %d tasks:" c.tasks) c;
+      part "sweep:" swept;
+      (if swept.evicted = 0 then None
+       else Some (Printf.sprintf "%d removed docs deleted" swept.evicted));
+      (if swept.db_bytes = 0 then None
+       else Some ("database file " ^ fmt_size swept.db_bytes ^ " smaller"));
+    ] in
+    if parts <> [] then
       log ~log_fn "(gc)" "run"
-        (Printf.sprintf "freed %s; %s; %s; %d removed docs deleted; database file %s smaller; %s since start"
+        (Printf.sprintf "freed %s; %s; %s since start"
            (fmt_size (c.bytes + swept.bytes + swept.db_bytes))
-           (part (Printf.sprintf "after %d tasks:" c.docs) c)
-           (part "sweep:" swept)
-           swept.evicted
-           (fmt_size swept.db_bytes)
-           (fmt_size !gc_total))
+           (String.concat "; " parts) (fmt_size !gc_total))
   in
   let gc_loop () =
     let rec loop () =
@@ -955,7 +961,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
     let* () = match src.list_docs () with
       | exception (Eio.Cancel.Cancelled _ as e) -> raise e
       | exception exn ->
-        Error ("couldn't read it: " ^ (match exn with Failure m -> m | e -> Printexc.to_string e))
+        Error ("couldn't read it: " ^ Util.error_message exn)
       | [] -> Error "nothing found there: is it an RSS or Atom feed?"
       | _ -> Ok () in
     let* () = Watcher.add_source watcher src in

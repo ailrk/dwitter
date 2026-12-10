@@ -14,7 +14,7 @@
 open Types
 
 type stats = {
-  mutable docs  : int;   (* docs collected right after their tasks *)
+  mutable tasks : int;   (* finished tasks collected after *)
   mutable files : int;   (* files and dirs deleted *)
   mutable bytes : int;
   mutable pages : int;   (* OCR page texts deleted *)
@@ -22,14 +22,14 @@ type stats = {
   mutable evicted : int;   (* removed docs deleted for good *)
 }
 
-let zero () = { docs = 0; files = 0; bytes = 0; pages = 0; db_bytes = 0; evicted = 0 }
+let zero () = { tasks = 0; files = 0; bytes = 0; pages = 0; db_bytes = 0; evicted = 0 }
 
 type t = {
   store       : Store.t;
   tmp_dir     : string;        (* work dirs, one per doc hash *)
   mutable cache_dirs : string list;   (* the watched sources' cache dirs *)
   cache_roots : string list;   (* parents of every source's cache dir *)
-  collected   : stats;         (* by [collect], since the last [take_collected] *)
+  mutable collected : stats;   (* by [collect], since the last [take_collected] *)
 }
 
 let create ~store ~tmp_dir ~cache_dirs ~cache_roots =
@@ -40,9 +40,8 @@ let set_cache_dirs t dirs = t.cache_dirs <- dirs
 
 (* What [collect] freed since the last call; resets it. *)
 let take_collected t =
-  let c = { t.collected with docs = t.collected.docs } in
-  t.collected.docs <- 0; t.collected.files <- 0; t.collected.bytes <- 0; t.collected.pages <- 0;
-  t.collected.db_bytes <- 0; t.collected.evicted <- 0;
+  let c = t.collected in
+  t.collected <- zero ();
   c
 
 let in_cache_dirs t path =
@@ -69,7 +68,7 @@ let apply t (st : stats) ~doc_id ~copies hash (live : Liveness.live) =
 let collect ?(also = []) t ~doc_id hash =
   apply t t.collected ~doc_id ~copies:(also @ Store.entry_paths t.store hash) hash
     (Liveness.trace t.store hash);
-  t.collected.docs <- t.collected.docs + 1
+  t.collected.tasks <- t.collected.tasks + 1
 
 (* How long a removed doc that nothing refers to is kept: if its content
    comes back within it, it resumes where it stopped. *)

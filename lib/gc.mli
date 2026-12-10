@@ -6,7 +6,7 @@
 open Types
 
 type stats = {
-  mutable docs  : int;   (* docs collected right after their tasks *)
+  mutable tasks : int;   (* finished tasks collected after *)
   mutable files : int;   (* files and dirs deleted *)
   mutable bytes : int;
   mutable pages : int;   (* OCR page texts deleted *)

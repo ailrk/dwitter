@@ -375,7 +375,7 @@ let store = [
     (* a feed whose docs have no posts yet is found too *)
     Store.insert_doc st ~source:"rss:https://quiet.org/f"
       { file_name = "q"; file_path = "/q"; hash = DocHash "quiet" };
-    let hits q = (Store.search_filters st ~cache:(ref None) ~query:q).hit_sources in
+    let hits q = (Store.search_filters st ~cache:(ref None) ~source_label:Source.label ~query:q).hit_sources in
     check Alcotest.(list string) "rss first"
       ["rss ex.org/feed?a=1,2"; "rss other.net/x"; "rss quiet.org/f"]
       (List.sort compare (List.filteri (fun i _ -> i < 3) (hits "rss")));

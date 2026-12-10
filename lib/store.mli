@@ -143,8 +143,7 @@ val insert_dweet  : t -> poi_id:int -> doc_id:int -> dweet -> dweet
 val recent_dweets : ?limit:int -> ?offset:int -> t -> dweet list
 
 (* --- Filter search --- *)
-(* What the filter search offers: doc names, tags, source labels
-   (Source.label). *)
+(* What the filter search offers: doc names, tags, source labels. *)
 type filter_hits = {
   hit_docs    : string list;
   hit_tags    : string list;
@@ -154,6 +153,7 @@ type filter_hits = {
 val search_filters :
   t ->
   cache:(float * filter_hits) option ref ->
+  source_label:(string -> string) ->   (* how a source's name is shown *)
   query:string ->
   filter_hits
 

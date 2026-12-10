@@ -153,9 +153,8 @@ let s3 ~env ~s3_url ~bucket ~prefix ~region ~cache_dir ~poll_interval =
           | `Refused m -> Error (Types.Upload_failed ("the bucket refused it: " ^ m))
           | exception (Eio.Cancel.Cancelled _ as e) -> raise e
           | exception exn ->
-            let detail = match exn with Failure m -> m | e -> Printexc.to_string e in
             Error (Types.Upload_failed ("couldn't reach the bucket: "
-                     ^ List.hd (String.split_on_char '\n' detail))))));
+                     ^ List.hd (String.split_on_char '\n' (Util.error_message exn)))))));
   }
 
 (* --- RSS / Atom ---

@@ -640,8 +640,7 @@ let handle_upload (c : ctx) flow (req : Http_server.request) =
       | exception (Eio.Cancel.Cancelled _ as e) -> raise e
       | exception exn ->
         Printf.eprintf "upload %s to %s: %s\n%!" name (q "source") (Printexc.to_string exn);
-        json_error flow 500 ("upload failed: "
-                             ^ (match exn with Failure m -> m | e -> Printexc.to_string e))
+        json_error flow 500 ("upload failed: " ^ error_message exn)
 
 (* GET /api/sources: each source as /api/stats has it, plus whether the
    admin UI may remove it (it was added there). *)
@@ -689,7 +688,7 @@ let handle_remove_source (c : ctx) flow (req : Http_server.request) =
 
 let handle_filter_search ~store ~filter_cache flow (req : Http_server.request) =
   let q = List.assoc_opt "q" req.query |> Option.value ~default:"" in
-  let hits = Store.search_filters store ~cache:filter_cache ~query:q in
+  let hits = Store.search_filters store ~cache:filter_cache ~source_label:Source.label ~query:q in
   let strings l = `List (List.map (fun s -> `String s) l) in
   let json = `Assoc [
     ("docs",    strings hits.hit_docs);

@@ -35,6 +35,12 @@ let ignore_errors ~default f =
   | Eio.Cancel.Cancelled _ as e -> raise e
   | _ -> default
 
+(* An exception as a message for a person: a Failure's own text, else the
+   exception printed. *)
+let error_message = function
+  | Failure m -> m
+  | e -> Printexc.to_string e
+
 (* [s] cut to at most [n] bytes, never inside a UTF-8 sequence. *)
 let utf8_prefix s n =
   if String.length s <= n then s

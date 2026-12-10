@@ -925,7 +925,7 @@ let fuzzy_score query target =
 let filter_cache_ttl = 60.0
 
 (* What the filter search offers: doc names and tags of items in the feed
-   or about to be, and the labels (Source.label) of every source with docs. *)
+   or about to be, and the labels of every source with docs. *)
 type filter_hits = {
   hit_docs    : string list;
   hit_tags    : string list;
@@ -933,8 +933,8 @@ type filter_hits = {
 }
 
 (* Load all distinct doc names, tags and source labels from the DB (no
-   caching here). *)
-let load_filter_candidates store =
+   caching here).  [source_label]: how a source's name is shown. *)
+let load_filter_candidates store ~source_label =
   let docs = query store
       {|SELECT DISTINCT dc.file_name FROM dweets d JOIN docs dc ON dc.id = d.doc_id
         WHERE d.status IN ('posted','queued')|} (fun s -> text_col s 0) in
@@ -948,9 +948,9 @@ let load_filter_candidates store =
       (fun s -> text_col s 0) in
   (* reversed: equal fuzzy scores keep the order the search has always used *)
   { hit_docs = List.rev docs; hit_tags = List.rev tags;
-    hit_sources = List.sort_uniq compare (List.map Source.label sources) }
+    hit_sources = List.sort_uniq compare (List.map source_label sources) }
 
-let search_filters store ~cache ~query =
+let search_filters store ~cache ~source_label ~query =
   if String.trim query = "" then { hit_docs = []; hit_tags = []; hit_sources = [] }
   else begin
     let now = Unix.gettimeofday () in
@@ -958,7 +958,7 @@ let search_filters store ~cache ~query =
       match !cache with
       | Some (ts, all) when now -. ts < filter_cache_ttl -> all
       | _ ->
-        let all = load_filter_candidates store in
+        let all = load_filter_candidates store ~source_label in
         cache := Some (now, all);
         all
     in
