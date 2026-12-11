@@ -341,7 +341,7 @@ let () = Eio_main.run @@ fun env ->
     get_logs; post_now; serve_mode = !serve_ref;
     web_dir = (if !web_dir_ref = "" then None else Some !web_dir_ref);
     private_mode = !private_ref;
-    auth = Server.Auth.create ~store:server_store ~password:!owner_password_ref
+    auth = Auth.create ~store:server_store ~password:!owner_password_ref
              ~api_tokens:(read_api_tokens !api_tokens_file_ref);
   } in
   owner_password_ref := "";

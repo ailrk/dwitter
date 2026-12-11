@@ -1,6 +1,6 @@
 (library
  (name dwitter)
- (modules version web_assets liveness gc watcher source generate http_client http_server s3 task ocr llm html_text feed pipeline poster server store types util)
+ (modules version web_assets auth liveness gc watcher source generate http_client http_server s3 task ocr llm html_text feed pipeline poster server store types util)
  (libraries
   eio
   eio.unix
