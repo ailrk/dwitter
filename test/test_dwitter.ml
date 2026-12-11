@@ -845,9 +845,8 @@ let accounts env = [
       check Alcotest.bool (name ^ "/" ^ password) true
         (err (Server.Auth.add_user auth ann ~name ~role:Role.Reader ~password)))
       ["", "password1"; "a b", "password1"; String.make 33 'a', "password1"; "bob", "short"; "Ann", "password1"];
-    let bob = ok (Server.Auth.add_user auth ann ~name:"bob" ~role:Role.Reader ~password:"password1") in
+    let bob_who = ok (Server.Auth.add_user auth ann ~name:"bob" ~role:Role.Reader ~password:"password1") in
     (* one's own password: the current one is needed *)
-    let bob_who = { Server.Auth.id = bob; name = "bob"; role = Role.Reader } in
     check Alcotest.bool "current needed" true
       (err (Server.Auth.change_password ~clock auth bob_who ~session:None
               ~current:"wrong-one" ~password:"password2" ~confirm:"password2"));
@@ -873,10 +872,12 @@ let accounts env = [
     let ann = ok (Server.Auth.setup ~clock auth ~code:(Server.Auth.setup_code auth)
                     ~name:"ann" ~password:"password1" ~confirm:"password1") in
     let add role name = ok (Server.Auth.add_user auth ann ~name ~role ~password:"password1") in
-    let bob_id = add Role.Admin "bob" and dee = add Role.Admin "dee" and cy = add Role.Reader "cy" in
-    let bob = { Server.Auth.id = bob_id; name = "bob"; role = Role.Admin } in
+    let id (w : Server.Auth.who) = Option.get w.account in
+    let bob = add Role.Admin "bob" in
+    let bob_id = id bob and dee = id (add Role.Admin "dee") and cy = id (add Role.Reader "cy") in
+    let ann_id = id ann in
     (* an admin manages readers ... *)
-    let eve = ok (Server.Auth.add_user auth bob ~name:"eve" ~role:Role.Reader ~password:"password1") in
+    let eve = id (ok (Server.Auth.add_user auth bob ~name:"eve" ~role:Role.Reader ~password:"password1")) in
     ok (Server.Auth.reset_password auth bob ~id:cy ~password:"password9");
     ok (Server.Auth.delete_user auth bob ~id:eve);
     ignore (ok (Server.Auth.create_invite auth bob ~role:Role.Reader));
@@ -886,21 +887,35 @@ let accounts env = [
     check Alcotest.bool "no promoting" true (err (Server.Auth.set_role auth bob ~id:cy ~role:Role.Admin));
     check Alcotest.bool "not another admin" true (err (Server.Auth.delete_user auth bob ~id:dee));
     check Alcotest.bool "nor its password" true (err (Server.Auth.reset_password auth bob ~id:dee ~password:"password9"));
-    check Alcotest.bool "not the owner" true (err (Server.Auth.set_role auth bob ~id:ann.id ~role:Role.Reader));
+    check Alcotest.bool "not the owner" true (err (Server.Auth.set_role auth bob ~id:ann_id ~role:Role.Reader));
     check Alcotest.bool "not itself" true (err (Server.Auth.set_role auth bob ~id:bob_id ~role:Role.Owner));
     (* the owner manages anyone; an owner stays *)
-    check Alcotest.bool "last owner stays one" true (err (Server.Auth.set_role auth ann ~id:ann.id ~role:Role.Admin));
-    check Alcotest.bool "last owner stays" true (err (Server.Auth.delete_user auth ann ~id:ann.id));
+    check Alcotest.bool "last owner stays one" true (err (Server.Auth.set_role auth ann ~id:ann_id ~role:Role.Admin));
+    check Alcotest.bool "last owner stays" true (err (Server.Auth.delete_user auth ann ~id:ann_id));
     ok (Server.Auth.set_role auth ann ~id:bob_id ~role:Role.Owner);
-    ok (Server.Auth.set_role auth ann ~id:ann.id ~role:Role.Admin);
+    ok (Server.Auth.set_role auth ann ~id:ann_id ~role:Role.Admin);
     ok (Server.Auth.delete_user auth { bob with role = Role.Owner } ~id:dee)));
+
+  case "at the same moment: one owner, an invite used once" (fun () -> with_store (fun st ->
+    let clock = Eio.Stdenv.clock env in
+    let auth = Server.Auth.create ~store:st ~password:"" ~api_tokens:[] in
+    let setup name () = Server.Auth.setup ~clock auth ~code:(Server.Auth.setup_code auth)
+                          ~name ~password:"password1" ~confirm:"password1" in
+    let a, b = Eio.Fiber.pair (setup "ann") (setup "bob") in
+    check Alcotest.int "one owner" 1 (List.length (List.filter Result.is_ok [a; b]));
+    let owner = match a, b with Ok w, _ | _, Ok w -> w | _ -> Alcotest.fail "no owner" in
+    let token = match Server.Auth.create_invite auth owner ~role:Role.Reader with
+      | Ok t -> t | Error e -> Alcotest.fail e in
+    let accept name () = Server.Auth.accept_invite auth ~token ~name ~password:"password1" ~confirm:"password1" in
+    let a, b = Eio.Fiber.pair (accept "cy") (accept "dee") in
+    check Alcotest.int "one account" 1 (List.length (List.filter Result.is_ok [a; b]))));
 
   case "the --owner-password account is an owner" (fun () -> with_store (fun st ->
     let clock = Eio.Stdenv.clock env in
     let auth = Server.Auth.create ~store:st ~password:"from-the-flag" ~api_tokens:[] in
     check Alcotest.bool "an owner exists" true (Server.Auth.has_users auth);
     let owner = match Server.Auth.login ~clock auth ~name:"owner" ~password:"from-the-flag" with
-      | Ok w -> check Alcotest.int "stored nowhere" 0 w.id; w
+      | Ok w -> check Alcotest.bool "stored nowhere" true (w.account = None); w
       | Error _ -> Alcotest.fail "sign in" in
     check Alcotest.bool "owner" true (owner.role = Role.Owner);
     check Alcotest.bool "manages admins" true

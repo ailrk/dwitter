@@ -442,10 +442,12 @@ type user = {
   user_created : float;
 }
 
+let role_col s i = Option.value ~default:Role.Reader (Role.of_string (text_col s i))
+
 let user_cols = "id, name, role, created_at"
 let user_of s =
   { user_id = int_col s 0; user_name = text_col s 1;
-    user_role = Option.value ~default:Role.Reader (Role.of_string (text_col s 2));
+    user_role = role_col s 2;
     user_created = float_col s 3 }
 
 let list_users store =
@@ -485,23 +487,28 @@ type invite = {
   invite_expires : float;
 }
 
+(* Expired invites are cleared out when a new one is made. *)
 let add_invite store ~token_hash ~role ~expires_at =
+  exec store "DELETE FROM invites WHERE expires_at < ?" ~args:[Float (Unix.gettimeofday ())];
   exec store "INSERT INTO invites (token_hash, role, created_at, expires_at) VALUES (?, ?, ?, ?)"
     ~args:[Text token_hash; Text (Role.to_string role); Float (Unix.gettimeofday ()); Float expires_at]
 
-(* Unexpired invites, newest first; expired ones are deleted. *)
+(* Unexpired invites, newest first. *)
 let list_invites store =
-  exec store "DELETE FROM invites WHERE expires_at < ?" ~args:[Float (Unix.gettimeofday ())];
-  query store "SELECT id, role, created_at, expires_at FROM invites ORDER BY created_at DESC"
+  query store "SELECT id, role, created_at, expires_at FROM invites WHERE expires_at >= ? ORDER BY created_at DESC"
+    ~args:[Float (Unix.gettimeofday ())]
     (fun s -> { invite_id = int_col s 0;
-                invite_role = Option.value ~default:Role.Reader (Role.of_string (text_col s 1));
+                invite_role = role_col s 1;
                 invite_created = float_col s 2; invite_expires = float_col s 3 })
 
 (* The unexpired invite with this token hash: (id, role). *)
 let find_invite store ~token_hash =
   query_one store "SELECT id, role FROM invites WHERE token_hash = ? AND expires_at >= ?"
     ~args:[Text token_hash; Float (Unix.gettimeofday ())]
-    (fun s -> (int_col s 0, Option.value ~default:Role.Reader (Role.of_string (text_col s 1))))
+    (fun s -> (int_col s 0, role_col s 1))
+
+let invite_role store id =
+  query_one store "SELECT role FROM invites WHERE id = ?" ~args:[Int id] (fun s -> role_col s 0)
 
 let delete_invite store id = exec store "DELETE FROM invites WHERE id = ?" ~args:[Int id]
 

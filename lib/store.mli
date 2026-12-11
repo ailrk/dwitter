@@ -62,8 +62,9 @@ type invite = {
   invite_expires : float;
 }
 
-val add_invite    : t -> token_hash:string -> role:Role.t -> expires_at:float -> unit
+val add_invite    : t -> token_hash:string -> role:Role.t -> expires_at:float -> unit   (* clears expired ones *)
 val list_invites  : t -> invite list                                  (* unexpired, newest first *)
+val invite_role   : t -> int -> Role.t option
 val find_invite   : t -> token_hash:string -> (int * Role.t) option   (* unexpired *)
 val delete_invite : t -> int -> unit
 

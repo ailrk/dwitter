@@ -22,8 +22,9 @@ val broadcast_item : broker -> Store.t -> item_type:string -> int -> unit
 module Auth : sig
   type t
 
-  (* id 0: the --owner-password owner; -1: a bot's API token (admin) *)
-  type who = { id : int; name : string; role : Role.t }
+  (* [account]: the stored account; None for the built-in owner of
+     --owner-password and for a bot's API token (an admin's rights) *)
+  type who = { account : int option; name : string; role : Role.t }
 
   val create : store:Store.t -> password:string -> api_tokens:string list -> t
   val has_users : t -> bool
@@ -35,7 +36,7 @@ module Auth : sig
     clock:_ Eio.Time.clock -> t -> code:string -> name:string -> password:string -> confirm:string ->
     (who, string) result
   (* [actor] is who acts: accounts are managed downwards (Role.may_manage) *)
-  val add_user : t -> who -> name:string -> role:Role.t -> password:string -> (int, string) result
+  val add_user : t -> who -> name:string -> role:Role.t -> password:string -> (who, string) result
   val change_password :
     clock:_ Eio.Time.clock -> t -> who -> session:string option ->
     current:string -> password:string -> confirm:string -> (unit, string) result
