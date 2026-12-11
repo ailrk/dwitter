@@ -16,6 +16,20 @@ let repeat n s = String.concat "" (List.init n (fun _ -> s))
 
 (* --- Generate: chunking --- *)
 
+let diagram = [
+  case "diagrams: labels quoted, boxes without arrows dropped, blocks split out" (fun () ->
+    (match Diagram.clean "flowchart LR\n    A[Rates (high)] --> B[Borrowing: costs]" with
+     | Some d ->
+       check Alcotest.bool ("quoted: " ^ d) true
+         (Util.contains d {|"Rates (high)"|} && Util.contains d {|"Borrowing: costs"|})
+     | None -> Alcotest.fail "dropped");
+    check Alcotest.bool "no arrows" true (Diagram.clean "flowchart LR\n    A[\"One\"]\n    B[\"Two\"]" = None);
+    let block n = "```mermaid\nflowchart LR\n    A --> " ^ n ^ "\n```" in
+    let text, first = Diagram.split_out ("Prose.\n\n" ^ block "B" ^ "\n" ^ block "C") in
+    check Alcotest.string "text" "Prose." text;
+    check Alcotest.(option string) "first" (Some "flowchart LR\n    A --> B") first);
+]
+
 let generate = [
   case "repetition loops are caught in any language, and in diagram code" (fun () ->
     check Alcotest.bool "chinese loop" true (Generate.is_repetitive (repeat 12 "知识必须通过行动才能获得真正的认识。"));
@@ -937,6 +951,7 @@ let () =
     (fun () ->
       Alcotest.run ~and_exit:false "dwitter" [
         "generate", generate;
+        "diagram",  diagram;
         "util",     util;
         "task",     task;
         "config",   config;
