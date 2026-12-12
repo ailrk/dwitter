@@ -68,21 +68,29 @@ let nothing = { source_copy = false; work_dir = false; page_texts = false }
 (* Trace a doc's roots: each resource's strongest reference decides,
    by the resource's [keep] class. *)
 let of_roots ~has_text (roots : (Task.kind * Task.Status.t) list) =
+  (* the strongest reference to [r] among the roots that read it *)
   let strongest r =
-    List.fold_left (fun acc (kind, status) ->
-      if List.mem r (reads ~has_text kind) then max acc (root_strength status) else acc)
-      None roots in
-  let kept r = match keep_of r, strongest r with
-    | Cache, Some Strong | Record, Some _ -> true
-    | _ -> false in
-  { source_copy = kept Source_copy; work_dir = kept Work_dir; page_texts = kept Page_texts }
+    roots
+    |> List.filter (fun (kind, _) -> List.mem r (reads ~has_text kind))
+    |> List.map (fun (_, status) -> root_strength status)
+    |> List.fold_left max None
+  in
+  let kept r =
+    match keep_of r, strongest r with
+    | Cache, Some Strong -> true
+    | Record, Some _ -> true
+    | _ -> false
+  in
+  { source_copy = kept Source_copy
+  ; work_dir    = kept Work_dir
+  ; page_texts  = kept Page_texts
+  }
 
-let trace_rows rows =
+let trace_rows (rows : Store.root_task list) =
+  let root (r : Store.root_task) = (r.rt_kind, r.rt_status) in
   match rows with
   | [] -> nothing
-  | (r : Store.root_task) :: _ ->
-    of_roots ~has_text:r.rt_has_text
-      (List.map (fun (r : Store.root_task) -> (r.rt_kind, r.rt_status)) rows)
+  | first :: _ -> of_roots ~has_text:first.rt_has_text (List.map root rows)
 
 (* One doc. *)
 let trace store hash = trace_rows (Store.root_tasks ~hash store)
@@ -91,12 +99,15 @@ let trace store hash = trace_rows (Store.root_tasks ~hash store)
    from the result has nothing live. *)
 let trace_all store =
   let by_hash : (doc_hash, Store.root_task list) Hashtbl.t = Hashtbl.create 64 in
-  List.iter (fun (r : Store.root_task) ->
-    Hashtbl.replace by_hash r.rt_hash
-      (r :: Option.value ~default:[] (Hashtbl.find_opt by_hash r.rt_hash)))
-    (Store.root_tasks store);
+  let add (r : Store.root_task) =
+    let rows = Option.value ~default:[] (Hashtbl.find_opt by_hash r.rt_hash) in
+    Hashtbl.replace by_hash r.rt_hash (r :: rows)
+  in
+  List.iter add (Store.root_tasks store);
   let live = Hashtbl.create (Hashtbl.length by_hash) in
-  Hashtbl.iter (fun h rows -> Hashtbl.replace live h (trace_rows rows)) by_hash;
+  Hashtbl.iter (fun hash rows -> Hashtbl.replace live hash (trace_rows rows)) by_hash;
   live
 
-let lookup live hash = Option.value ~default:nothing (Hashtbl.find_opt live hash)
+let lookup live hash =
+  Hashtbl.find_opt live hash
+  |> Option.value ~default:nothing

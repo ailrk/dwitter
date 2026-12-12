@@ -27,8 +27,11 @@ module Status = struct
   let all = [Pending; Running; Done; Failed; Cancelled]
 
   let to_string = function
-    | Pending -> "pending" | Running -> "running" | Done -> "done"
-    | Failed -> "failed" | Cancelled -> "cancelled"
+    | Pending -> "pending"
+    | Running -> "running"
+    | Done -> "done"
+    | Failed -> "failed"
+    | Cancelled -> "cancelled"
 
   let of_string s = List.find_opt (fun t -> to_string t = s) all
 end
@@ -48,12 +51,14 @@ let kind_name = function
   | Synthesize _    -> "synthesize"
 
 (* One representative of each kind, for anything that iterates over kinds. *)
-let all_kinds = [
-  Extract; Render;
-  OcrPage { page_n = 0 };
-  CompileChunk { chunk_idx = 0 };
-  GenerateDweet { poi_id = 0 }; Synthesize { poi_id = 0 };
-]
+let all_kinds =
+  [ Extract
+  ; Render
+  ; OcrPage { page_n = 0 }
+  ; CompileChunk { chunk_idx = 0 }
+  ; GenerateDweet { poi_id = 0 }
+  ; Synthesize { poi_id = 0 }
+  ]
 
 (* Stored kind names, for SQL that filters on one kind. *)
 module Name = struct
@@ -81,35 +86,33 @@ let display_priority = function
 (* SQL `CASE <column> WHEN '<name>' THEN <f kind> ... ELSE <default> END`,
    so queries order by the same priorities as the scheduler. *)
 let sql_case ~column ~default f =
-  Printf.sprintf "CASE %s %s ELSE %d END" column
-    (String.concat " " (List.map (fun k ->
-       Printf.sprintf "WHEN '%s' THEN %d" (kind_name k) (f k)) all_kinds))
-    default
+  let branch k = Printf.sprintf "WHEN '%s' THEN %d" (kind_name k) (f k) in
+  let branches = all_kinds |> List.map branch |> String.concat " " in
+  Printf.sprintf "CASE %s %s ELSE %d END" column branches default
 
-let payload_of_kind = function
-  | OcrPage { page_n } ->
-    `Assoc [("page_n", `Int page_n)]
-    |> Yojson.Basic.to_string
-  | CompileChunk { chunk_idx } ->
-    `Assoc [("chunk_idx", `Int chunk_idx)]
-    |> Yojson.Basic.to_string
-  | GenerateDweet { poi_id } | Synthesize { poi_id } ->
-    `Assoc [("poi_id", `Int poi_id)]
-    |> Yojson.Basic.to_string
-  | _ -> "{}"
+let payload_of_kind kind =
+  let one key n = Yojson.Basic.to_string (`Assoc [ (key, `Int n) ]) in
+  match kind with
+  | OcrPage { page_n } -> one "page_n" page_n
+  | CompileChunk { chunk_idx } -> one "chunk_idx" chunk_idx
+  | GenerateDweet { poi_id } -> one "poi_id" poi_id
+  | Synthesize { poi_id } -> one "poi_id" poi_id
+  | Extract | Render -> "{}"
 
 let kind_of_name_payload name payload =
   let open Yojson.Basic.Util in
-  let j = try Yojson.Basic.from_string payload with _ -> `Assoc [] in
-  let int k = j |> member k |> to_int in
+  let json = try Yojson.Basic.from_string payload with _ -> `Assoc [] in
+  let int key = json |> member key |> to_int in
+  (* a kind like [sample], with its fields from the payload *)
+  let with_payload sample =
+    match sample with
+    | Extract -> Extract
+    | Render -> Render
+    | OcrPage _ -> OcrPage { page_n = int "page_n" }
+    | CompileChunk _ -> CompileChunk { chunk_idx = int "chunk_idx" }
+    | GenerateDweet _ -> GenerateDweet { poi_id = int "poi_id" }
+    | Synthesize _ -> Synthesize { poi_id = int "poi_id" }
+  in
   match List.find_opt (fun k -> kind_name k = name) all_kinds with
   | None -> None
-  | Some sample ->
-    try Some (match sample with
-      | Extract         -> Extract
-      | Render          -> Render
-      | OcrPage _       -> OcrPage { page_n = int "page_n" }
-      | CompileChunk _  -> CompileChunk { chunk_idx = int "chunk_idx" }
-      | GenerateDweet _ -> GenerateDweet { poi_id = int "poi_id" }
-      | Synthesize _    -> Synthesize    { poi_id = int "poi_id" })
-    with _ -> None
+  | Some sample -> (try Some (with_payload sample) with _ -> None)
