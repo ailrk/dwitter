@@ -5,39 +5,48 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Dwitter — Sign in</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/theme.css">
 <link rel="stylesheet" href="/account.css">
 </head>
 <body>
 
 <header>
   <div class="header-inner">
-    <h1>Dwitter</h1>
+    <h1><a href="/">Dwitter</a></h1>
+    <nav class="links">
+      <a href="/">Feed</a>
+    </nav>
   </div>
 </header>
 
-<div class="page">
-  <form method="POST" action="/api/login">
-    <div class="field">
-      <label for="name">Name</label>
-      <div class="input-row">
-        <input id="name" type="text" name="name" autofocus autocomplete="username" spellcheck="false" maxlength="32">
+<div class="account-page narrow">
+  <div class="card">
+    <h2 class="card-title">Sign in</h2>
+    <p class="intro">Sign in to read private workspaces or manage your instance.</p>
+    <form method="POST" action="/api/login">
+      <div class="field">
+        <label for="name">Name</label>
+        <input id="name" type="text" name="name" autofocus autocomplete="username" spellcheck="false" maxlength="32" required>
       </div>
-    </div>
-    <div class="field">
-      <label for="pw">Password</label>
-      <div class="input-row">
-        <input id="pw" type="password" name="password" autocomplete="current-password">
-        <button type="submit">Sign in</button>
+      <div class="field">
+        <label for="pw">Password</label>
+        <input id="pw" type="password" name="password" autocomplete="current-password" required>
       </div>
-    </div>
-  </form>
-  <div id="err" class="error"></div>
+      <div class="form-actions">
+        <button class="btn-primary full" type="submit">Sign in</button>
+      </div>
+    </form>
+    <div id="err" class="alert error"></div>
+  </div>
 </div>
 
 <script>
-// a failed form comes back here with the reason
 const err = new URLSearchParams(location.search).get('error');
-if (err) document.getElementById('err').textContent = err;
+if (err) {
+  const el = document.getElementById('err');
+  el.textContent = err;
+  el.classList.add('visible');
+}
 </script>
 </body>
 </html>

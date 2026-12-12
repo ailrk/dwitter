@@ -5,51 +5,53 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Dwitter — Invitation</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/theme.css">
 <link rel="stylesheet" href="/account.css">
 </head>
 <body>
 
 <header>
   <div class="header-inner">
-    <h1>Dwitter</h1>
+    <h1><a href="/">Dwitter</a></h1>
   </div>
 </header>
 
-<div class="page">
-  <p class="intro">You are invited to this dwitter. Choose a name and a password
-  to create your account.</p>
-  <form method="POST" action="/api/invite">
-    <input id="token" type="hidden" name="token">
-    <div class="field">
-      <label for="name">Your name</label>
-      <div class="input-row">
-        <input id="name" type="text" name="name" autofocus autocomplete="username" spellcheck="false" maxlength="32">
+<div class="account-page narrow">
+  <div class="card">
+    <h2 class="card-title">Accept invitation</h2>
+    <p class="intro">You are invited to this dwitter. Choose a name and a password
+    to create your account.</p>
+    <form method="POST" action="/api/invite">
+      <input id="token" type="hidden" name="token">
+      <div class="field">
+        <label for="name">Your name</label>
+        <input id="name" type="text" name="name" autofocus autocomplete="username" spellcheck="false" maxlength="32" required>
       </div>
-    </div>
-    <div class="field">
-      <label for="pw">Password</label>
-      <div class="input-row">
-        <input id="pw" type="password" name="password" autocomplete="new-password" minlength="8" placeholder="at least 8 characters">
+      <div class="field">
+        <label for="pw">Password</label>
+        <input id="pw" type="password" name="password" autocomplete="new-password" minlength="8" placeholder="at least 8 characters" required>
       </div>
-    </div>
-    <div class="field">
-      <label for="pw2">Repeat it</label>
-      <div class="input-row">
-        <input id="pw2" type="password" name="confirm" autocomplete="new-password">
-        <button type="submit">Create account</button>
+      <div class="field">
+        <label for="pw2">Repeat password</label>
+        <input id="pw2" type="password" name="confirm" autocomplete="new-password" required>
       </div>
-    </div>
-  </form>
-  <div id="err" class="error"></div>
+      <div class="form-actions">
+        <button class="btn-primary full" type="submit">Create account</button>
+      </div>
+    </form>
+    <div id="err" class="alert error"></div>
+  </div>
 </div>
-<script>
-document.getElementById('token').value = new URLSearchParams(location.search).get('token') || '';
-</script>
 
 <script>
-// a failed form comes back here with the reason
-const err = new URLSearchParams(location.search).get('error');
-if (err) document.getElementById('err').textContent = err;
+const params = new URLSearchParams(location.search);
+document.getElementById('token').value = params.get('token') || '';
+const err = params.get('error');
+if (err) {
+  const el = document.getElementById('err');
+  el.textContent = err;
+  el.classList.add('visible');
+}
 </script>
 </body>
 </html>

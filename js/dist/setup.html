@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Dwitter — Setup</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/theme.css">
 <link rel="stylesheet" href="/account.css">
 </head>
 <body>
@@ -15,44 +16,44 @@
   </div>
 </header>
 
-<div class="page">
-  <p class="intro">This instance has no owner yet. Create the first owner account.
-  To prove you run this server, enter the setup code printed in dwitter's log
-  when it started (<code>No owner yet: … setup code …</code>).</p>
-  <form method="POST" action="/api/setup">
-    <div class="field">
-      <label for="code">Setup code</label>
-      <div class="input-row">
-        <input id="code" type="text" name="code" autofocus autocomplete="off" spellcheck="false">
+<div class="account-page narrow">
+  <div class="card">
+    <h2 class="card-title">Set up Dwitter</h2>
+    <p class="intro">This instance has no owner yet. Create the first owner account.
+    To prove you run this server, enter the setup code printed in dwitter's log
+    when it started (<code>No owner yet: … setup code …</code>).</p>
+    <form method="POST" action="/api/setup">
+      <div class="field">
+        <label for="code">Setup code</label>
+        <input id="code" type="text" name="code" autofocus autocomplete="off" spellcheck="false" required>
       </div>
-    </div>
-    <div class="field">
-      <label for="name">Your name</label>
-      <div class="input-row">
-        <input id="name" type="text" name="name" autocomplete="username" spellcheck="false" maxlength="32">
+      <div class="field">
+        <label for="name">Your name</label>
+        <input id="name" type="text" name="name" autocomplete="username" spellcheck="false" maxlength="32" required>
       </div>
-    </div>
-    <div class="field">
-      <label for="pw">Password</label>
-      <div class="input-row">
-        <input id="pw" type="password" name="password" autocomplete="new-password" minlength="8" placeholder="at least 8 characters">
+      <div class="field">
+        <label for="pw">Password</label>
+        <input id="pw" type="password" name="password" autocomplete="new-password" minlength="8" placeholder="at least 8 characters" required>
       </div>
-    </div>
-    <div class="field">
-      <label for="pw2">Repeat it</label>
-      <div class="input-row">
-        <input id="pw2" type="password" name="confirm" autocomplete="new-password">
-        <button type="submit">Create owner</button>
+      <div class="field">
+        <label for="pw2">Repeat password</label>
+        <input id="pw2" type="password" name="confirm" autocomplete="new-password" required>
       </div>
-    </div>
-  </form>
-  <div id="err" class="error"></div>
+      <div class="form-actions">
+        <button class="btn-primary full" type="submit">Create owner</button>
+      </div>
+    </form>
+    <div id="err" class="alert error"></div>
+  </div>
 </div>
 
 <script>
-// a failed form comes back here with the reason
 const err = new URLSearchParams(location.search).get('error');
-if (err) document.getElementById('err').textContent = err;
+if (err) {
+  const el = document.getElementById('err');
+  el.textContent = err;
+  el.classList.add('visible');
+}
 </script>
 </body>
 </html>

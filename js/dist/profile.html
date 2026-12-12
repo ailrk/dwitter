@@ -5,13 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Dwitter — Profile</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/theme.css">
 <link rel="stylesheet" href="/account.css">
 </head>
 <body>
 
 <header>
   <div class="header-inner">
-    <h1>Dwitter</h1>
+    <h1><a href="/">Dwitter</a></h1>
     <nav class="links">
       <a href="/">Feed</a>
       <a id="admin-link" href="/admin" style="display:none">Admin</a>
@@ -20,55 +21,103 @@
   </div>
 </header>
 
-<div class="page">
-  <p id="who" class="who"></p>
-  <form id="pw-form">
-    <div class="field">
-      <label for="current">Current password</label>
-      <div class="input-row">
-        <input id="current" type="password" autocomplete="current-password">
-      </div>
+<div class="account-page">
+  <div class="card">
+    <div class="who-row">
+      <span id="who-name" class="who-name">Loading…</span>
+      <span id="who-role" class="role-pill" style="display:none"></span>
     </div>
-    <div class="field">
-      <label for="pw">New password</label>
-      <div class="input-row">
-        <input id="pw" type="password" autocomplete="new-password" minlength="8" placeholder="at least 8 characters">
-      </div>
+    <div id="ws-section" style="display:none">
+      <div class="ws-section-title">Workspaces</div>
+      <div id="ws-list" class="ws-list"></div>
     </div>
-    <div class="field">
-      <label for="pw2">Repeat it</label>
-      <div class="input-row">
-        <input id="pw2" type="password" autocomplete="new-password">
-        <button type="submit">Change password</button>
+    <p id="no-ws" class="muted-note" style="display:none; margin-top:14px">
+      No workspace access (account manager accounts only manage users and invites).
+    </p>
+  </div>
+
+  <div class="card">
+    <h2 class="card-title">Password</h2>
+    <p id="pw-intro" class="intro">Changing your password signs out your other active sessions.</p>
+    <form id="pw-form">
+      <div class="field">
+        <label for="current">Current password</label>
+        <input id="current" type="password" autocomplete="current-password" required>
       </div>
-    </div>
-  </form>
-  <div id="err" class="error"></div>
-  <div id="ok" class="ok"></div>
+      <div class="field">
+        <label for="pw">New password</label>
+        <input id="pw" type="password" autocomplete="new-password" minlength="8" placeholder="at least 8 characters" required>
+      </div>
+      <div class="field">
+        <label for="pw2">Repeat new password</label>
+        <input id="pw2" type="password" autocomplete="new-password" required>
+      </div>
+      <div class="form-actions">
+        <button class="btn-primary" type="submit">Change password</button>
+      </div>
+    </form>
+    <div id="err" class="alert error"></div>
+    <div id="ok" class="alert ok"></div>
+  </div>
 </div>
 
 <script>
 const $ = id => document.getElementById(id);
+
+function showMsg(id, text) {
+  $('err').classList.remove('visible');
+  $('ok').classList.remove('visible');
+  if (!text) return;
+  const el = $(id);
+  el.textContent = text;
+  el.classList.add('visible');
+}
+
 fetch('/api/me').then(r => r.ok ? r.json() : Promise.reject(r.status)).then(me => {
-  $('who').innerHTML = `Signed in as <b></b> (${me.role}).`;
-  $('who').querySelector('b').textContent = me.name;
+  $('who-name').textContent = me.name;
+  $('who-role').textContent = me.role.replace('_', ' ');
+  $('who-role').style.display = '';
   if (me.admin_panel) $('admin-link').style.display = '';
+
+  if (me.workspaces && me.workspaces.length) {
+    $('ws-section').style.display = '';
+    const list = $('ws-list');
+    me.workspaces.forEach(w => {
+      const a = document.createElement('a');
+      a.className = 'ws-item';
+      a.href = '/?workspace=' + w.id;
+      const name = document.createElement('span');
+      name.className = 'ws-item-name';
+      name.textContent = w.name;
+      const acc = document.createElement('span');
+      acc.className = 'ws-access';
+      acc.textContent = w.access;
+      a.append(name, acc);
+      list.appendChild(a);
+    });
+  } else {
+    $('no-ws').style.display = '';
+  }
+
   if (me.fixed_password) {
     $('pw-form').style.display = 'none';
-    $('ok').textContent = 'This account\'s password is set by --owner-password.';
+    $('pw-intro').style.display = 'none';
+    showMsg('ok', "This account's password is set by --owner-password.");
   }
 }).catch(() => { location.href = '/login'; });
 
 $('pw-form').onsubmit = async e => {
   e.preventDefault();
-  $('err').textContent = $('ok').textContent = '';
+  showMsg(null, '');
   const res = await fetch('/api/me/password', { method: 'POST', body: JSON.stringify({
     current: $('current').value, password: $('pw').value, confirm: $('pw2').value }) });
   const data = await res.json().catch(() => ({}));
   if (res.ok) {
     $('pw-form').reset();
-    $('ok').textContent = 'Password changed. Your other sessions are signed out.';
-  } else $('err').textContent = data.error || 'Failed.';
+    showMsg('ok', 'Password changed. Your other sessions are signed out.');
+  } else {
+    showMsg('err', data.error || 'Failed.');
+  }
 };
 </script>
 </body>

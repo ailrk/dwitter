@@ -1,113 +1,243 @@
-/* The account pages: sign in, first setup, invite, profile. */
-* { box-sizing: border-box; margin: 0; padding: 0; }
+/* Account pages (login, setup, invite, profile); layered on top of /theme.css. */
 
-body {
-  background: #f7f4ef;
-  color: #1a1a1a;
-  font-family: Georgia, "Times New Roman", serif;
-  min-height: 100vh;
-}
-
-header {
-  position: sticky;
-  top: 0;
-  background: rgba(247, 244, 239, 0.94);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  border-bottom: 1px solid #ddd8d0;
-  padding: 14px 24px;
-  z-index: 10;
-}
-
-.header-inner {
-  max-width: 680px;
+.account-page {
+  max-width: 560px;
   margin: 0 auto;
+  padding: 40px 20px 80px;
 }
 
-header h1 {
-  font-size: 22px;
+.account-page.narrow {
+  max-width: 440px;
+}
+
+.card {
+  background: var(--paper-elev);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 28px 26px;
+  box-shadow: var(--shadow);
+}
+
+.card + .card {
+  margin-top: 20px;
+}
+
+.card-title {
+  font-size: 20px;
   font-weight: 700;
-  letter-spacing: -0.5px;
-  color: #1a1a1a;
+  letter-spacing: -0.4px;
+  color: var(--ink);
+  margin-bottom: 6px;
 }
-
-.page {
-  max-width: 680px;
-  margin: 0 auto;
-  padding: 48px 24px;
-}
-
-label {
-  display: block;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 1px;
-  text-transform: uppercase;
-  color: #aaa;
-  margin-bottom: 10px;
-}
-
-.input-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-input[type=password], input[type=text], button[type=submit] {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  font-size: 13px;
-  padding: 5px 14px;
-  border: 1px solid #ccc8c0;
-  border-radius: 20px;
-  background: transparent;
-  outline: none;
-  cursor: pointer;
-  transition: background 0.15s, color 0.15s, border-color 0.15s;
-}
-
-input[type=password], input[type=text] {
-  flex: 1;
-  color: #333;
-  cursor: text;
-}
-input:focus { border-color: #aaa; }
-input::placeholder { color: #bbb; }
 
 .intro {
-  font-size: 15px;
+  font-family: var(--sans);
+  font-size: 13.5px;
   line-height: 1.55;
-  color: #444;
-  margin-bottom: 28px;
+  color: var(--muted);
+  margin-bottom: 22px;
 }
-.intro code { font-size: 13px; }
-.field { margin-bottom: 20px; }
 
-button[type=submit] {
-  border-color: #1a1a1a;
-  background: #1a1a1a;
-  color: #f7f4ef;
+.intro code {
+  font-family: var(--mono);
+  font-size: 12px;
+  background: var(--paper-2);
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--line-soft);
+}
+
+.field {
+  margin-bottom: 16px;
+}
+
+.field label {
+  display: block;
+  font-family: var(--sans);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+  color: var(--faint);
+  margin-bottom: 6px;
+}
+
+.field input[type=password],
+.field input[type=text] {
+  width: 100%;
+  font-family: var(--sans);
+  font-size: 14px;
+  padding: 9px 12px;
+  border: 1px solid var(--line-ctrl);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  outline: none;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.field input:focus {
+  border-color: var(--muted);
+  background: var(--paper-elev);
+}
+
+.field input::placeholder {
+  color: var(--faint);
+}
+
+.form-actions {
+  margin-top: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.btn-primary {
+  font-family: var(--sans);
+  font-size: 13.5px;
+  font-weight: 600;
+  padding: 9px 18px;
+  border: 1px solid var(--ink);
+  border-radius: 8px;
+  background: var(--ink);
+  color: var(--paper);
+  cursor: pointer;
+  transition: opacity 0.15s;
+}
+
+.btn-primary:hover { opacity: 0.85; }
+.btn-primary.full { width: 100%; }
+
+.alert {
+  margin-top: 16px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-family: var(--sans);
+  font-size: 13px;
+  line-height: 1.45;
+  display: none;
+}
+
+.alert.visible { display: block; }
+
+.alert.error {
+  color: var(--warn);
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-line);
+}
+
+.alert.ok {
+  color: var(--accent);
+  background: var(--accent-bg);
+  border: 1px solid var(--accent-line);
+}
+
+.links {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-family: var(--sans);
+  font-size: 13px;
+}
+
+.links a, .links button {
+  color: var(--muted);
+  text-decoration: none;
+  background: none;
+  border: none;
+  font: inherit;
+  cursor: pointer;
+  padding: 0;
+  transition: color 0.15s;
+}
+
+.links a:hover, .links button:hover { color: var(--ink); }
+.links form { display: inline; }
+
+.who-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.who-name {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.role-pill {
+  font-family: var(--sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: var(--paper-tint);
+  border: 1px solid var(--line);
+  color: var(--tag-ink);
+  text-transform: capitalize;
+}
+
+.ws-section-title {
+  font-family: var(--sans);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+  color: var(--faint);
+  margin: 20px 0 8px;
+}
+
+.ws-list {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.ws-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  font-family: var(--sans);
+  font-size: 13.5px;
+  text-decoration: none;
+  color: var(--ink);
+  border-bottom: 1px solid var(--line-soft);
+  transition: background 0.12s;
+}
+
+.ws-item:last-child { border-bottom: none; }
+.ws-item:hover { background: var(--paper-2); }
+
+.ws-item-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+  font-weight: 500;
+}
+
+.ws-access {
+  font-size: 11.5px;
+  color: var(--muted);
+  background: var(--paper-2);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 1px 7px;
   flex-shrink: 0;
 }
-button[type=submit]:hover { opacity: 0.8; }
 
-.error {
-  margin-top: 14px;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+.muted-note {
+  font-family: var(--sans);
   font-size: 13px;
-  color: #bf3a3a;
+  color: var(--faint);
 }
 
-.ok { margin-top: 14px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      font-size: 13px; color: #4a7a4a; }
-.header-inner { display: flex; align-items: center; justify-content: space-between; }
-.links { display: flex; gap: 16px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-         font-size: 13px; }
-.links a, .links button { color: #888; text-decoration: none; background: none; border: none;
-                          font: inherit; cursor: pointer; padding: 0; }
-.links a:hover, .links button:hover { color: #1a1a1a; }
-.links form { display: inline; }
-.who { font-size: 15px; color: #444; margin-bottom: 28px; }
-.who b { color: #1a1a1a; }
-
+@media (max-width: 520px) {
+  .account-page { padding: 24px 14px 60px; }
+  .card { padding: 22px 18px; }
+}
