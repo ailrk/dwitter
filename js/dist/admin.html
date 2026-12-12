@@ -350,6 +350,7 @@ header h1 {
 .src-msg.ok { color: #4a7a4a; }
 .user-role { flex: 0 0 auto; width: auto; }
 .user-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.members { margin: 0 0 8px 18px; padding-left: 12px; border-left: 2px solid #ece8e1; }
 .src-head { display: flex; align-items: center; gap: 10px; }
 .src-head .stat-label { font-weight: 600; color: #1a1a1a; }
 
@@ -1067,7 +1068,12 @@ header h1 {
     <div class="stats-section">
       <div class="stats-heading">Invite someone</div>
       <div class="src-add-row">
-        <select id="invite-role" class="src-input user-role"><option>reader</option><option>admin</option></select>
+        <select id="invite-role" class="src-input user-role" title="Their role across this instance"></select>
+        <select id="invite-ws" class="src-input user-role" title="A workspace they join, optional"
+                onchange="inviteWsChanged()"></select>
+        <select id="invite-access" class="src-input user-role" disabled title="What they may do in it">
+          <option>reader</option><option>editor</option><option>manager</option>
+        </select>
         <button class="src-btn primary" onclick="createInvite()">Create invite link</button>
       </div>
       <div id="invite-out" class="src-add-row" style="display:none; margin-top:8px">
@@ -1080,7 +1086,7 @@ header h1 {
       <div class="stats-heading">Add a user</div>
       <form class="src-add-row" onsubmit="addUser(event)">
         <input id="nu-name" class="src-input" placeholder="name" maxlength="32" required>
-        <select id="nu-role" class="src-input user-role"><option>reader</option><option>admin</option></select>
+        <select id="nu-role" class="src-input user-role"></select>
         <input id="nu-pw" class="src-input" type="password" placeholder="temporary password" minlength="8" required>
         <button class="src-btn primary" type="submit">Add</button>
       </form>
@@ -1976,22 +1982,32 @@ function setMsg(id, text, cls) {
 
 // The roles this admin may give (from the server: an owner any, an admin
 // only reader) — plus [role] itself, shown on accounts they can't change.
+const label = r => r.replace('_', ' ');   // "account_manager" -> "account manager"
+
 function roleSelect(role, grantable, manageable, onchange) {
   const roles = manageable ? grantable : [role];
   return `<select class="src-input user-role" onchange="${onchange}"${manageable ? '' : ' disabled'}>` +
-    roles.map(r => `<option${r === role ? ' selected' : ''}>${r}</option>`).join('') +
+    roles.map(r => `<option value="${r}"${r === role ? ' selected' : ''}>${label(r)}</option>`).join('') +
     '</select>';
 }
 
 function roleOptions(id, roles) {
   const sel = document.getElementById(id), keep = sel.value;
-  sel.innerHTML = roles.map(r => `<option>${r}</option>`).join('');
+  sel.innerHTML = roles.map(r => `<option value="${r}">${label(r)}</option>`).join('');
   if (roles.includes(keep)) sel.value = keep;
 }
 
+// Who is using the panel: their role, and the workspaces they may grant
+// membership of (the ones they manage; all of them for the owner).
+async function loadMe() {
+  const me = await fetch('/api/me').then(r => r.json());
+  me.granted = me.workspaces.filter(w => w.access === 'manager');
+  return me;
+}
+
 async function loadUsers() {
-  let data;
-  try { data = await fetch('/api/users').then(r => r.json()); } catch { return; }
+  let data, me;
+  try { [data, me] = await Promise.all([fetch('/api/users').then(r => r.json()), loadMe()]); } catch { return; }
   document.getElementById('users-list').innerHTML =
     (data.owner_password_account ? `<div class="stat-row"><span class="stat-label">owner</span>
        <span class="src-state">owner · --owner-password</span></div>` : '') +
@@ -2006,11 +2022,19 @@ async function loadUsers() {
         </span>
       </div>`).join('');
   roleOptions('nu-role', data.grantable);
-  roleOptions('invite-role', data.grantable.filter(r => r !== 'owner'));
+  // an invite makes a user (or, from those who manage accounts, an account
+  // manager); into a workspace, always a user
+  roleOptions('invite-role', [...new Set(['user', ...data.grantable])].filter(r => r !== 'owner'));
+  const wsSel = document.getElementById('invite-ws'), keep = wsSel.value;
+  wsSel.innerHTML = '<option value="">no workspace</option>' +
+    me.granted.map(w => `<option value="${w.id}">${esc(w.name)}</option>`).join('');
+  wsSel.value = me.granted.some(w => String(w.id) === keep) ? keep : '';
+  inviteWsChanged();
+  const wsName = id => (me.workspaces.find(w => w.id === id) || { name: 'workspace ' + id }).name;
   document.getElementById('invites-section').style.display = data.invites.length ? '' : 'none';
   document.getElementById('invites-list').innerHTML = data.invites.map(i => `
     <div class="stat-row">
-      <span class="stat-label">${esc(i.role)} invite · ${reltime(i.created_at)}</span>
+      <span class="stat-label">${esc(label(i.role))} invite${i.workspace ? ' · ' + esc(i.access) + ' of ' + esc(wsName(i.workspace)) : ''} · ${reltime(i.created_at)}</span>
       <span class="user-actions"><span class="src-state">until ${esc(new Date(i.expires_at * 1000).toLocaleDateString())}</span>
         ${i.manageable ? `<button class="src-btn danger" onclick="deleteInvite(${i.id})">revoke</button>` : ''}</span>
     </div>`).join('');
@@ -2046,9 +2070,20 @@ async function addUser(e) {
   loadUsers();
 }
 
+// Into a workspace, an invite makes a user: the role is fixed, the access chosen.
+function inviteWsChanged() {
+  const ws = document.getElementById('invite-ws').value, role = document.getElementById('invite-role');
+  if (ws) role.value = 'user';
+  role.disabled = !!ws;
+  document.getElementById('invite-access').disabled = !ws;
+}
+
 async function createInvite() {
   try {
-    const { link } = await postJSON('/api/invites', { role: document.getElementById('invite-role').value });
+    const ws = document.getElementById('invite-ws').value;
+    const { link } = await postJSON('/api/invites', ws
+      ? { role: 'user', workspace: Number(ws), access: document.getElementById('invite-access').value }
+      : { role: document.getElementById('invite-role').value });
     const url = location.origin + link;
     document.getElementById('invite-link').value = url;
     document.getElementById('invite-out').style.display = '';
@@ -2067,8 +2102,9 @@ function copyInvite() {
 
 // The header's choice of workspace, and the Workspaces tab.
 async function loadWorkspaces() {
-  let data;
-  try { data = await fetch('/api/workspaces').then(r => r.json()); } catch { return; }
+  let data, me;
+  try { [data, me] = await Promise.all([fetch('/api/workspaces').then(r => r.json()), loadMe()]); } catch { return; }
+  const granted = new Set(me.granted.map(w => w.id));
   const live = data.workspaces.filter(w => !w.deleted_at);
   if (!live.some(w => w.id === workspace)) switchWorkspace(1);   // it was deleted
   document.getElementById('ws-select').innerHTML = live.map(w =>
@@ -2084,11 +2120,68 @@ async function loadWorkspaces() {
     const hold = w.default ? '' :
       `<button class="src-btn" title="A held workspace is neither deleted nor purged"
                onclick="workspaceAction('hold', ${w.id}, ${!w.legal_hold})">${w.legal_hold ? 'release hold' : 'hold'}</button>`;
+    const members = !w.deleted_at && granted.has(w.id)
+      ? `<button class="src-btn" onclick="toggleMembers(${w.id})">members</button>` : '';
     return `<div class="stat-row">
       <span class="stat-label">${esc(w.name)}${w.legal_hold ? ' · on legal hold' : ''}</span>
-      <span class="user-actions"><span class="src-state">${state}</span>${hold}${actions}</span>
-    </div>`;
+      <span class="user-actions"><span class="src-state">${state}</span>${members}${hold}${actions}</span>
+    </div>
+    <div id="members-${w.id}" class="members" style="display:none"></div>`;
   }).join('');
+  openMembers.forEach(id => loadMembers(id));
+}
+
+// A workspace's members, for the owner and its managers: what each may do
+// in it, and a way to add an existing account.
+const openMembers = new Set();
+
+function toggleMembers(id) {
+  if (openMembers.has(id)) openMembers.delete(id); else openMembers.add(id);
+  const box = document.getElementById('members-' + id);
+  box.style.display = openMembers.has(id) ? '' : 'none';
+  if (openMembers.has(id)) loadMembers(id);
+}
+
+async function loadMembers(id) {
+  const box = document.getElementById('members-' + id);
+  if (!box) return;
+  box.style.display = '';
+  let members, users;
+  try {
+    [members, { users }] = await Promise.all([
+      fetch('/api/workspaces/members?id=' + id).then(r => r.json()),
+      fetch('/api/users').then(r => r.json())]);
+  } catch { return; }
+  const access = (a, onchange) => `<select class="src-input user-role" onchange="${onchange}">` +
+    ['reader', 'editor', 'manager'].map(x => `<option${x === a ? ' selected' : ''}>${x}</option>`).join('') + '</select>';
+  const others = users.filter(u => u.role === 'user' && !members.some(m => m.id === u.id));
+  box.innerHTML = members.map(m => `
+    <div class="stat-row">
+      <span class="stat-label">${esc(m.name)}</span>
+      <span class="user-actions">
+        ${access(m.access, `memberAction('set', ${id}, ${m.id}, this.value)`)}
+        <button class="src-btn danger" onclick="memberAction('remove', ${id}, ${m.id})">remove</button>
+      </span>
+    </div>`).join('') + (others.length ? `
+    <div class="stat-row">
+      <span class="user-actions">
+        <select id="add-member-${id}" class="src-input user-role">
+          ${others.map(u => `<option value="${u.id}">${esc(u.name)}</option>`).join('')}</select>
+        <select id="add-access-${id}" class="src-input user-role">
+          <option>reader</option><option>editor</option><option>manager</option></select>
+        <button class="src-btn" onclick="memberAction('set', ${id},
+          Number(document.getElementById('add-member-${id}').value),
+          document.getElementById('add-access-${id}').value)">add</button>
+      </span>
+    </div>` : '') + (members.length ? '' : '<div class="files-more">no members yet: the owner sees every workspace</div>');
+}
+
+async function memberAction(action, id, user, access) {
+  try {
+    await postJSON('/api/workspaces/members/' + action, { id, user, access });
+    setMsg('ws-msg', '', '');
+  } catch (err) { setMsg('ws-msg', err.message, 'error'); }
+  loadMembers(id);
 }
 
 function switchWorkspace(id) {

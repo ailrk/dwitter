@@ -1056,7 +1056,7 @@ let start ~env ~sw ~cfg (c : ctx) =
   Eio.Fiber.fork ~sw (fun () ->
     run_status_refresh ~env ~store:refresh_store ~status_cache:c.status_cache ~broker:c.broker);
   if not (Auth.has_users c.auth) then
-    Printf.printf "No admin yet: open http://localhost:%d/admin and enter setup code %s\n%!"
+    Printf.printf "No owner yet: open http://localhost:%d/admin and enter setup code %s\n%!"
       cfg.port (Auth.setup_code c.auth);
   if c.private_mode then Printf.printf "Private: the feed is only for those signed in\n%!";
   Printf.printf "Listening on http://localhost:%d\n%!" cfg.port;

@@ -1154,6 +1154,8 @@ let accounts env = [
     check Alcotest.bool "account manager can't grant" true
       (err (Auth.set_member auth am ~workspace:one ~user:(id am) Access.Reader));
     check Alcotest.bool "nor see a workspace" true (Auth.workspaces_of auth am = []);
+    check Alcotest.bool "nor be made a member" true
+      (err (Auth.set_member auth owner ~workspace:one ~user:(id am) Access.Reader));
     (* a manager grants in its workspace only *)
     ok (Auth.set_member auth bob ~workspace:one ~user:(id cy) Access.Reader);
     check Alcotest.bool "not in another" true (err (Auth.set_member auth bob ~workspace:two ~user:(id cy) Access.Reader));

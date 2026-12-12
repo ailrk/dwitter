@@ -222,13 +222,25 @@ it isn't purged while the hold lasts.
 
 ## Access
 
-There are three kinds of account:
-- **Owner:** can do everything, including managing admins.
-- **Admin:** has the admin panel (the pipeline, sources and users), but on
-  the Users tab manages readers only. An admin can't add, invite, promote,
-  demote, reset or delete an admin or an owner, so admins can't remove each
-  other.
-- **Reader:** reads the feed.
+Each account has a role across the instance:
+- **Owner:** can do everything, in every workspace.
+- **Account manager:** manages accounts on the Users tab, but only users. It
+  can't change an owner or another account manager, so account managers
+  can't remove each other. It sees no workspace and can't grant membership,
+  so it can't let itself in.
+- **User:** can do what its memberships allow.
+
+A membership gives a user a role in one workspace:
+- **Manager:** runs the workspace: its sources, its pipeline and its members.
+- **Editor:** uploads and flags.
+- **Reader:** reads.
+
+A workspace's members are changed by the owner or by that workspace's
+managers, from **members** on the Workspaces tab. Anyone who manages a
+workspace can create another and becomes its manager. Deleting and restoring
+a workspace are for the owner and its managers. A legal hold is for the
+owner only. The admin panel is open to owners, account managers and
+workspace managers.
 
 Everyone has a profile page, `/profile`, where they change their own password.
 
@@ -239,13 +251,15 @@ The owner is created on your first visit to `/admin`. To prove you run the
 server, that page asks for a setup code printed in dwitter's log at startup:
 
 ```
-No admin yet: open http://localhost:8080/admin and enter setup code 4fc09c1893c9
+No owner yet: open http://localhost:8080/admin and enter setup code 4fc09c1893c9
 ```
 
 After that, accounts are managed on the **Users** tab. You can add someone with
 a temporary password, or create an invite link: a one-time link, valid for a
-week, where the person chooses their own name and password. Invites give the
-reader or admin role; an owner is made by promoting an account. You can also
+week, where the person chooses their own name and password. An invite makes
+a user or an account manager; an owner is made by promoting an account. An
+invite can also make the person a member of a workspace, if you could grant
+that membership yourself. You can also
 change roles, set a forgotten password, or delete an account. There is always
 at least one owner left. Changing or resetting a password signs that account
 out of its other sessions.
@@ -259,8 +273,8 @@ session cookie (`HttpOnly`, `SameSite=Strict`, and `Secure` behind an HTTPS
 proxy) that expires after 24 hours. Failed sign-ins are slowed to about one a
 second.
 
-Bots use a bearer token instead (`Authorization: Bearer <token>`), with an
-admin's rights, not an owner's. Put tokens in a file, one per line — `#` comments are
+Bots use a bearer token instead (`Authorization: Bearer <token>`). A bot
+manages every workspace but no accounts. Put tokens in a file, one per line — `#` comments are
 allowed, handy for noting which bot has which — and pass it with
 `--api-tokens-file`. Tokens need at least 32 characters; `openssl rand -hex 32`
 makes one. Outside localhost, put dwitter behind a TLS proxy, with response
@@ -324,8 +338,9 @@ scheme (`rss example.org/feed`). The `cursor` marks the item's place in publishi
 | `POST /api/sources/feed` | Follow a feed; the body is its URL |
 | `POST /api/sources/remove?source=` | Stop following a feed added here |
 | `GET /api/users`; `POST /api/users/add`, `/role`, `/password`, `/delete` | Accounts; JSON bodies (`name`, `role`, `password`, `id`) |
-| `POST /api/invites`, `/api/invites/delete` | Create (`role`) or revoke (`id`) an invite link |
+| `POST /api/invites`, `/api/invites/delete` | Create (`role`, optionally `workspace` and `access`) or revoke (`id`) an invite link |
 | `GET /api/workspaces`; `POST /api/workspaces/add`, `/delete`, `/restore`, `/hold` | Workspaces; JSON bodies (`name`, `id`, `on`) |
+| `GET /api/workspaces/members?id=`; `POST /api/workspaces/members/set`, `/remove` | A workspace's members; JSON bodies (`id`, `user`, `access`) |
 
 | Signed in | |
 |---|---|

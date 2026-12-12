@@ -154,9 +154,13 @@ let create_account t ~name ~role ~password ~confirm ~ready =
 
 (* --- Access to workspaces --- *)
 
-(* What [w] may do in [workspace]: its access everywhere, or its membership. *)
+(* What [w] may do in [workspace]: its access everywhere, or its membership.
+   Only a user's memberships count: an account manager sees no workspace,
+   even one it was a member of before being made one. *)
+let member_id (w : who) = if w.role = Role.User then w.account else None
+
 let access t (w : who) workspace =
-  match w.everywhere, w.account with
+  match w.everywhere, member_id w with
   | Some a, _ -> Some a
   | None, Some user -> Store.membership t.store ~workspace ~user
   | None, None -> None
@@ -165,7 +169,7 @@ let manages t w workspace = access t w workspace = Some Access.Manager
 
 (* The workspaces [w] may see, with its access to each. *)
 let workspaces_of t (w : who) =
-  match w.everywhere, w.account with
+  match w.everywhere, member_id w with
   | Some a, _ -> List.map (fun (id, _) -> (id, a)) (Store.workspaces t.store)
   | None, Some user -> Store.memberships_of t.store ~user
   | None, None -> []
@@ -190,6 +194,7 @@ let set_member t actor ~workspace ~user access =
     let* () = workspace_exists t workspace in
     match Store.get_user t.store user with
     | None -> Error "no such user"
+    | Some u when u.user_role <> Role.User -> Error "only users are members: an owner sees every workspace, an account manager none"
     | Some _ -> Ok (Store.set_membership t.store ~workspace ~user access)
 
 let remove_member t actor ~workspace ~user =
