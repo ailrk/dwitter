@@ -201,6 +201,25 @@ tokens** to fit a chunk, and servers with a smaller default cut the input
 silently. On Ollama set `OLLAMA_CONTEXT_LENGTH=8192` (or `PARAMETER num_ctx
 8192` in a Modelfile); on llama.cpp `-c 8192`; on vLLM `--max-model-len 8192`.
 
+## Workspaces
+
+A workspace holds one body of work, such as a client, a case or a project.
+It has its own sources, documents and feed; nothing produced in one
+workspace appears in another. Everything starts in **Default**.
+
+Create workspaces in the admin panel's **Workspaces** tab, and switch between
+them with the menu next to the title. Each workspace has an inbox folder
+that dwitter watches, `DATA_DIR/workspaces/<id>/inbox` (Default's is
+`DATA_DIR/docs`). Add more sources, or upload files, in its Sources tab. The
+same file in two workspaces is processed separately, but its text is
+extracted only once.
+
+Deleting a workspace stops its sources and takes its posts out of the feed
+straight away. For 7 days it can be restored; after that, everything in it
+is deleted for good, including its inbox. Default can't be deleted. A
+workspace on **legal hold** can't be deleted, and if it was already deleted,
+it isn't purged while the hold lasts.
+
 ## Access
 
 There are three kinds of account:
@@ -273,6 +292,10 @@ Every item looks the same wherever it appears:
  "diagram": "...", "doc_position": 0.25}
 ```
 
+The feed, items, stream and search are those of one workspace:
+`workspace=<id>` chooses it, and without it they're Default's. So are the
+pipeline status (`/api/jobs`) and the sources endpoints.
+
 A synthesis has `source_docs`, `doc_ids` and `sources` (lists) instead of
 `source_doc`, `doc_id` and `source`. A source is named the way readers see it:
 its kind, then never a server path but a folder's last segment (`dir papers`),
@@ -302,6 +325,7 @@ scheme (`rss example.org/feed`). The `cursor` marks the item's place in publishi
 | `POST /api/sources/remove?source=` | Stop following a feed added here |
 | `GET /api/users`; `POST /api/users/add`, `/role`, `/password`, `/delete` | Accounts; JSON bodies (`name`, `role`, `password`, `id`) |
 | `POST /api/invites`, `/api/invites/delete` | Create (`role`) or revoke (`id`) an invite link |
+| `GET /api/workspaces`; `POST /api/workspaces/add`, `/delete`, `/restore`, `/hold` | Workspaces; JSON bodies (`name`, `id`, `on`) |
 
 | Signed in | |
 |---|---|

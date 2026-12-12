@@ -445,6 +445,13 @@ function reltime(ts) {
 
 // ---- Filters ----
 
+// The workspace this page shows: from its link (?workspace=), else Default.
+const workspace = Number(new URLSearchParams(location.search).get('workspace')) || 1;
+
+function withWs(url) {
+  return url + (url.includes('?') ? '&' : '?') + 'workspace=' + workspace;
+}
+
 const filters = { type: null, tags: new Set(), docs: new Set(), sources: new Set() };
 
 function hasActiveFilters() {
@@ -728,7 +735,7 @@ async function loadMore() {
   try {
     // by cursor, not offset: items published meanwhile don't shift the pages
     const before = oldest ? '&before=' + encodeURIComponent(oldest) : '';
-    const res  = await fetch(`/api/feed?limit=${LIMIT}${before}${filtersToQuery()}`);
+    const res  = await fetch(withWs(`/api/feed?limit=${LIMIT}${before}${filtersToQuery()}`));
     if (res.status === 401) { location.href = '/login'; return; }   // a private instance
     const data = await res.json();
 
@@ -777,7 +784,7 @@ const io = new IntersectionObserver(entries => {
 }, { rootMargin: '300px' });
 io.observe(sentinel);
 
-const es = new EventSource('/api/stream');
+const es = new EventSource(withWs('/api/stream'));
 es.onmessage = e => {
   const msg = JSON.parse(e.data);
   if (msg.type !== 'dweet' && msg.type !== 'synthesis') return;
@@ -830,7 +837,7 @@ async function pickRandom() {
   const btn  = document.querySelector('.random-btn');
   if (spot.style.display !== 'none') { dismissRandom(); return; }
   try {
-    const item = await fetch('/api/random').then(r => r.json());
+    const item = await fetch(withWs('/api/random')).then(r => r.json());
     if (!item) return;
     const el = renderItem(item, false);
     spot.innerHTML = '';
@@ -854,7 +861,7 @@ function onFilterSearch(q) {
 async function doFilterSearch(q) {
   const drop = document.getElementById('filter-search-dropdown');
   try {
-    const res  = await fetch('/api/filter-search?q=' + encodeURIComponent(q));
+    const res  = await fetch(withWs('/api/filter-search?q=' + encodeURIComponent(q)));
     const data = await res.json();
     renderFilterSearchResults(data, drop);
   } catch { drop.style.display = 'none'; }

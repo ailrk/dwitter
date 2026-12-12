@@ -40,10 +40,18 @@ header {
   max-width: 680px;
   margin: 0 auto;
   display: flex;
+  flex-wrap: wrap;   /* the tabs go to a second line rather than off the edge */
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
 }
 
+.brand { display: flex; align-items: center; gap: 12px; }
+.ws-select {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 13px; padding: 4px 10px; border: 1px solid #ccc8c0; border-radius: 20px;
+  background: transparent; color: #333; max-width: 14em; cursor: pointer;
+}
 header h1 {
   font-size: 22px;
   font-weight: 700;
@@ -51,7 +59,7 @@ header h1 {
   color: #1a1a1a;
 }
 
-.nav { display: flex; gap: 4px; }
+.nav { display: flex; flex-wrap: wrap; gap: 4px; }
 
 /* ---- Shared control base (all toolbar buttons + search inputs) ---- */
 .nav-btn, .sort-btn, .strategy-btn, .pause-btn,
@@ -336,7 +344,8 @@ header h1 {
 .src-head .source-badge { font-size: 11px; }
 .src-msg { margin-top: 8px; min-height: 1em; }
 .src-state { margin-top: 6px; }
-.stat-row .src-state { margin-top: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 65%; }
+.stat-row .src-state { margin-top: 0; white-space: nowrap; }
+.uploads .stat-row .src-state { overflow: hidden; text-overflow: ellipsis; max-width: 65%; }
 .src-msg.error, .src-state.error { color: #bf3a3a; }
 .src-msg.ok { color: #4a7a4a; }
 .user-role { flex: 0 0 auto; width: auto; }
@@ -383,7 +392,7 @@ header h1 {
 
 .pipeline-header {
   position: sticky;
-  top: 56px;
+  top: var(--header-h, 56px);
   z-index: 9;
   background: rgba(247, 244, 239, 0.94);
   backdrop-filter: blur(10px);
@@ -732,7 +741,7 @@ header h1 {
 
 .filter-bar {
   position: sticky;
-  top: 56px;
+  top: var(--header-h, 56px);
   z-index: 9;
   background: rgba(247, 244, 239, 0.94);
   backdrop-filter: blur(10px);
@@ -970,12 +979,17 @@ header h1 {
 
 <header>
   <div class="header-inner">
-    <h1>Dwitter</h1>
+    <div class="brand">
+      <h1>Dwitter</h1>
+      <select id="ws-select" class="ws-select" onchange="switchWorkspace(this.value)"
+              title="The workspace the panel shows"></select>
+    </div>
     <nav class="nav">
       <button class="nav-btn active" data-view="feed" onclick="showView('feed')">Feed</button>
       <button class="nav-btn" data-view="stats" onclick="showView('stats')">Stats</button>
       <button class="nav-btn" data-view="pipeline" onclick="showView('pipeline')">Pipeline</button>
       <button class="nav-btn" data-view="sources" onclick="showView('sources')">Sources</button>
+      <button class="nav-btn" data-view="workspaces" onclick="showView('workspaces')">Workspaces</button>
       <button class="nav-btn" data-view="users" onclick="showView('users')">Users</button>
       <button class="nav-btn" onclick="location.href='/profile'">Profile</button>
       <button class="nav-btn" onclick="adminLogout()" style="margin-left:8px;border-color:#e0b0b0;color:#bf3a3a">Logout</button>
@@ -1028,6 +1042,23 @@ header h1 {
       <button id="pause-btn" class="pause-btn running" onclick="togglePause()">Pause</button>
     </div>
     <div id="pipeline-list"></div>
+  </div>
+</div>
+
+<div id="view-workspaces" style="display:none">
+  <div class="page">
+    <div class="stats-section">
+      <div class="stats-heading">New workspace</div>
+      <form class="src-add-row" onsubmit="createWorkspace(event)">
+        <input id="ws-name" class="src-input" placeholder="name, e.g. a client or a case" maxlength="64" required>
+        <button class="src-btn primary" type="submit">Create</button>
+      </form>
+      <div id="ws-msg" class="src-msg"></div>
+    </div>
+    <div class="stats-section">
+      <div class="stats-heading">Workspaces</div>
+      <div id="ws-list"></div>
+    </div>
   </div>
 </div>
 
@@ -1119,6 +1150,20 @@ function reltime(ts) {
   return new Date(ts * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
+// The header's height (it wraps on narrow screens), for the bars that
+// stick just below it.
+new ResizeObserver(([e]) => document.documentElement.style.setProperty(
+  '--header-h', e.target.offsetHeight + 'px')).observe(document.querySelector('header'));
+
+// ---- Workspace ----
+// The workspace the panel shows: chosen in the header, remembered in this
+// browser.  Every request about content names it (withWs).
+let workspace = Number(localStorage.getItem('dwitter.workspace')) || 1;
+
+function withWs(url) {
+  return url + (url.includes('?') ? '&' : '?') + 'workspace=' + workspace;
+}
+
 let currentView = 'feed';
 const scrollPositions = {};
 let cacheReady = false;
@@ -1131,6 +1176,7 @@ function showView(view) {
   document.getElementById('view-pipeline').style.display = view === 'pipeline' ? '' : 'none';
   document.getElementById('view-sources').style.display  = view === 'sources'  ? '' : 'none';
   document.getElementById('view-users').style.display    = view === 'users'    ? '' : 'none';
+  document.getElementById('view-workspaces').style.display = view === 'workspaces' ? '' : 'none';
   document.querySelectorAll('.nav-btn').forEach(b =>
     b.classList.toggle('active', b.dataset.view === view));
   window.scrollTo(0, scrollPositions[view] || 0);
@@ -1138,6 +1184,7 @@ function showView(view) {
   if (view === 'stats')    loadStats();
   if (view === 'sources')  loadSources();
   if (view === 'users')    loadUsers();
+  if (view === 'workspaces') loadWorkspaces();
   if (view === 'feed')     dismissRandom();
 }
 
@@ -1432,7 +1479,7 @@ async function loadMore() {
   try {
     // by cursor, not offset: items published meanwhile don't shift the pages
     const before = oldest ? '&before=' + encodeURIComponent(oldest) : '';
-    const res  = await fetch(`/api/feed?limit=${LIMIT}${before}${filtersToQuery()}`);
+    const res  = await fetch(withWs(`/api/feed?limit=${LIMIT}${before}${filtersToQuery()}`));
     const data = await res.json();
 
     if (data.length === 0) {
@@ -1471,8 +1518,15 @@ const io = new IntersectionObserver(entries => {
 }, { rootMargin: '300px' });
 io.observe(sentinel);
 
-const es = new EventSource('/api/stream');
-es.onmessage = e => {
+// The live stream, of the chosen workspace (reconnected on a switch).
+let es = null;
+function connectStream() {
+  if (es) es.close();
+  es = new EventSource(withWs('/api/stream'));
+  es.onmessage = onStream;
+}
+
+function onStream(e) {
   const msg = JSON.parse(e.data);
   if (msg.type === 'status') {
     cacheReady = true;
@@ -1488,7 +1542,9 @@ es.onmessage = e => {
   incomingCount++;
   banner.textContent = `${incomingCount} new item${incomingCount !== 1 ? 's' : ''} — click to show`;
   banner.classList.add('visible');
-};
+}
+
+connectStream();
 
 async function flagDweet(btn, id) {
   const comment = window.prompt('Optional correction (leave blank to just flag):');
@@ -1690,7 +1746,7 @@ function srcState(src) {
 
 async function loadSources() {
   let data;
-  try { data = await fetch('/api/sources').then(r => r.json()); } catch { return; }
+  try { data = await fetch(withWs('/api/sources')).then(r => r.json()); } catch { return; }
   sourcesData = data;
   document.getElementById('feed-add').disabled =
     document.getElementById('feed-url').disabled = data.serve_mode;
@@ -1781,7 +1837,7 @@ async function loadSourceFiles(name) {
   const card = srcCards.get(name);
   let files;
   try {
-    files = await fetch('/api/sources/files?source=' + encodeURIComponent(name)).then(r => r.json());
+    files = await fetch(withWs('/api/sources/files?source=' + encodeURIComponent(name))).then(r => r.json());
   } catch { return; }
   // refreshed every 2 s: redraw only on a change, so the list holds still
   const key = JSON.stringify(files);
@@ -1842,8 +1898,8 @@ function uploadOne(name, file, row) {
   if (file.size > sourcesData.max_upload) return end('too large');
   return new Promise(resolve => {
     const xhr = new XMLHttpRequest();   // fetch can't report upload progress
-    xhr.open('PUT', '/api/sources/upload?source=' + encodeURIComponent(name) +
-                    '&file=' + encodeURIComponent(file.name));
+    xhr.open('PUT', withWs('/api/sources/upload?source=' + encodeURIComponent(name) +
+                           '&file=' + encodeURIComponent(file.name)));
     xhr.upload.onprogress = e => {
       if (!e.lengthComputable) return;
       bar.firstChild.style.width = (100 * e.loaded / e.total).toFixed(1) + '%';
@@ -1876,7 +1932,7 @@ async function addFeed(e) {
   btn.disabled = true;
   setFeedMsg('Reading the feed…', '');
   try {
-    const res  = await fetch('/api/sources/feed', { method: 'POST', body: input.value.trim() });
+    const res  = await fetch(withWs('/api/sources/feed'), { method: 'POST', body: input.value.trim() });
     const data = await res.json();
     if (res.ok) {
       input.value = '';
@@ -1890,7 +1946,7 @@ async function addFeed(e) {
 async function removeSource(btn, name) {
   if (!confirm(`Stop watching ${name}?\n\nIts documents are removed unless another source holds them; their posts stay.`)) return;
   btn.disabled = true;
-  const res = await fetch('/api/sources/remove?source=' + encodeURIComponent(name), { method: 'POST' })
+  const res = await fetch(withWs('/api/sources/remove?source=' + encodeURIComponent(name)), { method: 'POST' })
     .catch(() => null);
   if (!res || !res.ok) {
     const data = res ? await res.json().catch(() => ({})) : {};
@@ -2006,6 +2062,75 @@ function copyInvite() {
     .then(() => setMsg('invite-msg', 'Copied.', 'ok'));
 }
 
+
+// ---- Workspaces ----
+
+// The header's choice of workspace, and the Workspaces tab.
+async function loadWorkspaces() {
+  let data;
+  try { data = await fetch('/api/workspaces').then(r => r.json()); } catch { return; }
+  const live = data.workspaces.filter(w => !w.deleted_at);
+  if (!live.some(w => w.id === workspace)) switchWorkspace(1);   // it was deleted
+  document.getElementById('ws-select').innerHTML = live.map(w =>
+    `<option value="${w.id}"${w.id === workspace ? ' selected' : ''}>${esc(w.name)}</option>`).join('');
+  document.getElementById('ws-list').innerHTML = data.workspaces.map(w => {
+    const state = w.deleted_at
+      ? `deleted · restorable until ${esc(new Date(w.purge_at * 1000).toLocaleDateString())}`
+      : `${w.docs} docs`;
+    const actions = w.deleted_at
+      ? `<button class="src-btn" onclick="workspaceAction('restore', ${w.id})">restore</button>`
+      : (w.default || w.legal_hold ? '' :
+         `<button class="src-btn danger" onclick="deleteWorkspace(${w.id}, ${esc(JSON.stringify(w.name))})">delete</button>`);
+    const hold = w.default ? '' :
+      `<button class="src-btn" title="A held workspace is neither deleted nor purged"
+               onclick="workspaceAction('hold', ${w.id}, ${!w.legal_hold})">${w.legal_hold ? 'release hold' : 'hold'}</button>`;
+    return `<div class="stat-row">
+      <span class="stat-label">${esc(w.name)}${w.legal_hold ? ' · on legal hold' : ''}</span>
+      <span class="user-actions"><span class="src-state">${state}</span>${hold}${actions}</span>
+    </div>`;
+  }).join('');
+}
+
+function switchWorkspace(id) {
+  workspace = Number(id);
+  localStorage.setItem('dwitter.workspace', workspace);
+  document.getElementById('ws-select').value = workspace;
+  // everything shown belonged to the other workspace
+  srcCards.clear();
+  document.getElementById('sources-list').dataset.names = '';
+  connectStream();
+  clearFilters();   // also reloads the feed
+  if (currentView === 'pipeline') loadPipeline();
+  if (currentView === 'sources')  loadSources();
+}
+
+async function createWorkspace(e) {
+  e.preventDefault();
+  const name = document.getElementById('ws-name');
+  try {
+    const { id } = await postJSON('/api/workspaces/add', { name: name.value.trim() });
+    setMsg('ws-msg', `Created ${name.value.trim()}. Its inbox is watched; add sources or upload files in Sources.`, 'ok');
+    name.value = '';
+    await loadWorkspaces();
+    switchWorkspace(id);
+  } catch (err) { setMsg('ws-msg', err.message, 'error'); }
+}
+
+function deleteWorkspace(id, name) {
+  if (confirm(`Delete the workspace ${name}?\n\nIts sources stop and its posts leave the feed. ` +
+              `It can be restored for 7 days, then everything in it is deleted for good.`))
+    workspaceAction('delete', id);
+}
+
+async function workspaceAction(action, id, on) {
+  try {
+    await postJSON('/api/workspaces/' + action, { id, on });
+    setMsg('ws-msg', '', '');
+  } catch (err) { setMsg('ws-msg', err.message, 'error'); }
+  loadWorkspaces();
+}
+
+loadWorkspaces();
 
 // ---- Pipeline ----
 
@@ -2343,7 +2468,7 @@ async function loadPipeline() {
   }
   try {
     const [resp, state, strat] = await Promise.all([
-      fetch('/api/jobs').then(r => r.json()),
+      fetch(withWs('/api/jobs')).then(r => r.json()),
       fetch('/api/paused').then(r => r.json()),
       fetch('/api/strategy').then(r => r.json()),
     ]);
@@ -2431,7 +2556,7 @@ async function pickRandom() {
   const btn  = document.querySelector('.random-btn');
   if (spot.style.display !== 'none') { dismissRandom(); return; }
   try {
-    const item = await fetch('/api/random').then(r => r.json());
+    const item = await fetch(withWs('/api/random')).then(r => r.json());
     if (!item) return;
     const el = renderItem(item, false);
     spot.innerHTML = '';
@@ -2467,7 +2592,7 @@ function onFilterSearch(q) {
 async function doFilterSearch(q) {
   const drop = document.getElementById('filter-search-dropdown');
   try {
-    const res  = await fetch('/api/filter-search?q=' + encodeURIComponent(q));
+    const res  = await fetch(withWs('/api/filter-search?q=' + encodeURIComponent(q)));
     const data = await res.json();
     renderFilterSearchResults(data, drop);
   } catch { drop.style.display = 'none'; }
