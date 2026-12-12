@@ -6,19 +6,27 @@
 
 let url_decode s =
   let n = String.length s in
-  let buf = Buffer.create n in
-  let i = ref 0 in
-  while !i < n do
-    (match s.[!i] with
-    | '+' -> Buffer.add_char buf ' '; incr i
-    | '%' when !i + 2 < n ->
-      let hex = String.sub s (!i + 1) 2 in
-      (try Buffer.add_char buf (Char.chr (int_of_string ("0x" ^ hex)))
-       with _ -> Buffer.add_char buf '%');
-      i := !i + 3
-    | c -> Buffer.add_char buf c; incr i)
-  done;
-  Buffer.contents buf
+  let out = Buffer.create n in
+  let byte_of_hex i =
+    match int_of_string_opt ("0x" ^ String.sub s (i + 1) 2) with
+    | Some code -> Buffer.add_char out (Char.chr code)
+    | None -> Buffer.add_char out '%'
+  in
+  let rec go i =
+    if i < n then
+      match s.[i] with
+      | '+' ->
+          Buffer.add_char out ' ';
+          go (i + 1)
+      | '%' when i + 2 < n ->
+          byte_of_hex i;
+          go (i + 3)
+      | c ->
+          Buffer.add_char out c;
+          go (i + 1)
+  in
+  go 0;
+  Buffer.contents out
 
 (* The body is left on the connection until the handler asks for it: all
    at once with [body ()] (bounded in size and time, like the head), or
@@ -56,76 +64,93 @@ let answered f =
   Eio.Fiber.with_binding answer_key answer f;
   !answer
 
+let reason_phrase = function
+  | 200 -> "OK"
+  | 201 -> "Created"
+  | 204 -> "No Content"
+  | 302 -> "Found"
+  | 400 -> "Bad Request"
+  | 401 -> "Unauthorized"
+  | 404 -> "Not Found"
+  | 405 -> "Method Not Allowed"
+  | 500 -> "Internal Server Error"
+  | _ -> "Unknown"
+
 let write_response ?(headers = []) flow status body =
-  Option.iter (fun a -> if !a = None then a := Some (status, body)) (Eio.Fiber.get answer_key);
-  let reason = match status with
-    | 200 -> "OK" | 201 -> "Created" | 204 -> "No Content"
-    | 302 -> "Found"
-    | 400 -> "Bad Request" | 401 -> "Unauthorized" | 404 -> "Not Found"
-    | 405 -> "Method Not Allowed"
-    | 500 -> "Internal Server Error" | _ -> "Unknown"
-  in
-  let base_headers =
-    [ "Content-Length", string_of_int (String.length body)
-    ; "Connection", "close"
+  (* the first answer is the one [answered] reports *)
+  (match Eio.Fiber.get answer_key with
+   | Some answer when !answer = None -> answer := Some (status, body)
+   | _ -> ());
+  let all_headers =
+    [ ("Content-Length", string_of_int (String.length body))
+    ; ("Connection", "close")
     ]
+    @ headers
   in
-  let all_headers = base_headers @ headers in
-  let header_str =
-    List.map (fun (k, v) -> k ^ ": " ^ v) all_headers
+  let header_lines =
+    all_headers
+    |> List.map (fun (k, v) -> k ^ ": " ^ v)
     |> String.concat "\r\n"
   in
-  let response = Printf.sprintf "HTTP/1.1 %d %s\r\n%s\r\n\r\n%s"
-    status reason header_str body
-  in
-  Eio.Buf_write.with_flow flow (fun bw ->
-    Eio.Buf_write.string bw response
-  )
+  let response = Printf.sprintf "HTTP/1.1 %d %s\r\n%s\r\n\r\n%s" status (reason_phrase status) header_lines body in
+  Eio.Buf_write.with_flow flow (fun bw -> Eio.Buf_write.string bw response)
 
 let write_json flow status json =
-  write_response flow status json
-    ~headers:["Content-Type", "application/json"]
+  write_response flow status json ~headers:[ ("Content-Type", "application/json") ]
 
 let write_redirect flow location =
-  write_response flow 302 "" ~headers:["Location", location]
+  write_response flow 302 "" ~headers:[ ("Location", location) ]
+
+(* "/path?a=1&b" -> ("/path", [("a", "1"); ("b", "")]) *)
+let split_target target =
+  let pair p =
+    match String.split_on_char '=' p with
+    | [ k; v ] -> Some (url_decode k, url_decode v)
+    | [ k ] -> Some (url_decode k, "")
+    | _ -> None
+  in
+  match String.split_on_char '?' target with
+  | [] -> (target, [])
+  | [ path ] -> (path, [])
+  | path :: rest ->
+      let query =
+        String.concat "?" rest
+        |> String.split_on_char '&'
+        |> List.filter_map pair
+      in
+      (path, query)
+
+(* Header lines up to the blank line; names lowercased (they are
+   case-insensitive). *)
+let read_headers reader =
+  let rec go headers =
+    let line = String.trim (Eio.Buf_read.line reader) in
+    if line = "" then List.rev headers
+    else
+      match String.split_on_char ':' line with
+      | name :: rest ->
+          let value = String.trim (String.concat ":" rest) in
+          go ((String.lowercase_ascii (String.trim name), value) :: headers)
+      | [] -> go headers
+  in
+  go []
+
+let content_length headers =
+  match List.assoc_opt "content-length" headers with
+  | None -> 0
+  | Some n ->
+      (match int_of_string_opt (String.trim n) with
+       | Some n when n >= 0 -> n
+       | _ -> failwith "bad Content-Length")
 
 (* Parse request line + headers from an incoming connection. *)
 let parse_head reader =
-  let request_line = Eio.Buf_read.line reader in
-  let parts = String.split_on_char ' ' (String.trim request_line) in
-  let meth     = List.nth_opt parts 0 |> Option.value ~default:"GET" in
-  let raw_path = List.nth_opt parts 1 |> Option.value ~default:"/" in
-  let path, query =
-    match String.split_on_char '?' raw_path with
-    | [p]      -> p, []
-    | p :: qs  ->
-      let pairs = String.split_on_char '&' (String.concat "?" qs) in
-      let parsed = List.filter_map (fun pair ->
-        match String.split_on_char '=' pair with
-        | [k; v] -> Some (url_decode k, url_decode v)
-        | [k]    -> Some (url_decode k, "")
-        | _      -> None) pairs
-      in
-      p, parsed
-    | [] -> raw_path, []
-  in
-  let rec read_headers acc =
-    let line = String.trim (Eio.Buf_read.line reader) in
-    if line = "" then List.rev acc
-    else match String.split_on_char ':' line with
-      | k :: rest ->
-        (* header names are case-insensitive: store them lowercased *)
-        let v = String.trim (String.concat ":" rest) in
-        read_headers ((String.lowercase_ascii (String.trim k), v) :: acc)
-      | [] -> read_headers acc
-  in
-  let headers = read_headers [] in
-  let body_length = match List.assoc_opt "content-length" headers with
-    | Some n -> (match int_of_string_opt (String.trim n) with
-        | Some n when n >= 0 -> n
-        | _ -> failwith "bad Content-Length")
-    | None -> 0 in
-  meth, path, query, headers, body_length
+  let parts = String.split_on_char ' ' (String.trim (Eio.Buf_read.line reader)) in
+  let part i default = Option.value ~default (List.nth_opt parts i) in
+  let meth = part 0 "GET" in
+  let path, query = split_target (part 1 "/") in
+  let headers = read_headers reader in
+  (meth, path, query, headers, content_length headers)
 
 (* A client gets this long to send its request's head, and its body when
    read whole; a streamed body gets this long for each chunk.  Idle or
@@ -136,45 +161,50 @@ let request_timeout = 30.0
 let max_body = 8 * 1024 * 1024   (* read whole *)
 let chunk_size = 65536
 
+let read_request ~clock flow =
+  let reader = Eio.Buf_read.of_flow flow ~max_size:max_body in
+  let timed f = Eio.Time.with_timeout_exn clock request_timeout f in
+  let meth, path, query, headers, body_length = timed (fun () -> parse_head reader) in
+  let next_chunk left () =
+    Eio.Buf_read.ensure reader 1;
+    let available = Eio.Buf_read.buffered_bytes reader in
+    Eio.Buf_read.take (min left (min chunk_size available)) reader
+  in
+  let read_body f =
+    let rec go left =
+      if left > 0 then begin
+        let chunk = timed (next_chunk left) in
+        f chunk;
+        go (left - String.length chunk)
+      end
+    in
+    go body_length
+  in
+  let whole =
+    lazy
+      (if body_length > max_body then failwith "request body too large";
+       timed (fun () -> Eio.Buf_read.take body_length reader))
+  in
+  { meth; path; query; headers; body_length; read_body; body = (fun () -> Lazy.force whole) }
+
 let handle_connection ~clock handler flow =
-  match
-    let reader = Eio.Buf_read.of_flow flow ~max_size:max_body in
-    let meth, path, query, headers, body_length =
-      Eio.Time.with_timeout_exn clock request_timeout (fun () -> parse_head reader) in
-    let timed f = Eio.Time.with_timeout_exn clock request_timeout f in
-    let read_body f =
-      let rec go left =
-        if left > 0 then begin
-          let chunk = timed (fun () ->
-            Eio.Buf_read.ensure reader 1;
-            Eio.Buf_read.take (min left (min chunk_size (Eio.Buf_read.buffered_bytes reader))) reader) in
-          f chunk;
-          go (left - String.length chunk)
-        end in
-      go body_length in
-    let whole = lazy (
-      if body_length > max_body then failwith "request body too large";
-      timed (fun () -> Eio.Buf_read.take body_length reader)) in
-    { meth; path; query; headers; body_length; read_body; body = (fun () -> Lazy.force whole) }
-  with
+  match read_request ~clock flow with
   | exception (Eio.Cancel.Cancelled _ as e) -> raise e
-  | exception _  -> ()   (* bad request — just close *)
+  | exception _ -> ()   (* a bad request: just close *)
   | req ->
-    (try handler flow req
-     with
-     | Eio.Cancel.Cancelled _ as e -> raise e
-     | _ -> ())          (* connection drop (SSE disconnect, etc.) — just close *)
+      (try handler flow req with
+       | Eio.Cancel.Cancelled _ as e -> raise e
+       | _ -> ())       (* a dropped connection (an SSE client went away...): just close *)
 
 (* accept_fork runs each connection in its own fiber and closes its socket
    when the handler returns or raises. *)
 let run ~env ~sw ~port handler =
-  let net    = Eio.Stdenv.net env in
-  let socket = Eio.Net.listen net ~sw ~reuse_addr:true ~backlog:128
-    (`Tcp (Eio.Net.Ipaddr.V4.any, port))
-  in
+  let clock = Eio.Stdenv.clock env in
+  let address = `Tcp (Eio.Net.Ipaddr.V4.any, port) in
+  let socket = Eio.Net.listen (Eio.Stdenv.net env) ~sw ~reuse_addr:true ~backlog:128 address in
+  let serve flow _address = handle_connection ~clock handler flow in
   let rec accept_loop () =
-    Eio.Net.accept_fork ~sw socket ~on_error:ignore
-      (fun flow _addr -> handle_connection ~clock:(Eio.Stdenv.clock env) handler flow);
+    Eio.Net.accept_fork ~sw socket ~on_error:ignore serve;
     accept_loop ()
   in
   accept_loop ()
