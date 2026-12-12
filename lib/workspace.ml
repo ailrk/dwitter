@@ -62,6 +62,15 @@ let set_member store id ~user access =
     Error "only users are members: an owner sees every workspace, an account manager none"
   | Some _ -> Ok (Store.set_membership store ~workspace:id ~user access)
 
+(* Its pipeline: whether its tasks wait, and which of its docs goes next. *)
+let set_paused store id on =
+  let* _ = live store id in
+  Ok (Store.set_paused store id on)
+
+let set_strategy store id st =
+  let* _ = live store id in
+  Ok (Store.set_strategy store id st)
+
 (* Its share of the pipeline's turns against other workspaces'. *)
 let set_weight store id n =
   let* _ = live store id in

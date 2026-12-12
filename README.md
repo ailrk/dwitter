@@ -258,9 +258,9 @@ and editors. It shows only what you may do in the workspace chosen at the top:
 - **Feed:** anyone who reads the workspace.
 - **Sources:** editors and managers. Editors list and upload files; managers
   also add and remove feeds.
-- **Pipeline:** managers. They see its documents and bump, drop and retry
-  them.
-- **Stats, logs, pausing, scheduling, "more" and "rewind":** the owner. These
+- **Pipeline:** managers. They see its documents; bump, drop and retry them;
+  pause the workspace; and choose its strategy.
+- **Stats, logs, pausing everything, weights, "more" and "rewind":** the owner. These
   act on the whole instance.
 - **Users:** the owner and account managers.
 
@@ -311,8 +311,10 @@ dwitter can't read stops it at startup. Outside localhost, put dwitter behind a 
 buffering off for the event stream (Caddy `flush_interval -1`, nginx
 `proxy_buffering off`).
 
-In the admin panel you can pause the pipeline, retry failed documents, and flag a
-bad post with a correction (its document is compiled again with it).
+In the admin panel you can retry failed documents and flag a bad post with a
+correction (its document is compiled again with it). A workspace's managers can
+pause its pipeline: its tasks wait while other workspaces carry on, and its
+sources are still watched. The owner can pause everything.
 
 All workspaces share one pipeline, and they take turns at it: a workspace with
 a big upload waiting can't hold up the others. The turns are shared out by
@@ -322,7 +324,8 @@ nothing to do doesn't save up turns: when work arrives, it starts level with
 the others. Turns count tasks, whatever each one costs. The owner sets the
 weights on the Workspaces tab.
 
-Within a workspace's turn, the strategy chooses which document goes next:
+Within a workspace's turn, its strategy chooses which document goes next. Each
+workspace has its own, set by its managers on the Pipeline tab:
 
 - **Spread** — take turns across documents
 - **Synthesis** — syntheses first, then spread
@@ -402,8 +405,7 @@ scheme (`rss example.org/feed`). The `cursor` marks the item's place in publishi
 | The owner (the whole instance) | |
 |---|---|
 | `GET /api/stats`, `/api/logs`, `/api/leaderboard` | Pipeline status |
-| `POST /api/pause`, `/api/resume` (`GET /api/paused`: anyone in the admin panel) | Pause or resume |
-| `POST /api/strategy?name=` (`GET /api/strategy`: anyone in the admin panel) | Scheduling strategy |
+| `POST /api/pause`, `/api/resume` (`GET /api/paused`: anyone in the admin panel) | Pause or resume every workspace |
 | `POST /api/retry` | Retry every failed task |
 | `POST /api/post` | Publish the next post now |
 | `POST /api/reset-feed` | Re-queue every posted item from the beginning |
@@ -412,7 +414,7 @@ scheme (`rss example.org/feed`). The `cursor` marks the item's place in publishi
 |---|---|
 | `GET /api/users`; `POST /api/users/add`, `/role`, `/password`, `/delete` | Accounts; JSON bodies (`name`, `role`, `password`, `id`) |
 | `POST /api/invites`, `/api/invites/delete` | Create (`role`, optionally `workspace` and `access`) or revoke (`id`) an invite link |
-| `GET /api/workspaces`; `POST /api/workspaces/add`, `/delete`, `/restore`, `/hold`, `/visibility`, `/weight` | The workspaces you may see; JSON bodies (`name`, `id`, `on`, `visibility`, `weight`) |
+| `GET /api/workspaces`; `POST /api/workspaces/add`, `/delete`, `/restore`, `/hold`, `/visibility`, `/weight`, `/pause`, `/strategy` | The workspaces you may see; JSON bodies (`name`, `id`, `on`, `visibility`, `weight`, `strategy`). Pausing a workspace and its strategy are for its managers; its weight is the owner's |
 | `GET /api/workspaces/members?id=`; `POST /api/workspaces/members/set`, `/remove` | A workspace's members; JSON bodies (`id`, `user`, `access`) |
 | `GET /api/audit?workspace=<id>\|all` | The audit log, newest first: 50 at a time (up to 200 with `limit`), `before=<entry id>` for older ones; `format=csv` exports all of it |
 

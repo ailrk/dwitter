@@ -693,9 +693,11 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
       ~log:(fun url msg -> log ~log_fn "(llm)" "breaker" (url ^ " " ^ msg))
       ~publish:(fun st -> ctl.llm_status := st) in
   Breaker.publish breaker;
-  let queue        = Task_queue.create ~strategy:ctl.strategy
+  let queue        = Task_queue.create
       ~workspace_of:(fun doc_id -> Option.value ~default:default_workspace (Store.doc_workspace store doc_id))
-      ~weight_of:(fun w -> match Store.get_workspace store w with Some ws -> ws.ws_weight | None -> 1) in
+      ~settings_of:(fun w -> match Store.get_workspace store w with
+        | Some ws -> { Task_queue.weight = ws.ws_weight; paused = ws.ws_paused; strategy = ws.ws_strategy }
+        | None -> { Task_queue.weight = 1; paused = false; strategy = Spread }) in
   let clock        = Eio.Stdenv.clock env in
   let s = { store; fan_in_mutex; queue;
             on_dweet; on_synthesis; paused = ctl.paused;
@@ -812,6 +814,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
   let handle_command (cmd : Types.command) =
     match cmd with
     | Types.Set_boost (id, b) -> Task_queue.set_boost queue id b   (* the server stored it *)
+    | Types.Workspace_resumed -> Task_queue.wake queue             (* likewise *)
     | Types.Retry_failed doc_id ->
       let tasks = Store.requeue_failed store ~doc_id in
       List.iter (fun (t : Task.t) -> Task_queue.push queue t.doc_id t) tasks;

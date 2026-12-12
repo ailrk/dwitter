@@ -48,6 +48,8 @@ type workspace = {
   ws_legal_hold : bool;
   ws_visibility : Visibility.t;
   ws_weight     : int;            (* its share of the pipeline's turns, 1-100 *)
+  ws_paused     : bool;           (* its tasks wait *)
+  ws_strategy   : strategy;       (* which of its docs goes next *)
 }
 
 val add_workspace         : t -> name:string -> workspace_id option   (* None: name taken *)
@@ -57,6 +59,8 @@ val set_workspace_deleted : t -> workspace_id -> float option -> unit
 val set_legal_hold        : t -> workspace_id -> bool -> unit
 val set_visibility        : t -> workspace_id -> Visibility.t -> unit
 val set_weight            : t -> workspace_id -> int -> unit
+val set_paused            : t -> workspace_id -> bool -> unit
+val set_strategy          : t -> workspace_id -> strategy -> unit
 val doc_workspace         : t -> int -> workspace_id option
 val workspaces_to_purge   : t -> before:float -> workspace_id list   (* deleted before, not held *)
 

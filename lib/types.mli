@@ -127,6 +127,7 @@ type command =
   | Set_boost   of int * Boost.t  (* doc id *)
   | Retry_failed of int option  (* doc id; None = every dead-lettered task *)
   | Recompile_flagged           (* a dweet was flagged: re-pass docs marked needs_recompile *)
+  | Workspace_resumed           (* a paused workspace resumed: its tasks can be taken again *)
   | Add_source    of { workspace : workspace_id; spec : string; reply : (string, string) result Eio.Promise.u }
       (* a spec from the admin UI: checked, watched and stored; -> its name *)
   | Remove_source of { workspace : workspace_id; name : string; reply : (unit, string) result Eio.Promise.u }
@@ -175,7 +176,6 @@ type source_status = {
 type pipeline_control = {
   paused          : bool ref;
   commands        : command Eio.Stream.t;
-  strategy        : strategy ref;
   llm_active_docs : int list ref;
   llm_status      : (string * string) list ref;  (* backend url -> breaker state, for the admin UI *)
   source_status   : source_status list ref;      (* configured sources, for the admin UI *)

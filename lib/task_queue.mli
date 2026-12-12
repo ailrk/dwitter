@@ -1,7 +1,7 @@
 (* The queue of tasks waiting for a runner, and the order they are served
-   in: workspaces take turns by weight (weighted fair queuing, counted in
-   tasks; one back from idle starts level, with no banked turns), then the
-   strategy (Types.strategy) chooses among that workspace's docs, bumped
+   in: workspaces not paused take turns by weight (weighted fair queuing,
+   counted in tasks; one back from idle starts level, with no banked turns),
+   then the workspace's strategy chooses among its docs, bumped
    ones (Boost.Up) first and dropped ones last — within the workspace, so a
    bump never jumps another workspace's turn. *)
 
@@ -9,10 +9,12 @@ open Types
 
 type t
 
-(* [workspace_of]: a doc's workspace (asked once per doc); [weight_of]: a
-   workspace's share of turns, asked as they are taken. *)
-val create :
-  strategy:strategy ref -> workspace_of:(int -> workspace_id) -> weight_of:(workspace_id -> int) -> t
+(* What the queue asks of a workspace as it chooses: its share of turns
+   (>= 1), whether its tasks wait, and which of its docs goes next. *)
+type settings = { weight : int; paused : bool; strategy : strategy }
+
+(* [workspace_of]: a doc's workspace (asked once per doc). *)
+val create : workspace_of:(int -> workspace_id) -> settings_of:(workspace_id -> settings) -> t
 
 val push      : t -> int -> Task.t -> unit        (* [push q doc_id task] *)
 val push_many : t -> int -> Task.t list -> unit
@@ -30,3 +32,6 @@ val remove_doc : t -> int -> unit                 (* its tasks dropped: it was r
    doc none of whose tasks can run yet.  True when it wasn't parked yet. *)
 val park   : t -> int -> Task.t list -> bool
 val unpark : t -> int -> unit
+
+(* A workspace's settings changed (it resumed): waiting runners look again. *)
+val wake : t -> unit

@@ -692,6 +692,8 @@ let handle_workspaces (c : ctx) flow (actor : who) =
              ("legal_hold", `Bool w.ws_legal_hold);
              ("visibility", `String (Visibility.to_string w.ws_visibility));
              ("weight", `Int w.ws_weight);
+             ("paused", `Bool w.ws_paused);
+             ("strategy", `String (strategy_name w.ws_strategy));
              ("manageable", `Bool (runs w.ws_id));
              ("default", `Bool (w.ws_id = default_workspace))]
             @ match w.ws_deleted_at with
@@ -702,7 +704,7 @@ let handle_workspaces (c : ctx) flow (actor : who) =
   Http_server.write_json flow 200 (Yojson.Basic.to_string
     (`Assoc [("workspaces", `List (List.map item (List.filter seen (Store.all_workspaces c.store))))]))
 
-(* POST /api/workspaces/{add,delete,restore,hold,visibility,weight}: JSON bodies,
+(* POST /api/workspaces/{add,delete,restore,hold,visibility,weight,pause,strategy}: JSON bodies,
    "id" the workspace.  Adding, deleting and restoring start or stop
    sources: the pipeline does them. *)
 let handle_workspace_action (c : ctx) flow req (actor : who) action =
@@ -730,6 +732,18 @@ let handle_workspace_action (c : ctx) flow req (actor : who) action =
       match Visibility.of_string (field f "visibility") with
       | Some v -> Workspace.set_visibility c.store w v
       | None -> Error "visibility must be private, internal or public"))
+  | `Pause ->
+    (* its tasks wait, or are taken again: the pipeline's runners look anew *)
+    on_workspace run (fun w -> reply flow (
+      let on = field f "on" = "true" in
+      let r = Workspace.set_paused c.store w on in
+      if r = Ok () && not on && not c.serve_mode then Eio.Stream.add c.ctl.commands Types.Workspace_resumed;
+      r))
+  | `Strategy ->
+    on_workspace run (fun w -> reply flow (
+      match strategy_of_string (field f "strategy") with
+      | Some st -> Workspace.set_strategy c.store w st
+      | None -> Error "strategy must be spread, random or synthesis"))
   | `Weight ->
     (* the pipeline's turns are the instance's to share out *)
     on_workspace (fun _ -> Policy.Run_instance) (fun w -> reply flow (
@@ -831,23 +845,6 @@ let handle_post_now ~post_now flow =
   else
     Http_server.write_json flow 200 {|{"ok":false,"reason":"empty"}|}
 
-let handle_get_strategy ~strategy_ref flow =
-  Http_server.write_json flow 200
-    (Printf.sprintf {|{"strategy":"%s"}|}
-       (Types.strategy_name !strategy_ref))
-
-let handle_set_strategy ~strategy_ref flow (req : Http_server.request) =
-  match List.assoc_opt "name" req.query with
-  | None -> Http_server.write_json flow 400 {|{"error":"missing name"}|}
-  | Some name ->
-    match Types.strategy_of_string name with
-    | None -> Http_server.write_json flow 400 {|{"error":"unknown strategy"}|}
-    | Some s ->
-      strategy_ref := s;
-      Printf.printf "  *** strategy: %s ***\n%!" name;
-      Http_server.write_json flow 200
-        (Printf.sprintf {|{"strategy":"%s"}|} name)
-
 let handle_pause ~paused flow =
   paused := true;
   Printf.printf "  *** paused ***\n%!";
@@ -948,7 +945,7 @@ let handle_audit (c : ctx) flow (req : Http_server.request) (actor : who) =
      members, and others as its visibility allows (Policy.access);
    - its uploads and flags: its editors; its sources and pipeline: its
      managers;
-   - the instance (stats, logs, pausing, strategy): the owner;
+   - the instance (stats, logs, pausing it all, weights): the owner;
    - one's own profile: anyone signed in;
    - the admin panel: whoever manages accounts or edits a workspace;
      which accounts and members they may change is Policy's.
@@ -1046,6 +1043,8 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "POST", "/api/workspaces/hold"    -> panel_api (fun w -> handle_workspace_action c flow req w `Hold)
   | "POST", "/api/workspaces/visibility" -> panel_api (fun w -> handle_workspace_action c flow req w `Visibility)
   | "POST", "/api/workspaces/weight" -> panel_api (fun w -> handle_workspace_action c flow req w `Weight)
+  | "POST", "/api/workspaces/pause"  -> panel_api (fun w -> handle_workspace_action c flow req w `Pause)
+  | "POST", "/api/workspaces/strategy" -> panel_api (fun w -> handle_workspace_action c flow req w `Strategy)
   | "GET",  "/api/workspaces/members" -> panel_api (handle_members c flow req)
   | "POST", "/api/workspaces/members/set"    -> panel_api (fun w -> handle_member_action c flow req w `Set)
   | "POST", "/api/workspaces/members/remove" -> panel_api (fun w -> handle_member_action c flow req w `Remove)
@@ -1065,8 +1064,6 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "POST", "/api/pause"        -> instance_api (fun () -> handle_pause        ~paused:c.ctl.paused flow)
   | "POST", "/api/resume"       -> instance_api (fun () -> handle_resume       ~paused:c.ctl.paused flow)
   | "POST", "/api/reset-feed"   -> instance_api (fun () -> handle_reset_feed   ~store:c.store flow)
-  | "GET",  "/api/strategy"     -> panel_api (fun _ -> handle_get_strategy  ~strategy_ref:c.ctl.strategy flow)
-  | "POST", "/api/strategy"     -> instance_api (fun () -> handle_set_strategy ~strategy_ref:c.ctl.strategy flow req)
   | "POST", "/api/retry" when not (List.mem_assoc "id" req.query) -> instance_api (fun () -> handle_retry c flow req)
   (* A workspace's pipeline: its managers *)
   | "GET",  "/api/jobs"         -> in_workspace Manager (fun () -> handle_jobs ~workspace ~status_cache:c.status_cache ~llm_active_docs:c.ctl.llm_active_docs ~serve_mode:c.serve_mode flow)

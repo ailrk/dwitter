@@ -2,8 +2,8 @@
    in.  [by_doc] is both the task store and the serving order: list
    position = next-to-serve.
 
-   Two levels: workspaces take turns first, then the strategy chooses among
-   the chosen workspace's docs.  The turns are weighted fair queuing by
+   Two levels: workspaces take turns first — those not paused — then the
+   workspace's own strategy chooses among its docs.  The turns are weighted fair queuing by
    virtual time: each workspace has a clock that a served task moves on by
    1/weight, and the workspace furthest behind goes next.  A workspace
    coming back from idle starts level with the queue's virtual time — the
@@ -13,13 +13,15 @@
 open Types
 open Util
 
+(* What the queue asks of a workspace, as it chooses. *)
+type settings = { weight : int; paused : bool; strategy : strategy }
+
 type t = {
   mutable by_doc : (int * Task.t list) list;
   mutable boosts : (int * Boost.t) list;   (* docs that aren't Normal *)
   parked         : (int, Task.t list) Hashtbl.t;   (* docs set aside, see [park] *)
-  strategy       : Types.strategy ref;
   workspace_of   : int -> workspace_id;            (* a doc's *)
-  weight_of      : workspace_id -> int;            (* its share of turns, >= 1 *)
+  settings_of    : workspace_id -> settings;
   doc_workspace  : (int, workspace_id) Hashtbl.t;  (* workspace_of, remembered *)
   clocks         : (workspace_id, float) Hashtbl.t;
   mutable vtime  : float;                          (* the clock of the last served *)
@@ -27,8 +29,8 @@ type t = {
   pushed         : Eio.Condition.t;   (* broadcast whenever tasks are added *)
 }
 
-let create ~strategy ~workspace_of ~weight_of =
-  { by_doc = []; boosts = []; parked = Hashtbl.create 8; strategy; workspace_of; weight_of;
+let create ~workspace_of ~settings_of =
+  { by_doc = []; boosts = []; parked = Hashtbl.create 8; workspace_of; settings_of;
     doc_workspace = Hashtbl.create 64; clocks = Hashtbl.create 8; vtime = 0.;
     mutex = Eio.Mutex.create (); pushed = Eio.Condition.create () }
 
@@ -104,8 +106,8 @@ let spread_pop_locked ~accept q =
     in
     scan [] q.by_doc
 
-let strategy_pop_locked ~accept q =
-  match !(q.strategy) with
+let strategy_pop_locked strategy ~accept q =
+  match strategy with
 
   | Types.Spread -> spread_pop_locked ~accept q
 
@@ -129,18 +131,22 @@ let strategy_pop_locked ~accept q =
      | Some (doc_id, (item, remaining)) -> set_tasks_locked q doc_id remaining; Some item
      | None -> spread_pop_locked ~accept q)
 
-(* The workspace furthest behind among those with an accepted task, then
-   the strategy within it; the workspace's clock moves on by 1/weight. *)
+(* The workspace furthest behind among those not paused with an accepted
+   task, then its strategy within it; its clock moves on by 1/weight. *)
 let try_pop_locked ~accept q =
   let ready = List.sort_uniq compare (List.filter_map (fun (d, ts) ->
-      if has ~accept ts then Some (workspace q d) else None) q.by_doc) in
-  match List.sort compare (List.map (fun w -> (clock q w, w)) ready) with
+      if has ~accept ts then Some (workspace q d) else None) q.by_doc)
+    |> List.filter_map (fun w -> let s = q.settings_of w in if s.paused then None else Some (clock q w, w, s)) in
+  match List.sort (fun (a, w, _) (b, v, _) -> compare (a, w) (b, v)) ready with
   | [] -> None
-  | (at, w) :: _ ->
+  | (at, w, s) :: _ ->
     q.vtime <- at;
-    let task = strategy_pop_locked ~accept:(fun t -> accept t && workspace q t.Task.doc_id = w) q in
-    if task <> None then Hashtbl.replace q.clocks w (at +. 1. /. float_of_int (max 1 (q.weight_of w)));
+    let task = strategy_pop_locked s.strategy ~accept:(fun t -> accept t && workspace q t.Task.doc_id = w) q in
+    if task <> None then Hashtbl.replace q.clocks w (at +. 1. /. float_of_int (max 1 s.weight));
     task
+
+(* Settings changed (a workspace resumed): runners waiting look again. *)
+let wake q = Eio.Condition.broadcast q.pushed
 
 (* Block until an accepted task is available (woken by pushes). *)
 let pop ?(accept = fun _ -> true) q =

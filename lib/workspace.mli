@@ -13,6 +13,8 @@ val live           : Store.t -> workspace_id -> (Store.workspace, string) result
 val set_visibility : Store.t -> workspace_id -> Visibility.t -> (unit, string) result
 val set_member     : Store.t -> workspace_id -> user:int -> Access.t -> (unit, string) result   (* users only *)
 val remove_member  : Store.t -> workspace_id -> user:int -> (unit, string) result
+val set_paused     : Store.t -> workspace_id -> bool -> (unit, string) result       (* its tasks wait *)
+val set_strategy   : Store.t -> workspace_id -> strategy -> (unit, string) result   (* which of its docs next *)
 val set_weight     : Store.t -> workspace_id -> int -> (unit, string) result   (* 1-100: its share of turns *)
 val set_legal_hold : Store.t -> workspace_id -> bool -> (unit, string) result
 

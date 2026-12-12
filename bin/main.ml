@@ -294,7 +294,6 @@ let () = Eio_main.run @@ fun env ->
   let get_logs () =
     Util.with_mutex log_mutex (fun () -> let e = List.rev !log_entries in e)
   in
-  let strategy_ref    = ref Types.Spread in
   let llm_active_docs = ref [] in
   let filter_cache    = ref None in
   let status_cache    = Server.make_status_cache () in
@@ -306,7 +305,7 @@ let () = Eio_main.run @@ fun env ->
 
   let ctl = Types.{
     paused; commands = Eio.Stream.create 1024;
-    strategy = strategy_ref; llm_active_docs; llm_status = ref []; source_status = ref [];
+    llm_active_docs; llm_status = ref []; source_status = ref [];
   } in
 
   if not !serve_ref then begin

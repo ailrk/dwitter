@@ -630,7 +630,8 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   .pipeline-summary { order: 1; flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   #sort-btn         { order: 2; }
   #strategy-btn     { order: 3; }
-  #pause-btn        { order: 4; }
+  #ws-pause-btn     { order: 4; }
+  #pause-btn        { order: 5; }
   #pipeline-search  { order: 5; flex: 0 0 100%; width: 100%; transition: border-color 0.15s; font-size: 16px; }
   #pipeline-search:focus { width: 100%; }
 
@@ -1053,8 +1054,9 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
       <button id="sort-btn" class="sort-btn" onclick="toggleSort()">↑ priority</button>
       <button id="removed-btn" class="sort-btn" onclick="toggleRemoved()" style="display:none"
               title="Documents whose source no longer holds them; their posts stay"></button>
-      <button id="strategy-btn" class="strategy-btn owner-only" onclick="cycleStrategy()" title="Pipeline scheduling strategy">spread</button>
-      <button id="pause-btn" class="pause-btn running owner-only" onclick="togglePause()">Pause</button>
+      <button id="strategy-btn" class="strategy-btn manager-only" onclick="cycleStrategy()" title="Which of this workspace's documents goes next">spread</button>
+      <button id="ws-pause-btn" class="pause-btn running manager-only" onclick="toggleWsPause()" title="This workspace's tasks wait; other workspaces go on">Pause workspace</button>
+      <button id="pause-btn" class="pause-btn running owner-only" onclick="togglePause()" title="Every workspace's tasks wait">Pause all</button>
     </div>
     <div id="pipeline-list"></div>
   </div>
@@ -2516,11 +2518,13 @@ function summarize(jobs) {
   return parts.join(' · ') || 'no jobs';
 }
 
-function setPauseBtn(paused) {
-  const btn = document.getElementById('pause-btn');
+// [id]: the instance's pause (pause-btn) or this workspace's (ws-pause-btn)
+function setPauseBtn(paused, id = 'pause-btn') {
+  const btn = document.getElementById(id);
   if (!btn) return;
-  btn.textContent = paused ? 'Resume' : 'Pause';
-  btn.className   = 'pause-btn ' + (paused ? 'paused' : 'running');
+  btn.textContent = (paused ? 'Resume' : 'Pause') + (id === 'pause-btn' ? ' all' : ' workspace');
+  btn.classList.toggle('paused', paused);
+  btn.classList.toggle('running', !paused);
 }
 
 async function bumpDoc(btn, docId) {
@@ -2577,6 +2581,14 @@ async function dropDoc(btn, docId) {
   btn.disabled = false;
 }
 
+async function toggleWsPause() {
+  const paused = document.getElementById('ws-pause-btn').classList.contains('paused');
+  try {
+    await postJSON('/api/workspaces/pause', { id: workspace, on: !paused });
+    setPauseBtn(!paused, 'ws-pause-btn');
+  } catch { /* ignore */ }
+}
+
 async function togglePause() {
   const btn    = document.getElementById('pause-btn');
   const paused = btn && btn.classList.contains('paused');
@@ -2628,7 +2640,7 @@ const SECTION_LABELS = { 0: 'Running', 1: 'Queued', 2: 'Completed' };
 let serveMode = false;
 
 function setPipelineMode(isServe) {
-  ['sort-btn', 'strategy-btn', 'pause-btn', 'pipeline-search'].forEach(id => {
+  ['sort-btn', 'strategy-btn', 'ws-pause-btn', 'pause-btn', 'pipeline-search'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.style.display = isServe ? 'none' : '';
   });
@@ -2689,11 +2701,12 @@ async function loadPipeline() {
     return;
   }
   try {
-    const [resp, state, strat] = await Promise.all([
+    const [resp, state, { workspaces }] = await Promise.all([
       fetch(withWs('/api/jobs')).then(r => r.json()),
       fetch('/api/paused').then(r => r.json()),
-      fetch('/api/strategy').then(r => r.json()),
+      fetch('/api/workspaces').then(r => r.json()),
     ]);
+    const ws = workspaces.find(w => w.id === workspace) || {};
     serveMode = resp.serve_mode;
     setPipelineMode(serveMode);
     if (serveMode) {
@@ -2702,7 +2715,8 @@ async function loadPipeline() {
     } else {
       lastJobs = resp.jobs;
       setPauseBtn(state.paused);
-      setStrategyBtn(strat.strategy);
+      setPauseBtn(!!ws.paused, 'ws-pause-btn');
+      setStrategyBtn(ws.strategy || 'spread');
       renderPipelineJobs(lastJobs);
     }
   } catch {
@@ -2724,11 +2738,8 @@ async function cycleStrategy() {
   const idx  = strategies.indexOf(cur);
   const next = strategies[(idx + 1) % strategies.length];
   setStrategyBtn(next);
-  try {
-    const res  = await fetch('/api/strategy?name=' + next, { method: 'POST' });
-    const data = await res.json();
-    setStrategyBtn(data.strategy);
-  } catch { setStrategyBtn(cur); }
+  try { await postJSON('/api/workspaces/strategy', { id: workspace, strategy: next }); }
+  catch { setStrategyBtn(cur); }
 }
 
 async function loadLogs() {

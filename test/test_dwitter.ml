@@ -903,7 +903,7 @@ let pipeline env ~port = [
     let source = match Source.of_spec ~env ~data_dir spec with
       | Ok s -> { s with workspace = other } | Error e -> Alcotest.fail e in
     Store.add_source store ~workspace:other ~name:source.name ~spec;
-    let ctl = { paused = ref false; commands = Eio.Stream.create 16; strategy = ref Spread;
+    let ctl = { paused = ref false; commands = Eio.Stream.create 16;
                 llm_active_docs = ref []; llm_status = ref []; source_status = ref [] } in
     let clock = Eio.Stdenv.clock env in
     let rec wait n what f = if not (f ()) then
@@ -939,7 +939,7 @@ let pipeline env ~port = [
     let store = Store.open_db cfg.db_path in
     let source = match Source.of_spec ~env ~data_dir ("dir:" ^ docs ^ "?interval=1") with
       | Ok s -> s | Error e -> Alcotest.fail e in
-    let ctl = { paused = ref false; commands = Eio.Stream.create 16; strategy = ref Spread;
+    let ctl = { paused = ref false; commands = Eio.Stream.create 16;
                 llm_active_docs = ref []; llm_status = ref []; source_status = ref [] } in
     let count sql = let n = ref 0 in
       ignore (Sqlite3.exec_not_null_no_headers store.db sql ~cb:(fun r -> n := int_of_string r.(0))); !n in
@@ -966,7 +966,7 @@ let pipeline env ~port = [
     let store = Store.open_db cfg.db_path in
     let source = match Source.of_spec ~env ~data_dir ("dir:" ^ docs ^ "?interval=1") with
       | Ok s -> s | Error e -> Alcotest.fail e in
-    let ctl = { paused = ref false; commands = Eio.Stream.create 16; strategy = ref Spread;
+    let ctl = { paused = ref false; commands = Eio.Stream.create 16;
                 llm_active_docs = ref []; llm_status = ref []; source_status = ref [] } in
     let clock = Eio.Stdenv.clock env in
     let first sql = let r = ref None in
@@ -1241,7 +1241,7 @@ let with_router env ~port f =
     let broker = Server.make_broker () in
     let ctx = Server.{
       store = st; broker; filter_cache = ref None; status_cache = make_status_cache ();
-      ctl = { paused = ref false; commands = Eio.Stream.create 16; strategy = ref Spread;
+      ctl = { paused = ref false; commands = Eio.Stream.create 16;
               llm_active_docs = ref []; llm_status = ref []; source_status = ref [] };
       get_logs = (fun () -> []); post_now = (fun () -> false); serve_mode = true; web_dir = None; auth } in
     let base_url = Printf.sprintf "http://127.0.0.1:%d" port in
@@ -1296,6 +1296,14 @@ let access_tests env ~port = [
         check Alcotest.int "the owner sets weights" 200 (weight as_owner 3);
         check Alcotest.int "1 to 100" 400 (weight as_owner 0);
         check Alcotest.int "stored" 3 (Option.get (Store.get_workspace st (WorkspaceId 2))).ws_weight;
+        (* its pipeline: paused and its strategy, by its managers *)
+        let post who path body = status ~meth:"POST" ~body who path in
+        check Alcotest.int "cy pauses 2" 200 (post as_cy "/api/workspaces/pause" {|{"id":2,"on":true}|});
+        check Alcotest.int "cy sets 2's strategy" 200 (post as_cy "/api/workspaces/strategy" {|{"id":2,"strategy":"random"}|});
+        check Alcotest.int "bob, a reader: no" 403 (post as_bob "/api/workspaces/pause" {|{"id":2,"on":false}|});
+        check Alcotest.int "cy: not Default's" 403 (post as_cy "/api/workspaces/pause" {|{"id":1,"on":true}|});
+        let ws2 = Option.get (Store.get_workspace st (WorkspaceId 2)) in
+        check Alcotest.bool "paused, random" true (ws2.ws_paused && ws2.ws_strategy = Random);
         (* the admin panel: amy (accounts) and cy (runs one), not bob *)
         expect "amy: the panel" 200 as_amy "/admin";
         expect "cy: the panel" 200 as_cy "/admin";
@@ -1444,10 +1452,12 @@ let isolation_tests env ~port = [
 (* --- Task queue: workspaces take turns by weight, then the strategy --- *)
 
 (* A queue over docs [ws_of] places in workspaces with [weights] (1 when
-   unlisted), Spread within each. *)
-let queue ?(weights = []) ws_of =
-  Task_queue.create ~strategy:(ref Spread) ~workspace_of:(fun d -> WorkspaceId (List.assoc d ws_of))
-    ~weight_of:(fun (WorkspaceId w) -> Option.value ~default:1 (List.assoc_opt w weights))
+   unlisted), those in [paused] paused, Spread within each. *)
+let queue ?(weights = []) ?(paused = ref []) ws_of =
+  Task_queue.create ~workspace_of:(fun d -> WorkspaceId (List.assoc d ws_of))
+    ~settings_of:(fun (WorkspaceId w) ->
+      { Task_queue.weight = Option.value ~default:1 (List.assoc_opt w weights); paused = List.mem w !paused;
+        strategy = Spread })
 
 let fill q doc_id n =
   Task_queue.push_many q doc_id (List.init n (fun i ->
@@ -1487,6 +1497,18 @@ let task_queue_tests = [
     let served = serve q 6 in
     check Alcotest.int "1 keeps its turns" 3 (count 1 served);
     check Alcotest.(pair int int) "2's turns go to the bumped doc" (3, 0) (count 3 served, count 2 served));
+
+  case "a paused workspace waits; resumed, it doesn't catch up" (fun () ->
+    let paused = ref [1] in
+    let q = queue ~paused [(1, 1); (2, 2)] in
+    fill q 1 50; fill q 2 50;
+    check Alcotest.int "only 2 while 1 is paused" 0 (count 1 (serve q 10));
+    paused := []; Task_queue.wake q;
+    (* level with the others: at most a turn ahead (it starts at the
+       virtual time of the task being served), not catching up the ten
+       turns it missed *)
+    let served = serve q 10 in
+    check Alcotest.bool "then turns, no catching up" true (count 1 served <= 6 && count 2 served >= 4));
 
   case "within a workspace, the strategy still spreads across its docs" (fun () ->
     let q = queue [(1, 1); (4, 1); (2, 2)] in
