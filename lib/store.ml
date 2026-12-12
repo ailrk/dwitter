@@ -20,7 +20,8 @@ let schema = {|
     created_at REAL    NOT NULL,
     deleted_at REAL,                         -- deleted: purged once past the undo window
     legal_hold INTEGER NOT NULL DEFAULT 0,   -- 1: neither deleted nor purged
-    visibility TEXT    NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'internal', 'public'))
+    visibility TEXT    NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'internal', 'public')),
+    weight     INTEGER NOT NULL DEFAULT 1 CHECK (weight BETWEEN 1 AND 100)   -- its share of the pipeline's turns
   );
   INSERT OR IGNORE INTO workspaces (id, name, created_at) VALUES (1, 'Default', unixepoch());
   -- Text extracted from a file, by its content hash: shared by the
@@ -504,14 +505,16 @@ type workspace = {
   ws_deleted_at : float option;
   ws_legal_hold : bool;
   ws_visibility : Visibility.t;
+  ws_weight     : int;
 }
 
-let workspace_cols = "w.id, w.name, w.deleted_at, w.legal_hold, w.visibility"
+let workspace_cols = "w.id, w.name, w.deleted_at, w.legal_hold, w.visibility, w.weight"
 let workspace_row s =
   { ws_id = WorkspaceId (int_col s 0); ws_name = text_col s 1;
     ws_deleted_at = (match Sqlite3.column s 2 with Sqlite3.Data.FLOAT f -> Some f | _ -> None);
     ws_legal_hold = int_col s 3 = 1;
-    ws_visibility = Option.value ~default:Visibility.Private (Visibility.of_string (text_col s 4)) }
+    ws_visibility = Option.value ~default:Visibility.Private (Visibility.of_string (text_col s 4));
+    ws_weight = int_col s 5 }
 
 (* -> the new workspace's id; None if the name is taken (any case). *)
 let add_workspace store ~name =
@@ -528,10 +531,12 @@ let all_workspaces store =
     ("SELECT " ^ workspace_cols ^ {|,
              (SELECT COUNT(*) FROM docs d WHERE d.workspace_id = w.id AND d.status <> 'removed')
       FROM workspaces w ORDER BY w.id|})
-    (fun s -> (workspace_row s, int_col s 5))
+    (fun s -> (workspace_row s, int_col s 6))
 
 let get_workspace store w =
   query_one store ("SELECT " ^ workspace_cols ^ " FROM workspaces w WHERE w.id = ?") ~args:[ws w] workspace_row
+
+let set_weight store w n = exec store "UPDATE workspaces SET weight = ? WHERE id = ?" ~args:[Int n; ws w]
 
 let set_visibility store w v =
   exec store "UPDATE workspaces SET visibility = ? WHERE id = ?" ~args:[Text (Visibility.to_string v); ws w]

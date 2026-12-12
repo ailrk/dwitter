@@ -1291,6 +1291,11 @@ let access_tests env ~port = [
         expect "cy: no pausing" 403 as_cy ~meth:"POST" "/api/pause";
         expect "cy: no retrying everything" 403 as_cy ~meth:"POST" "/api/retry";
         expect "the owner: stats" 200 as_owner "/api/stats";
+        let weight who n = status ~meth:"POST" ~body:(Printf.sprintf {|{"id":2,"weight":%d}|} n) who "/api/workspaces/weight" in
+        check Alcotest.int "cy: no weights, even its own workspace's" 403 (weight as_cy 3);
+        check Alcotest.int "the owner sets weights" 200 (weight as_owner 3);
+        check Alcotest.int "1 to 100" 400 (weight as_owner 0);
+        check Alcotest.int "stored" 3 (Option.get (Store.get_workspace st (WorkspaceId 2))).ws_weight;
         (* the admin panel: amy (accounts) and cy (runs one), not bob *)
         expect "amy: the panel" 200 as_amy "/admin";
         expect "cy: the panel" 200 as_cy "/admin";
@@ -1436,6 +1441,60 @@ let isolation_tests env ~port = [
       check Alcotest.(list string) "the owner: both" ["Default"; "w2"] (names as_owner)));
 ]
 
+(* --- Task queue: workspaces take turns by weight, then the strategy --- *)
+
+(* A queue over docs [ws_of] places in workspaces with [weights] (1 when
+   unlisted), Spread within each. *)
+let queue ?(weights = []) ws_of =
+  Task_queue.create ~strategy:(ref Spread) ~workspace_of:(fun d -> WorkspaceId (List.assoc d ws_of))
+    ~weight_of:(fun (WorkspaceId w) -> Option.value ~default:1 (List.assoc_opt w weights))
+
+let fill q doc_id n =
+  Task_queue.push_many q doc_id (List.init n (fun i ->
+    { Task.id = doc_id * 1000 + i; doc_id; kind = Task.CompileChunk { chunk_idx = i };
+      doc = { file_name = "d"; file_path = "d"; hash = DocHash "h" } }))
+
+(* the docs of the next [n] tasks served *)
+let serve q n = List.init n (fun _ -> (Task_queue.pop q).Task.doc_id)
+let count x l = List.length (List.filter (( = ) x) l)
+
+let task_queue_tests = [
+  case "workspaces take equal turns, however much each has queued" (fun () ->
+    let q = queue [(1, 1); (2, 2)] in
+    fill q 1 100; fill q 2 10;
+    let served = serve q 20 in
+    check Alcotest.(pair int int) "10 each" (10, 10) (count 1 served, count 2 served);
+    check Alcotest.(list int) "then the rest of 1's" (List.init 5 (fun _ -> 1)) (serve q 5));
+
+  case "by weight: 3 to 1" (fun () ->
+    let q = queue ~weights:[(1, 3)] [(1, 1); (2, 2)] in
+    fill q 1 100; fill q 2 100;
+    let served = serve q 40 in
+    check Alcotest.(pair int int) "30 and 10" (30, 10) (count 1 served, count 2 served));
+
+  case "back from idle: level with the others, no turns banked" (fun () ->
+    let q = queue [(1, 1); (2, 2)] in
+    fill q 1 100;
+    ignore (serve q 50);
+    fill q 2 100;
+    let served = serve q 10 in
+    check Alcotest.(pair int int) "5 each, not 10 for 2" (5, 5) (count 1 served, count 2 served));
+
+  case "a bump goes first within its workspace, not before another's turn" (fun () ->
+    let q = queue [(1, 1); (2, 2); (3, 2)] in
+    fill q 1 10; fill q 2 10; fill q 3 10;
+    Task_queue.set_boost q 3 Boost.Up;
+    let served = serve q 6 in
+    check Alcotest.int "1 keeps its turns" 3 (count 1 served);
+    check Alcotest.(pair int int) "2's turns go to the bumped doc" (3, 0) (count 3 served, count 2 served));
+
+  case "within a workspace, the strategy still spreads across its docs" (fun () ->
+    let q = queue [(1, 1); (4, 1); (2, 2)] in
+    fill q 1 10; fill q 4 10; fill q 2 10;
+    let ones = List.filter (( <> ) 2) (serve q 8) in
+    check Alcotest.(pair int int) "1's turns: its two docs in turn" (2, 2) (count 1 ones, count 4 ones));
+]
+
 let () =
   Eio_main.run @@ fun env ->
   let env = (env :> Eio_unix.Stdenv.base) in
@@ -1456,6 +1515,7 @@ let () =
         "http",     http env ~port:(port + 1);
         "access",   access_tests env ~port:(port + 2);
         "isolation", isolation_tests env ~port:(port + 3);
+        "queue",    task_queue_tests;
         "watcher",  watcher env;
         "store",    store;
         "liveness", liveness;

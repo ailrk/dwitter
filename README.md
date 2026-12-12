@@ -311,16 +311,26 @@ dwitter can't read stops it at startup. Outside localhost, put dwitter behind a 
 buffering off for the event stream (Caddy `flush_interval -1`, nginx
 `proxy_buffering off`).
 
-In the admin panel you can pause the pipeline, retry failed documents, flag a
-bad post with a correction (its document is compiled again with it), and choose
-how work is scheduled:
+In the admin panel you can pause the pipeline, retry failed documents, and flag a
+bad post with a correction (its document is compiled again with it).
+
+All workspaces share one pipeline, and they take turns at it: a workspace with
+a big upload waiting can't hold up the others. The turns are shared out by
+**weight**, 1 by default. A workspace of weight 3 gets three tasks for every one
+of a workspace of weight 1, when both have work waiting. A workspace that had
+nothing to do doesn't save up turns: when work arrives, it starts level with
+the others. Turns count tasks, whatever each one costs. The owner sets the
+weights on the Workspaces tab.
+
+Within a workspace's turn, the strategy chooses which document goes next:
 
 - **Spread** — take turns across documents
 - **Synthesis** — syntheses first, then spread
 - **Random** — any document
 
 Bump a document to work on it first, or drop it to work on it last, until its
-current work is done.
+current work is done. A bump puts it first within its own workspace; it never
+takes another workspace's turn.
 
 ### Audit log
 
@@ -402,7 +412,7 @@ scheme (`rss example.org/feed`). The `cursor` marks the item's place in publishi
 |---|---|
 | `GET /api/users`; `POST /api/users/add`, `/role`, `/password`, `/delete` | Accounts; JSON bodies (`name`, `role`, `password`, `id`) |
 | `POST /api/invites`, `/api/invites/delete` | Create (`role`, optionally `workspace` and `access`) or revoke (`id`) an invite link |
-| `GET /api/workspaces`; `POST /api/workspaces/add`, `/delete`, `/restore`, `/hold`, `/visibility` | The workspaces you may see; JSON bodies (`name`, `id`, `on`, `visibility`) |
+| `GET /api/workspaces`; `POST /api/workspaces/add`, `/delete`, `/restore`, `/hold`, `/visibility`, `/weight` | The workspaces you may see; JSON bodies (`name`, `id`, `on`, `visibility`, `weight`) |
 | `GET /api/workspaces/members?id=`; `POST /api/workspaces/members/set`, `/remove` | A workspace's members; JSON bodies (`id`, `user`, `access`) |
 | `GET /api/audit?workspace=<id>\|all` | The audit log, newest first: 50 at a time (up to 200 with `limit`), `before=<entry id>` for older ones; `format=csv` exports all of it |
 

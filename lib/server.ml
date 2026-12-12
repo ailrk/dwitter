@@ -691,6 +691,7 @@ let handle_workspaces (c : ctx) flow (actor : who) =
     `Assoc ([("id", `Int id); ("name", `String w.ws_name); ("docs", `Int docs);
              ("legal_hold", `Bool w.ws_legal_hold);
              ("visibility", `String (Visibility.to_string w.ws_visibility));
+             ("weight", `Int w.ws_weight);
              ("manageable", `Bool (runs w.ws_id));
              ("default", `Bool (w.ws_id = default_workspace))]
             @ match w.ws_deleted_at with
@@ -701,7 +702,7 @@ let handle_workspaces (c : ctx) flow (actor : who) =
   Http_server.write_json flow 200 (Yojson.Basic.to_string
     (`Assoc [("workspaces", `List (List.map item (List.filter seen (Store.all_workspaces c.store))))]))
 
-(* POST /api/workspaces/{add,delete,restore,hold,visibility}: JSON bodies,
+(* POST /api/workspaces/{add,delete,restore,hold,visibility,weight}: JSON bodies,
    "id" the workspace.  Adding, deleting and restoring start or stop
    sources: the pipeline does them. *)
 let handle_workspace_action (c : ctx) flow req (actor : who) action =
@@ -729,6 +730,12 @@ let handle_workspace_action (c : ctx) flow req (actor : who) action =
       match Visibility.of_string (field f "visibility") with
       | Some v -> Workspace.set_visibility c.store w v
       | None -> Error "visibility must be private, internal or public"))
+  | `Weight ->
+    (* the pipeline's turns are the instance's to share out *)
+    on_workspace (fun _ -> Policy.Run_instance) (fun w -> reply flow (
+      match int_of_string_opt (field f "weight") with
+      | Some n -> Workspace.set_weight c.store w n
+      | None -> Error "weight must be a number"))
   | `Hold ->
     on_workspace (fun _ -> Policy.Hold_workspace) (fun w ->
       reply flow (Workspace.set_legal_hold c.store w (field f "on" = "true")))
@@ -1038,6 +1045,7 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "POST", "/api/workspaces/restore" -> panel_api (fun w -> handle_workspace_action c flow req w `Restore)
   | "POST", "/api/workspaces/hold"    -> panel_api (fun w -> handle_workspace_action c flow req w `Hold)
   | "POST", "/api/workspaces/visibility" -> panel_api (fun w -> handle_workspace_action c flow req w `Visibility)
+  | "POST", "/api/workspaces/weight" -> panel_api (fun w -> handle_workspace_action c flow req w `Weight)
   | "GET",  "/api/workspaces/members" -> panel_api (handle_members c flow req)
   | "POST", "/api/workspaces/members/set"    -> panel_api (fun w -> handle_member_action c flow req w `Set)
   | "POST", "/api/workspaces/members/remove" -> panel_api (fun w -> handle_member_action c flow req w `Remove)

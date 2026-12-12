@@ -16,7 +16,7 @@ let record store ?(who : who option) ?(actor = "") ?workspace ~action ?(target =
     au_action = action; au_target = target; au_outcome = outcome_name outcome; au_detail = detail }
 
 (* the fields of a request body that name what a change is about *)
-let naming = ["name"; "role"; "id"; "user"; "access"; "workspace"; "on"; "visibility"]
+let naming = ["name"; "role"; "id"; "user"; "access"; "workspace"; "on"; "visibility"; "weight"]
 
 let error_of body = match Yojson.Basic.from_string body with
   | `Assoc kv -> (match List.assoc_opt "error" kv with Some (`String e) -> Some e | _ -> None)

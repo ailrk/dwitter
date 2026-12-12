@@ -62,6 +62,11 @@ let set_member store id ~user access =
     Error "only users are members: an owner sees every workspace, an account manager none"
   | Some _ -> Ok (Store.set_membership store ~workspace:id ~user access)
 
+(* Its share of the pipeline's turns against other workspaces'. *)
+let set_weight store id n =
+  let* _ = live store id in
+  if n < 1 || n > 100 then Error "a weight is 1 to 100" else Ok (Store.set_weight store id n)
+
 let remove_member store id ~user = Ok (Store.remove_membership store ~workspace:id ~user)
 
 (* Deleted workspaces whose undo window has passed, and that aren't held. *)

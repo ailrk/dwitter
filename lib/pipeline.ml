@@ -1,177 +1,6 @@
 open Types
 open Util
 
-(* --- Priority queue with round-robin scheduling ---
-   by_doc is both the task store and the serving order: list position = next-to-serve. *)
-
-module PQueue = struct
-  type t = {
-    mutable by_doc : (int * Task.t list) list;
-    mutable boosts : (int * Boost.t) list;   (* docs that aren't Normal *)
-    parked         : (int, Task.t list) Hashtbl.t;   (* docs set aside, see [park] *)
-    strategy       : Types.strategy ref;
-    mutex          : Eio.Mutex.t;
-    pushed         : Eio.Condition.t;   (* broadcast whenever tasks are added *)
-  }
-
-  let create ~strategy =
-    { by_doc = []; boosts = []; parked = Hashtbl.create 8; strategy; mutex = Eio.Mutex.create ();
-      pushed = Eio.Condition.create () }
-
-  let boost q d = Option.value ~default:Boost.Normal (List.assoc_opt d q.boosts)
-
-  (* 0 = Up, 1 = Normal, 2 = Down: lower is served first *)
-  let tier q d = Boost.to_int (boost q d) + 1
-
-  let push_many q doc_id items =
-    if items <> [] then
-    with_mutex q.mutex (fun () ->
-      match List.assoc_opt doc_id q.by_doc with
-      | Some tasks ->
-        q.by_doc <- List.map (fun (d, ts) -> if d = doc_id then (d, tasks @ items) else (d, ts)) q.by_doc
-      | None ->
-        let entry = (doc_id, items) in
-        if tier q doc_id = 0 then q.by_doc <- entry :: q.by_doc
-        else                       q.by_doc <- q.by_doc @ [entry]);
-    if items <> [] then Eio.Condition.broadcast q.pushed
-
-  let push q doc_id item = push_many q doc_id [item]
-
-  (* Every pop takes an [accept] predicate: runners only take tasks they can
-     run (LLM tasks on an LLM slot, local tasks on a local runner).  Each
-     strategy below only considers docs that have an accepted task, and
-     within a doc only accepted tasks. *)
-
-  (* Within a doc, the accepted task with the best [Task.stage_priority]. *)
-  let best_first ~accept tasks =
-    let prio t = Task.stage_priority t.Task.kind in
-    let bp = List.fold_left (fun m t -> if accept t then min m (prio t) else m) max_int tasks in
-    if bp = max_int then None
-    else
-      let rec take acc = function
-        | [] -> None
-        | t :: rest when accept t && prio t = bp -> Some (t, List.rev_append acc rest)
-        | t :: rest -> take (t :: acc) rest
-      in
-      take [] tasks
-
-  let has ~accept tasks = List.exists accept tasks
-
-  (* Replace a doc's task list (dropping the doc when it becomes empty),
-     keeping its position. *)
-  let set_tasks_locked q doc_id remaining =
-    q.by_doc <- if remaining = [] then List.remove_assoc doc_id q.by_doc
-                else List.map (fun (d, ts) -> if d = doc_id then (d, remaining) else (d, ts)) q.by_doc
-
-  (* For Spread: tier-aware round-robin — cycle within the best tier before lower
-     tiers; the served doc moves to the back *)
-  let spread_pop_locked ~accept q =
-    let min_t = List.fold_left
-      (fun acc (d, ts) -> if has ~accept ts then min acc (tier q d) else acc) 3 q.by_doc in
-    if min_t = 3 then None
-    else
-      let rec scan prefix = function
-        | [] -> None
-        | (doc_id, tasks) :: rest when tier q doc_id = min_t && has ~accept tasks ->
-          (match best_first ~accept tasks with
-           | None -> None
-           | Some (item, remaining) ->
-             q.by_doc <- List.rev_append prefix
-               (if remaining = [] then rest else rest @ [(doc_id, remaining)]);
-             Some item)
-        | entry :: rest -> scan (entry :: prefix) rest
-      in
-      scan [] q.by_doc
-
-  let try_pop_locked ~accept q =
-    match !(q.strategy) with
-
-    | Types.Spread -> spread_pop_locked ~accept q
-
-    | Types.Random ->
-      let min_t = List.fold_left
-        (fun acc (d, ts) -> if has ~accept ts then min acc (tier q d) else acc) 3 q.by_doc in
-      if min_t = 3 then None
-      else
-        let eligible = List.filter (fun (d, ts) -> has ~accept ts && tier q d = min_t) q.by_doc in
-        let (doc_id, tasks) = List.nth eligible (Random.int (List.length eligible)) in
-        Option.map (fun (item, remaining) -> set_tasks_locked q doc_id remaining; item)
-          (best_first ~accept tasks)
-
-    | Types.Synthesis ->
-      q.by_doc <- List.stable_sort (fun (da, _) (db, _) ->
-        compare (tier q da) (tier q db)) q.by_doc;
-      let is_synth t = accept t && (match t.Task.kind with
-        | Task.Synthesize _ -> true | _ -> false) in
-      (match List.find_map (fun (doc_id, tasks) ->
-         Option.map (fun r -> (doc_id, r)) (best_first ~accept:is_synth tasks)) q.by_doc with
-       | Some (doc_id, (item, remaining)) -> set_tasks_locked q doc_id remaining; Some item
-       | None -> spread_pop_locked ~accept q)
-
-  (* Block until an accepted task is available (woken by pushes). *)
-  let pop ?(accept = fun _ -> true) q =
-    with_mutex q.mutex (fun () ->
-      let rec loop () =
-        match try_pop_locked ~accept q with
-        | Some x -> x
-        | None   -> Eio.Condition.await q.pushed q.mutex; loop ()
-      in
-      loop ())
-
-  (* Up also moves the doc to the front (the latest bumped goes first among
-     the Up docs), Down to the back. *)
-  let set_boost q doc_id (b : Boost.t) =
-    with_mutex q.mutex (fun () ->
-      q.boosts <- List.remove_assoc doc_id q.boosts;
-      if b <> Boost.Normal then q.boosts <- (doc_id, b) :: q.boosts;
-      match List.assoc_opt doc_id q.by_doc, b with
-      | Some tasks, Boost.Up ->
-        q.by_doc <- (doc_id, tasks) :: List.remove_assoc doc_id q.by_doc
-      | Some tasks, Boost.Down ->
-        q.by_doc <- List.remove_assoc doc_id q.by_doc @ [(doc_id, tasks)]
-      | _ -> ())
-
-  (* Drop every queued task of a doc (it was removed). *)
-  let remove_doc q doc_id =
-    with_mutex q.mutex (fun () ->
-      q.by_doc <- List.remove_assoc doc_id q.by_doc;
-      Hashtbl.remove q.parked doc_id)
-
-  (* Set a doc aside: its queued tasks, plus [tasks], leave the serving
-     order until [unpark].  For a doc none of whose tasks can run yet (its
-     source file is missing), so its tasks aren't popped and failed one by
-     one.  Tasks of a parked doc arriving later (a retry after its backoff)
-     still queue normally; if they can't run either, they join it here.
-     True when the doc wasn't parked yet. *)
-  let park q doc_id tasks =
-    with_mutex q.mutex (fun () ->
-      let queued = Option.value ~default:[] (List.assoc_opt doc_id q.by_doc) in
-      q.by_doc <- List.remove_assoc doc_id q.by_doc;
-      let first = not (Hashtbl.mem q.parked doc_id) in
-      let prev = Option.value ~default:[] (Hashtbl.find_opt q.parked doc_id) in
-      Hashtbl.replace q.parked doc_id (prev @ tasks @ queued);
-      first)
-
-  let unpark q doc_id =
-    let tasks = with_mutex q.mutex (fun () ->
-      let ts = Option.value ~default:[] (Hashtbl.find_opt q.parked doc_id) in
-      Hashtbl.remove q.parked doc_id;
-      ts) in
-    push_many q doc_id tasks
-
-
-  let bulk_load q items =
-    let tbl = Hashtbl.create 128 in
-    List.iter (fun (doc_id, task) ->
-      let cur = try Hashtbl.find tbl doc_id with Not_found -> [] in
-      Hashtbl.replace tbl doc_id (task :: cur)
-    ) items;
-    with_mutex q.mutex (fun () ->
-      q.by_doc <- Hashtbl.fold (fun doc_id tasks acc ->
-        (doc_id, List.rev tasks) :: acc) tbl []);
-    Eio.Condition.broadcast q.pushed
-end
-
 (* --- Logging --- *)
 
 let short name =
@@ -314,13 +143,13 @@ let log ~log_fn doc_name kind_tag msg =
 
 let enqueue store queue (doc : doc) doc_id kind =
   let id = Store.insert_task store ~doc_id ~kind in
-  PQueue.push queue doc_id { Task.id; doc; doc_id; kind }
+  Task_queue.push queue doc_id { Task.id; doc; doc_id; kind }
 
 (* Persist all tasks in one transaction, then make them visible to workers.
    Pushing only after COMMIT means the queue never holds rolled-back ids. *)
 let enqueue_many store queue (doc : doc) doc_id kinds =
   let ids = Store.insert_tasks store ~doc_id kinds in
-  PQueue.push_many queue doc_id
+  Task_queue.push_many queue doc_id
     (List.map2 (fun id kind -> { Task.id; doc; doc_id; kind }) ids kinds)
 
 (* Compile tasks for chunks [from] .. (length chunks - 1). *)
@@ -355,7 +184,7 @@ let cache_dirs sources = List.filter_map (fun (b : Source.t) -> b.cache_dir) sou
 type state = {
   store           : Store.t;
   fan_in_mutex    : Eio.Mutex.t;
-  queue           : PQueue.t;
+  queue           : Task_queue.t;
   on_dweet        : Types.dweet -> unit;
   on_synthesis    : Types.synthesis -> unit;
   paused          : bool ref;
@@ -693,7 +522,7 @@ let check_doc_complete (s : state) (task : Task.t) =
   with_mutex s.fan_in_mutex (fun () ->
     if Store.get_doc_status s.store doc_id <> Some Doc_status.Removed
     && Store.pending_task_count s.store doc_id = 0 then begin
-      PQueue.set_boost s.queue doc_id Boost.Normal;
+      Task_queue.set_boost s.queue doc_id Boost.Normal;
       Store.set_doc_boost s.store doc_id Boost.Normal;
       let failed = Store.failed_task_count s.store doc_id in
       if failed > 0 then
@@ -727,7 +556,7 @@ let handle_task_failure ~sw ~clock (s : state) (task : Task.t) msg =
        still resumes it; the fiber just delays re-queuing in memory. *)
     Eio.Fiber.fork ~sw (fun () ->
       Eio.Time.sleep clock delay;
-      PQueue.push s.queue task.doc_id task)
+      Task_queue.push s.queue task.doc_id task)
   | `Dead ->
     log ~log_fn:s.log_fn task.doc.file_name tag
       (Printf.sprintf "DEAD after %d attempts: %s" Store.max_task_attempts msg);
@@ -772,7 +601,7 @@ let run_task ~env ~sw ~cfg (s : state) ~slot (task : Task.t) =
     (* The backend is down, not the task: requeue without charging an
        attempt.  The breaker holds this backend's runners back meanwhile. *)
     Store.mark_task_pending s.store task.id;
-    PQueue.push s.queue task.doc_id task
+    Task_queue.push s.queue task.doc_id task
   | exception Unusable_output reason ->
     (* a no-op when the result's owner already recorded the failure (the OCR
        guard replaces its doc's page tasks with one failed Render task) *)
@@ -785,12 +614,12 @@ let run_task ~env ~sw ~cfg (s : state) ~slot (task : Task.t) =
        source is the doc's, so the whole doc waits: parked, its tasks are
        tried again together after [source_wait], with one log line. *)
     Store.mark_task_pending s.store task.id;
-    if PQueue.park s.queue task.doc_id [task] then begin
+    if Task_queue.park s.queue task.doc_id [task] then begin
       log ~log_fn:s.log_fn task.doc.file_name (Task.kind_name task.kind)
         (Printf.sprintf "waiting for source, retry in %.0fs: %s" source_wait reason);
       Eio.Fiber.fork ~sw (fun () ->
         Eio.Time.sleep s.clock source_wait;
-        PQueue.unpark s.queue task.doc_id)
+        Task_queue.unpark s.queue task.doc_id)
     end
   | exception exn ->
     (try handle_task_failure ~sw ~clock:s.clock s task (Printexc.to_string exn)
@@ -819,7 +648,7 @@ let run_task_guarded ~env ~sw ~cfg (s : state) ~slot (task : Task.t) =
 
 (* A popped task can't run after all (paused, or the backend went down while
    the runner waited for work): give it back. *)
-let give_back (s : state) (task : Task.t) = PQueue.push s.queue task.doc_id task
+let give_back (s : state) (task : Task.t) = Task_queue.push s.queue task.doc_id task
 
 let llm_runner ~env ~sw ~cfg (s : state) ~runner (slot : Types.llm_backend) =
   let url = slot.url in
@@ -829,7 +658,7 @@ let llm_runner ~env ~sw ~cfg (s : state) ~runner (slot : Types.llm_backend) =
       match Breaker.admit s.breaker url ~runner with
       | `Wait d -> Eio.Time.sleep s.clock (Float.min d 1.0)
       | `Go ->
-        let task = PQueue.pop s.queue ~accept:(fun t -> Task.needs_llm t.Task.kind) in
+        let task = Task_queue.pop s.queue ~accept:(fun t -> Task.needs_llm t.Task.kind) in
         if !(s.paused) || Breaker.blocked s.breaker url ~runner then begin
           give_back s task;
           Breaker.abort s.breaker url ~runner
@@ -845,7 +674,7 @@ let local_runner ~env ~sw ~cfg (s : state) =
   let rec loop () =
     if !(s.paused) then Eio.Time.sleep s.clock 0.5
     else begin
-      let task = PQueue.pop s.queue ~accept:(fun t -> not (Task.needs_llm t.Task.kind)) in
+      let task = Task_queue.pop s.queue ~accept:(fun t -> not (Task.needs_llm t.Task.kind)) in
       if !(s.paused) then give_back s task
       else run_task_guarded ~env ~sw ~cfg s ~slot:None task
     end;
@@ -864,7 +693,9 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
       ~log:(fun url msg -> log ~log_fn "(llm)" "breaker" (url ^ " " ^ msg))
       ~publish:(fun st -> ctl.llm_status := st) in
   Breaker.publish breaker;
-  let queue        = PQueue.create ~strategy:ctl.strategy in
+  let queue        = Task_queue.create ~strategy:ctl.strategy
+      ~workspace_of:(fun doc_id -> Option.value ~default:default_workspace (Store.doc_workspace store doc_id))
+      ~weight_of:(fun w -> match Store.get_workspace store w with Some ws -> ws.ws_weight | None -> 1) in
   let clock        = Eio.Stdenv.clock env in
   let s = { store; fan_in_mutex; queue;
             on_dweet; on_synthesis; paused = ctl.paused;
@@ -887,21 +718,21 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
   List.iter (fun (t : Task.t) ->
     let n = Option.value ~default:0 (Hashtbl.find_opt resume_counts t.doc.file_name) in
     Hashtbl.replace resume_counts t.doc.file_name (n + 1)) resumed;
-  PQueue.bulk_load queue (List.map (fun (t : Task.t) -> (t.doc_id, t)) resumed);
+  Task_queue.bulk_load queue (List.map (fun (t : Task.t) -> (t.doc_id, t)) resumed);
   Eio.Fiber.yield ();  (* let server breathe after O(N) bulk load *)
   Hashtbl.iter (fun name count ->
     log ~log_fn name "resume" (Printf.sprintf "%d tasks" count)
   ) resume_counts;
-  Store.get_all_boosts store |> List.iter (fun (doc_id, b) -> PQueue.set_boost queue doc_id b);
+  Store.get_all_boosts store |> List.iter (fun (doc_id, b) -> Task_queue.set_boost queue doc_id b);
 
   (* Sources -> docs.  What the watcher decides about a doc, done to the
      queue and the files here. *)
   let watcher = Watcher.create ~store ~sources ~status:ctl.source_status ~hooks:{
       log     = log ~log_fn;
       queue   = (fun doc doc_id -> enqueue store queue doc doc_id Task.Extract);
-      requeue = (fun doc_id tasks -> PQueue.push_many queue doc_id tasks);
+      requeue = (fun doc_id tasks -> Task_queue.push_many queue doc_id tasks);
       drop    = (fun doc_id hash ~also ->
-                   PQueue.remove_doc queue doc_id;
+                   Task_queue.remove_doc queue doc_id;
                    Gc.collect ~also s.gc ~doc_id hash);
     } in
 
@@ -980,10 +811,10 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
      of pause (pausing stops the runners, not bookkeeping). *)
   let handle_command (cmd : Types.command) =
     match cmd with
-    | Types.Set_boost (id, b) -> PQueue.set_boost queue id b   (* the server stored it *)
+    | Types.Set_boost (id, b) -> Task_queue.set_boost queue id b   (* the server stored it *)
     | Types.Retry_failed doc_id ->
       let tasks = Store.requeue_failed store ~doc_id in
-      List.iter (fun (t : Task.t) -> PQueue.push queue t.doc_id t) tasks;
+      List.iter (fun (t : Task.t) -> Task_queue.push queue t.doc_id t) tasks;
       if tasks <> [] then
         log ~log_fn "(dead-letter)" "retry"
           (Printf.sprintf "requeued %d failed tasks" (List.length tasks))
@@ -1018,7 +849,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
           List.iter (fun (doc_id, w, hash, _) ->
             if w = workspace then begin
               ignore (Store.mark_doc_removed store doc_id);
-              PQueue.remove_doc queue doc_id;
+              Task_queue.remove_doc queue doc_id;
               Gc.collect s.gc ~doc_id hash
             end) (Store.live_docs store);
           Gc.set_cache_dirs s.gc (cache_dirs (Watcher.sources watcher));

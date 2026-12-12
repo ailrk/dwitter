@@ -27,7 +27,7 @@ type action =
   | Create_workspace              (* the owner, or anyone running one *)
   | Run_workspace of workspace_id (* members, visibility, deleting, restoring, its audit log *)
   | Hold_workspace                (* a legal hold: the owner *)
-  | Run_instance                  (* stats, logs, pausing, strategy, the whole audit log: the owner *)
+  | Run_instance                  (* stats, logs, pausing, strategy, workspaces' weights, the whole audit log: the owner *)
 
 val check  : Store.t -> who -> action -> (unit, string) result
 val allows : Store.t -> who -> action -> bool

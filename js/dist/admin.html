@@ -354,6 +354,7 @@ header h1 {
 body:not(.is-owner) .owner-only, body:not(.can-manage) .manager-only,
 body:not(.can-edit) .editor-only, body:not(.can-read) .reader-only,
 body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only { display: none !important; }
+.ws-weight { width: 4.5em; }
 .audit-all { font-size: 13px; color: #666; display: flex; align-items: center; gap: 6px; margin-right: auto; }
 .audit-row { display: grid; grid-template-columns: 9em 7em 1fr; gap: 4px 12px; padding: 7px 0;
              border-bottom: 1px solid #ece8e1; font-size: 13px; }
@@ -2188,9 +2189,14 @@ async function loadWorkspaces() {
         [['private', 'members only'], ['internal', 'all users'], ['public', 'anyone']].map(([v, l]) =>
           `<option value="${v}"${v === w.visibility ? ' selected' : ''}>${l}</option>`).join('') + '</select>'
       : `<span class="src-state">${esc(w.visibility)}</span>`;
+    // its share of the pipeline's turns: the owner's to set
+    const weight = me.role === 'owner' && !w.deleted_at
+      ? `<input type="number" class="src-input ws-weight" min="1" max="100" value="${w.weight}"
+               title="Its share of the pipeline's turns against other workspaces (1-100)"
+               onchange="setWeight(${w.id}, this.value)">` : '';
     return `<div class="stat-row">
       <span class="stat-label">${esc(w.name)}${w.legal_hold ? ' · on legal hold' : ''}</span>
-      <span class="user-actions"><span class="src-state">${state}</span>${visibility}${members}${hold}${actions}</span>
+      <span class="user-actions"><span class="src-state">${state}</span>${weight}${visibility}${members}${hold}${actions}</span>
     </div>
     <div id="members-${w.id}" class="members" style="display:none"></div>`;
   }).join('');
@@ -2320,6 +2326,14 @@ function deleteWorkspace(id, name) {
   if (confirm(`Delete the workspace ${name}?\n\nIts sources stop and its posts leave the feed. ` +
               `It can be restored for 7 days, then everything in it is deleted for good.`))
     workspaceAction('delete', id);
+}
+
+async function setWeight(id, weight) {
+  try {
+    await postJSON('/api/workspaces/weight', { id, weight: Number(weight) });
+    setMsg('ws-msg', '', '');
+  } catch (err) { setMsg('ws-msg', err.message, 'error'); }
+  loadWorkspaces();
 }
 
 async function setVisibility(id, visibility) {
