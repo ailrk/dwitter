@@ -99,7 +99,7 @@ Every option can be a flag or an environment variable; the flag wins.
 |---|---|---|---|
 | `--llm-backend` | `DWITTER_LLM_BACKENDS` | **required** | LLM server, repeatable — see [LLM backends](#llm-backends) |
 | `--data-dir` | `DWITTER_DATA_DIR` | `~/.local/share/dwitter` | Where dwitter keeps its database, documents and caches (`$XDG_DATA_HOME/dwitter` when that is set) |
-| `--source` | `DWITTER_SOURCES` | `dir:DATA_DIR/docs` | Where documents come from, repeatable — see [Sources](#sources) |
+| `--source` | `DWITTER_SOURCES` | — | More places documents come from, repeatable — see [Sources](#sources) |
 | `--db` | `DWITTER_DB` | `DATA_DIR/dwitter.db` | SQLite file |
 | `--port` | `DWITTER_PORT` | `8080` | |
 | `--ocr-model` | `DWITTER_OCR_MODEL` | `glm-ocr:latest` | Vision model for scanned PDFs |
@@ -118,6 +118,10 @@ A bad value, an unknown option or a source configured twice stops dwitter at
 startup.
 
 ### Sources
+
+dwitter always watches its inbox, `DATA_DIR/docs`. You can drop files there or
+upload them from the admin panel's Sources tab. `--source` adds more places to
+watch:
 
 Each source is `<kind>:<target>`. Repeat `--source`, or separate specs with `;`
 in `DWITTER_SOURCES`:

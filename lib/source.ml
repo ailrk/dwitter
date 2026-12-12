@@ -384,6 +384,18 @@ let label name =
     | "rss" -> drop_prefix "//" (drop_prefix "https:" (drop_prefix "http:" target))
     | _     -> target
 
+(* A workspace's inbox: a folder dwitter owns and always watches, where
+   uploads can go and that goes with the workspace.  Default's is
+   DATA_DIR/docs, the folder dwitter has always watched by default. *)
+let inbox_dir ~data_dir (Types.WorkspaceId w as workspace) =
+  if workspace = Types.default_workspace then Filename.concat data_dir "docs"
+  else Filename.concat data_dir (Printf.sprintf "workspaces/%d/inbox" w)
+
+let inbox ~data_dir workspace =
+  let watch_dir = inbox_dir ~data_dir workspace in
+  Util.mkdir_p watch_dir;
+  { (local ~watch_dir ~poll_interval:5.0) with workspace }
+
 (* Parse "<kind>:<target>" with the matching kind. *)
 let of_spec ~env ~data_dir spec =
   let spec = String.trim spec in

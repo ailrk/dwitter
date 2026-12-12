@@ -216,6 +216,15 @@ let sources env = [
           (List.concat_map (fun d -> Array.to_list (Sys.readdir (Filename.concat (Filename.concat data_dir "s3") d)))
              (Array.to_list (Sys.readdir (Filename.concat data_dir "s3"))))));
 
+  case "each workspace has an inbox folder; Default's is DATA_DIR/docs" (fun () ->
+    let data_dir = temp_dir "dwitter-src" in
+    let default = Source.inbox ~data_dir default_workspace and other = Source.inbox ~data_dir (WorkspaceId 7) in
+    check Alcotest.string "default" (Filename.concat data_dir "docs") (Source.inbox_dir ~data_dir default_workspace);
+    check Alcotest.string "other" (Filename.concat data_dir "workspaces/7/inbox") (Source.inbox_dir ~data_dir (WorkspaceId 7));
+    check Alcotest.bool "created" true (Sys.is_directory (Source.inbox_dir ~data_dir (WorkspaceId 7)));
+    check Alcotest.bool "its workspace" true (other.workspace = WorkspaceId 7 && default.workspace = default_workspace);
+    check Alcotest.bool "takes uploads" true (other.upload <> None));
+
   case "a feed takes no uploads" (fun () ->
     let data_dir = temp_dir "dwitter-src" in
     check Alcotest.bool "none" true

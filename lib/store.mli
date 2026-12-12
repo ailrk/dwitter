@@ -38,6 +38,9 @@ val pending_task_count  : t -> int -> int
 val load_pending_tasks  : t -> Task.t list
 val requeue_failed      : t -> doc_id:int option -> Task.t list
 
+(* --- Workspaces --- *)
+val workspaces : t -> (workspace_id * string) list   (* (id, name), Default first *)
+
 (* --- Users and invites (storage only; the rules are Auth's) --- *)
 type user = {
   user_id      : int;

@@ -451,6 +451,13 @@ let requeue_failed store ~doc_id =
     |> List.iter (fun d -> exec store "UPDATE docs SET status = 'processing' WHERE id = ?" ~args:[Int d]);
     tasks)
 
+(* --- Workspaces --- *)
+
+(* (id, name), Default first. *)
+let workspaces store =
+  query store "SELECT id, name FROM workspaces ORDER BY id"
+    (fun s -> (WorkspaceId (int_col s 0), text_col s 1))
+
 (* --- Users and invites ---
    Only storage: the rules (names, passwords, keeping an admin) are Auth's. *)
 

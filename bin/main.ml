@@ -105,7 +105,7 @@ let () = Arg.parse [
   flag "--data-dir"         (Arg.String (fun v -> data_dir_ref        := v)) " Where dwitter keeps its database, docs and caches [DWITTER_DATA_DIR, default $XDG_DATA_HOME/dwitter or ~/.local/share/dwitter]";
   flag "--db"               (Arg.String (fun v -> db_ref              := v)) " SQLite DB path [DWITTER_DB, default DATA_DIR/dwitter.db]";
   flag "--source"           (Arg.String (fun v -> source_specs_ref := !source_specs_ref @ [v]))
-    " Document source, repeatable [DWITTER_SOURCES, ';'-separated; default dir:DATA_DIR/docs]";
+    " Document source, repeatable, besides each workspace's inbox (Default's: DATA_DIR/docs) [DWITTER_SOURCES, ';'-separated]";
   flag "--web-dir"          (Arg.String (fun v -> web_dir_ref         := v)) " Serve the web UI from this directory instead of the copy built in, to work on it without rebuilding (e.g. js/dist) [DWITTER_WEB_DIR]";
   flag "--owner-password"   (Arg.String (fun v -> owner_password_ref  := v)) " Password of a built-in owner account named owner, stored nowhere; without it, create the owner from /admin [DWITTER_OWNER_PASSWORD]";
   flag "--api-tokens-file"  (Arg.String (fun v -> api_tokens_file_ref := v)) " File of bearer tokens for bots, one per line [DWITTER_API_TOKENS_FILE]";
@@ -298,9 +298,7 @@ let () = Eio_main.run @@ fun env ->
   if not !serve_ref then begin
     (* A spec that doesn't parse, or two sources with the same name, stop
        startup: watching less than configured must not go unnoticed. *)
-    let specs = match !source_specs_ref with
-      | [] -> ["dir:" ^ Filename.concat cfg.data_dir "docs"]
-      | l  -> l in
+    let specs = !source_specs_ref in
     let sources = List.map (fun spec ->
       match Source.of_spec ~env:(env :> Eio_unix.Stdenv.base) ~data_dir:cfg.data_dir spec with
       | Ok src -> src
@@ -313,6 +311,16 @@ let () = Eio_main.run @@ fun env ->
       Printf.printf "Source: %s  (every %.0fs%s)\n%!" src.name src.poll_interval
         (if src.on_disappear = Source.Keep then ", keeps items that leave the listing" else ""))
       sources;
+    (* every workspace's inbox, unless a source above is that very folder *)
+    let inboxes = List.filter_map (fun (workspace, name) ->
+      let inbox = Source.inbox ~data_dir:cfg.data_dir workspace in
+      if List.exists (fun (b : Source.t) -> b.workspace = workspace && b.name = inbox.name) sources
+      then None
+      else begin
+        Printf.printf "Inbox of %s: %s\n%!" name (Source.inbox_dir ~data_dir:cfg.data_dir workspace);
+        Some inbox
+      end) (Store.workspaces store) in
+    let sources = inboxes @ sources in
     (* feeds added from the admin UI: one that no longer parses is skipped,
        not fatal — it's data, fixed from the UI *)
     let added = List.filter_map (fun (workspace, name, spec) ->
