@@ -629,11 +629,12 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   }
   .pipeline-summary { order: 1; flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   #sort-btn         { order: 2; }
-  #strategy-btn     { order: 3; }
-  #delivery-btn     { order: 4; }
-  #ws-pause-btn     { order: 5; }
-  #pause-btn        { order: 6; }
-  #pipeline-search  { order: 5; flex: 0 0 100%; width: 100%; transition: border-color 0.15s; font-size: 16px; }
+  #removed-btn      { order: 3; }
+  #strategy-btn     { order: 4; }
+  #delivery-btn     { order: 5; }
+  #ws-pause-btn     { order: 6; }
+  #pause-btn        { order: 7; }
+  #pipeline-search  { order: 8; flex: 0 0 100%; width: 100%; transition: border-color 0.15s; font-size: 16px; }
   #pipeline-search:focus { width: 100%; }
 
   .job-card   { padding: 14px 16px 12px; }
@@ -1137,7 +1138,7 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 
 <div id="view-sources" style="display:none">
   <div class="page">
-    <div class="stats-section">
+    <div class="stats-section manager-only">
       <div class="stats-heading">Add a feed</div>
       <form class="src-add-row" onsubmit="addFeed(event)">
         <input id="feed-url" class="src-input" type="url" placeholder="paste an RSS or Atom link" required>
@@ -1155,12 +1156,16 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 <script>
 // ---- Shared ----
 
-// Redirect to login on any 401
+// Redirect to login on any 401; only redirect 403 to /setup when no owner exists yet
 const _origFetch = window.fetch;
 window.fetch = async function(...args) {
   const res = await _origFetch.apply(this, args);
   if (res.status === 401) { window.location.href = '/login'; }
-  if (res.status === 403) { window.location.href = '/setup'; }
+  if (res.status === 403) {
+    const data = await res.clone().json().catch(() => null);
+    if (data && typeof data.error === 'string' && data.error.includes('no owner yet'))
+      window.location.href = '/setup';
+  }
   return res;
 };
 
@@ -1455,7 +1460,9 @@ function applyRendering(el) {
 }
 
 function shareUrl(type, id) {
-  return location.origin + '/?id=' + id + (type === 'synthesis' ? '&type=synthesis' : '');
+  return location.origin + '/?id=' + id
+    + (type === 'synthesis' ? '&type=synthesis' : '')
+    + (workspace !== 1 ? '&workspace=' + workspace : '');
 }
 
 function copyShare(btn, type, id) {
@@ -1517,7 +1524,7 @@ function renderSynthesis(s) {
     `<span class="tag" onclick="addTagFilter('${esc(t)}')">#${esc(t)}</span>`
   ).join('');
   const docsHtml = (s.source_docs || []).map(d => {
-    const name = d.replace(/\.[^.]+$/, '');
+    const name = d.replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '');
     return `<span onclick="addDocFilter('${esc(name)}')">${esc(name)}</span>`;
   }).join(' · ');
 
@@ -1595,18 +1602,34 @@ function connectStream() {
   es.onmessage = onStream;
 }
 
+function matchesFilters(msg) {
+  if (filters.type && msg.type !== filters.type) return false;
+  if (filters.tags.size) {
+    const tags = msg.tags || [];
+    for (const t of filters.tags) if (!tags.includes(t)) return false;
+  }
+  if (filters.docs.size) {
+    const docs = (msg.source_docs || (msg.source_doc ? [msg.source_doc] : [])).map(d => d.toLowerCase());
+    if (![...filters.docs].some(q => docs.some(d => d.includes(q.toLowerCase())))) return false;
+  }
+  if (filters.sources.size) {
+    const srcs = msg.sources || (msg.source ? [msg.source] : []);
+    if (!srcs.some(l => filters.sources.has(l))) return false;
+  }
+  return true;
+}
+
 function onStream(e) {
   const msg = JSON.parse(e.data);
   if (msg.type === 'status') {
     cacheReady = true;
-    if (currentView === 'pipeline') { loadPipeline(); if (me.role === 'owner') loadLogs(); }
+    if (currentView === 'pipeline') loadPipeline();
     if (currentView === 'stats')    loadStats();
     if (currentView === 'sources')  loadSources();
     return;
   }
   if (currentView !== 'feed') return;
-  if (filters.type && msg.type !== filters.type) return;
-  if (filters.sources.size && !(msg.sources || [msg.source]).some(l => filters.sources.has(l))) return;
+  if (!matchesFilters(msg)) return;
   incoming.unshift(msg);
   incomingCount++;
   banner.textContent = `${incomingCount} new item${incomingCount !== 1 ? 's' : ''} — click to show`;

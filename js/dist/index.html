@@ -633,7 +633,9 @@ function applyRendering(el) {
 }
 
 function shareUrl(type, id) {
-  return location.origin + '/?id=' + id + (type === 'synthesis' ? '&type=synthesis' : '');
+  return location.origin + '/?id=' + id
+    + (type === 'synthesis' ? '&type=synthesis' : '')
+    + (workspace !== 1 ? '&workspace=' + workspace : '');
 }
 
 function copyShare(btn, type, id) {
@@ -791,12 +793,28 @@ const io = new IntersectionObserver(entries => {
 }, { rootMargin: '300px' });
 io.observe(sentinel);
 
+function matchesFilters(msg) {
+  if (filters.type && msg.type !== filters.type) return false;
+  if (filters.tags.size) {
+    const tags = msg.tags || [];
+    for (const t of filters.tags) if (!tags.includes(t)) return false;
+  }
+  if (filters.docs.size) {
+    const docs = (msg.source_docs || (msg.source_doc ? [msg.source_doc] : [])).map(d => d.toLowerCase());
+    if (![...filters.docs].some(q => docs.some(d => d.includes(q.toLowerCase())))) return false;
+  }
+  if (filters.sources.size) {
+    const srcs = msg.sources || (msg.source ? [msg.source] : []);
+    if (!srcs.some(l => filters.sources.has(l))) return false;
+  }
+  return true;
+}
+
 const es = new EventSource(withWs('/api/stream'));
 es.onmessage = e => {
   const msg = JSON.parse(e.data);
   if (msg.type !== 'dweet' && msg.type !== 'synthesis') return;
-  if (filters.type && msg.type !== filters.type) return;
-  if (filters.sources.size && !(msg.sources || [msg.source]).some(l => filters.sources.has(l))) return;
+  if (!matchesFilters(msg)) return;
   incoming.unshift(msg);
   incomingCount++;
   banner.textContent = `${incomingCount} new item${incomingCount !== 1 ? 's' : ''} — click to show`;
