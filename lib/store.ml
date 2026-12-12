@@ -1140,32 +1140,33 @@ type filter_hits = {
 
 (* Load all distinct doc names, tags and source labels from the DB (no
    caching here).  [source_label]: how a source's name is shown. *)
-let load_filter_candidates store ~source_label =
-  let docs = query store
+let load_filter_candidates store ~workspace ~source_label =
+  let w = [ws workspace] in
+  let docs = query store ~args:w
       {|SELECT DISTINCT dc.file_name FROM dweets d JOIN docs dc ON dc.id = d.doc_id
-        WHERE d.status IN ('posted','queued')|} (fun s -> text_col s 0) in
-  let tags = query store
-      {|SELECT DISTINCT je.value FROM dweets, json_each(dweets.tags) AS je
-        WHERE dweets.status IN ('posted','queued')|} (fun s -> text_col s 0) in
+        WHERE d.status IN ('posted','queued') AND dc.workspace_id = ?|} (fun s -> text_col s 0) in
+  let tags = query store ~args:w
+      {|SELECT DISTINCT je.value FROM dweets d JOIN docs dc ON dc.id = d.doc_id, json_each(d.tags) AS je
+        WHERE d.status IN ('posted','queued') AND dc.workspace_id = ?|} (fun s -> text_col s 0) in
   (* every source holding a doc, posts or not yet: searching for one (or for
      its kind) finds it as soon as it is added *)
-  let sources = query store
-      "SELECT DISTINCT source FROM docs WHERE status <> 'removed' AND source <> ''"
+  let sources = query store ~args:w
+      "SELECT DISTINCT source FROM docs WHERE status <> 'removed' AND source <> '' AND workspace_id = ?"
       (fun s -> text_col s 0) in
   (* reversed: equal fuzzy scores keep the order the search has always used *)
   { hit_docs = List.rev docs; hit_tags = List.rev tags;
     hit_sources = List.sort_uniq compare (List.map source_label sources) }
 
-let search_filters store ~cache ~source_label ~query =
+let search_filters store ~cache ~workspace ~source_label ~query =
   if String.trim query = "" then { hit_docs = []; hit_tags = []; hit_sources = [] }
   else begin
     let now = Unix.gettimeofday () in
     let all =
       match !cache with
-      | Some (ts, all) when now -. ts < filter_cache_ttl -> all
+      | Some (ts, w, all) when w = workspace && now -. ts < filter_cache_ttl -> all
       | _ ->
-        let all = load_filter_candidates store ~source_label in
-        cache := Some (now, all);
+        let all = load_filter_candidates store ~workspace ~source_label in
+        cache := Some (now, workspace, all);
         all
     in
     let top_n n xs =
@@ -1308,6 +1309,7 @@ type doc_status_row = {
   updated_at     : float;
   source         : string;   (* the source its location is in *)
   boost          : Boost.t;
+  workspace      : workspace_id;
 }
 
 type feed_item = {
@@ -1319,6 +1321,7 @@ type feed_item = {
   fi_source_docs  : string list;
   fi_doc_ids      : int list;      (* dweet: its doc; synthesis: its source docs *)
   fi_sources      : string list;   (* names of the sources its docs are in (docs.source) *)
+  fi_workspace    : workspace_id;
   fi_created_at   : float;         (* for posted dweets: when they were posted *)
   fi_diagram      : string option;
   fi_doc_position : float option;  (* 0.0–1.0 fraction through the doc; None for syntheses *)
@@ -1357,7 +1360,7 @@ let feed_dweet_select =
            dc.file_name AS source_doc, '[]' AS source_docs, json_array(d.doc_id) AS doc_ids,
            d.created_at AS created_at, d.diagram AS diagram, p.chunk_idx AS chunk_idx,
            (SELECT MAX(p2.chunk_idx)+1 FROM pois p2 WHERE p2.doc_id=p.doc_id) AS chunk_total,
-           json_array(dc.source) AS sources
+           json_array(dc.source) AS sources, dc.workspace_id AS workspace
     FROM dweets d JOIN docs dc ON dc.id=d.doc_id LEFT JOIN pois p ON p.id=d.poi_id|}
 
 let feed_synth_select () =
@@ -1367,7 +1370,9 @@ let feed_synth_select () =
              s.created_at AS created_at, s.diagram AS diagram,
              NULL AS chunk_idx, NULL AS chunk_total,
              (SELECT json_group_array(DISTINCT dd.source)
-                FROM json_each(s.source_doc_ids) j JOIN docs dd ON dd.id = j.value) AS sources
+                FROM json_each(s.source_doc_ids) j JOIN docs dd ON dd.id = j.value) AS sources,
+             (SELECT dd.workspace_id FROM json_each(s.source_doc_ids) j
+                JOIN docs dd ON dd.id = j.value LIMIT 1) AS workspace
       FROM syntheses s|} (synth_doc_names "s")
 
 let feed_item_of_row stmt =
@@ -1389,13 +1394,14 @@ let feed_item_of_row stmt =
     fi_created_at   = Sqlite3.column_double stmt 7;
     fi_diagram      = col_diagram           stmt 8;
     fi_doc_position = doc_position;
+    fi_workspace    = WorkspaceId (Sqlite3.column_int stmt 12);
   }
 
 (* Posted items, newest first.  [cursor]:
    - [`Before c]: items older than c, newest first (paging back);
    - [`After c]:  items newer than c, OLDEST first (catching up in order);
    - [None]: from the newest, skipping [offset] (the web UI's paging). *)
-let get_feed store ?cursor ~limit ~offset ~item_type ~tags ~docs ?(sources = []) () =
+let get_feed store ?cursor ?workspace ~limit ~offset ~item_type ~tags ~docs ?(sources = []) () =
   (* Each tag becomes a JOIN against the indexed junction table — O(log n) per tag
      instead of a full-scan json_each correlated subquery. *)
   let dweet_tag_joins =
@@ -1428,15 +1434,23 @@ let get_feed store ?cursor ~limit ~offset ~item_type ~tags ~docs ?(sources = [])
     if sources = [] then ""
     else Printf.sprintf {| AND EXISTS (SELECT 1 FROM json_each(s.source_doc_ids) j
                                       JOIN docs dd ON dd.id = j.value WHERE dd.source IN (%s))|} in_sources in
+  (* [workspace]: only items made in it *)
+  let dweet_ws_clause = if workspace = None then "" else " AND dc.workspace_id = ?" in
+  let synth_ws_clause =
+    if workspace = None then ""
+    else {| AND EXISTS (SELECT 1 FROM json_each(s.source_doc_ids) j
+                        JOIN docs dd ON dd.id = j.value WHERE dd.workspace_id = ?)|} in
   let dweet_q = match item_type with
     | Some "synthesis" -> None
-    | _ -> Some (Printf.sprintf "%s %s WHERE d.status='posted' AND %s%s%s"
-                   feed_dweet_select dweet_tag_joins (live_doc "dc") dweet_doc_clause dweet_source_clause)
+    | _ -> Some (Printf.sprintf "%s %s WHERE d.status='posted' AND %s%s%s%s"
+                   feed_dweet_select dweet_tag_joins (live_doc "dc") dweet_doc_clause dweet_source_clause
+                   dweet_ws_clause)
   in
   let synth_q = match item_type with
     | Some "dweet" -> None
-    | _ -> Some (Printf.sprintf "%s %s WHERE %s%s%s"
-                   (feed_synth_select ()) synth_tag_joins live_synthesis synth_doc_clause synth_source_clause)
+    | _ -> Some (Printf.sprintf "%s %s WHERE %s%s%s%s"
+                   (feed_synth_select ()) synth_tag_joins live_synthesis synth_doc_clause synth_source_clause
+                   synth_ws_clause)
   in
   let parts = List.filter_map Fun.id [dweet_q; synth_q] in
   if parts = [] then []
@@ -1460,7 +1474,8 @@ let get_feed store ?cursor ~limit ~offset ~item_type ~tags ~docs ?(sources = [])
     let filter_args =
       List.map (fun t -> Text (String.lowercase_ascii t)) tags
       @ List.map (fun d -> Text ("%" ^ d ^ "%")) docs
-      @ List.map (fun s -> Text s) sources in
+      @ List.map (fun s -> Text s) sources
+      @ (match workspace with Some w -> [ws w] | None -> []) in
     let cursor_args = match cursor with
       | Some (`Before (t, ty, id) | `After (t, ty, id)) -> [Float t; Text ty; Int id]
       | None -> [] in
@@ -1468,10 +1483,12 @@ let get_feed store ?cursor ~limit ~offset ~item_type ~tags ~docs ?(sources = [])
     query store sql feed_item_of_row
       ~args:(List.concat_map (fun _ -> part_args) parts @ [Int limit; Int offset])
 
-let random_feed_item store =
+let random_feed_item ?workspace store =
+  let in_ws = match workspace with Some _ -> " WHERE workspace = ?" | None -> "" in
   query_one store
-    (Printf.sprintf "SELECT * FROM (%s WHERE d.status = 'posted' AND %s UNION ALL %s WHERE %s) ORDER BY RANDOM() LIMIT 1"
-       feed_dweet_select (live_doc "dc") (feed_synth_select ()) live_synthesis)
+    (Printf.sprintf "SELECT * FROM (%s WHERE d.status = 'posted' AND %s UNION ALL %s WHERE %s)%s ORDER BY RANDOM() LIMIT 1"
+       feed_dweet_select (live_doc "dc") (feed_synth_select ()) live_synthesis in_ws)
+    ~args:(match workspace with Some w -> [ws w] | None -> [])
     feed_item_of_row
 
 let get_item_by_id store id item_type =
@@ -1668,7 +1685,8 @@ let get_pipeline_status store =
       COALESCE(ta.error, ''),
       COALESCE(ta.updated_at, d.created_at),
       d.source,
-      d.boost
+      d.boost,
+      d.workspace_id
     FROM docs d
     LEFT JOIN task_agg     ta ON ta.doc_id    = d.id
     LEFT JOIN active_kind  ak ON ak.doc_id    = d.id
@@ -1709,4 +1727,5 @@ let get_pipeline_status store =
       updated_at     = Sqlite3.column_double stmt 13;
       source         = Sqlite3.column_text   stmt 14;
       boost          = Boost.of_int (Sqlite3.column_int stmt 15);
+      workspace      = WorkspaceId (Sqlite3.column_int stmt 16);
     })

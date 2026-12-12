@@ -26,8 +26,9 @@ type event = {
 }
 
 type subscriber = {
-  queue : event Eio.Stream.t;
-  close : unit -> unit;
+  queue     : event Eio.Stream.t;
+  close     : unit -> unit;
+  workspace : workspace_id;            (* it hears its workspace's items only *)
 }
 
 type broker = {
@@ -36,6 +37,13 @@ type broker = {
 }
 
 let subscriber_capacity = 64
+
+(* The workspace a request is about: ?workspace=<id>, else Default (so
+   clients that don't know workspaces see what they always saw). *)
+let workspace_of (req : Http_server.request) =
+  match Option.bind (List.assoc_opt "workspace" req.query) int_of_string_opt with
+  | Some n -> WorkspaceId n
+  | None -> default_workspace
 
 let make_broker () = { subs = []; mutex = Eio.Mutex.create () }
 
@@ -46,13 +54,16 @@ let unsubscribe broker sub =
   with_mutex broker.mutex (fun () ->
     broker.subs <- List.filter (fun s -> s != sub) broker.subs)
 
-let broadcast ?cursor broker data =
+(* [workspace]: a feed item's, heard by that workspace's subscribers only;
+   None (status pings): heard by all. *)
+let broadcast ?cursor ?workspace broker data =
   let msg = { cursor; data } in
   let stalled = with_mutex broker.mutex (fun () ->
     let ok, stalled = List.partition (fun s ->
       Eio.Stream.length s.queue < subscriber_capacity) broker.subs in
     (* below capacity, so [add] returns immediately *)
-    List.iter (fun s -> Eio.Stream.add s.queue msg) ok;
+    List.iter (fun s ->
+      if workspace = None || workspace = Some s.workspace then Eio.Stream.add s.queue msg) ok;
     broker.subs <- ok;
     stalled) in
   List.iter (fun s -> s.close ()) stalled
@@ -114,7 +125,7 @@ let cookie_attrs (req : Http_server.request) =
 type ctx = {
   store        : Store.t;
   broker       : broker;
-  filter_cache : (float * Store.filter_hits) option ref;
+  filter_cache : (float * workspace_id * Store.filter_hits) option ref;
   status_cache : status_cache;
   ctl          : Types.pipeline_control;
   get_logs     : unit -> log_entry list;
@@ -232,7 +243,8 @@ let feed_item_to_json (fi : Store.feed_item) =
    the same cursor — as the feed. *)
 let broadcast_item broker store ~item_type id =
   match Store.get_item_by_id store id item_type with
-  | Some fi -> broadcast ~cursor:(Store.Cursor.of_item fi) broker (feed_item_to_json fi)
+  | Some fi -> broadcast ~cursor:(Store.Cursor.of_item fi) ~workspace:fi.fi_workspace broker
+                 (feed_item_to_json fi)
   | None    -> ()
 
 (* SSE: occupies this fiber (already forked by http_server), blocks until
@@ -244,6 +256,7 @@ let broadcast_item broker store ~item_type id =
 let replay_batch = 100
 
 let handle_sse ~store broker flow (req : Http_server.request) =
+  let workspace = workspace_of req in
   let resume = Option.bind (List.assoc_opt "last-event-id" req.headers)
                  (fun s -> Store.Cursor.of_string (String.trim s)) in
   let headers =
@@ -256,6 +269,7 @@ let handle_sse ~store broker flow (req : Http_server.request) =
     queue = Eio.Stream.create subscriber_capacity;
     (* shutting the socket down makes a write stuck on a dead client fail *)
     close = (fun () -> try Eio.Flow.shutdown flow `All with _ -> ());
+    workspace;
   } in
   subscribe broker sub;
   Fun.protect
@@ -272,7 +286,7 @@ let handle_sse ~store broker flow (req : Http_server.request) =
         send { cursor = None; data = {|{"type":"status"}|} };
         (* replay what was published after the client's last event *)
         let rec replay after =
-          let items = Store.get_feed store ~cursor:(`After after) ~limit:replay_batch
+          let items = Store.get_feed store ~cursor:(`After after) ~workspace ~limit:replay_batch
                         ~offset:0 ~item_type:None ~tags:[] ~docs:[] () in
           List.iter (fun fi ->
             send { cursor = Some (Store.Cursor.of_item fi); data = feed_item_to_json fi }) items;
@@ -374,8 +388,9 @@ let handle_stats ~status_cache ~llm_status ~source_status flow =
   ] |> Yojson.Basic.to_string in
   Http_server.write_json flow 200 json
 
-let handle_jobs ~status_cache ~llm_active_docs ~serve_mode flow =
-  let rows = status_cache.jobs in
+let handle_jobs ~status_cache ~llm_active_docs ~serve_mode flow req =
+  let workspace = workspace_of req in
+  let rows = List.filter (fun (r : Store.doc_status_row) -> r.workspace = workspace) status_cache.jobs in
   let active = !llm_active_docs in
   let jobs =
     `List (List.map (fun r ->
@@ -467,7 +482,7 @@ let handle_feed ~store flow (req : Http_server.request) =
                     (Store.doc_source_names store) in
     let items =
       if labels <> [] && sources = [] then []   (* no such source: nothing, not everything *)
-      else Store.get_feed store ?cursor ~limit:(min limit max_page)
+      else Store.get_feed store ?cursor ~workspace:(workspace_of req) ~limit:(min limit max_page)
              ~offset:(if cursor = None then offset else 0)
              ~item_type ~tags:(split_csv (q "tags")) ~docs:(split_csv (q "docs")) ~sources () in
     Http_server.write_json flow 200
@@ -524,22 +539,18 @@ let ask (c : ctx) flow make k =
     k (Eio.Promise.await reply)
   end
 
-(* The sources pages and APIs act on one workspace: Default, until the API
-   is scoped to workspaces. *)
-let workspace = default_workspace
-
-let workspace_sources (c : ctx) =
+let workspace_sources (c : ctx) workspace =
   List.filter (fun st -> st.src_workspace = workspace) !(c.ctl.source_status)
 
-let find_source (c : ctx) name =
-  List.find_opt (fun st -> st.src_name = name) (workspace_sources c)
+let find_source (c : ctx) workspace name =
+  List.find_opt (fun st -> st.src_name = name) (workspace_sources c workspace)
 
 (* PUT /api/sources/upload?source=NAME&file=FILE_NAME, the file as the body
    (streamed to its destination, never held in memory).  The watcher picks
    the file up on its source's next listing. *)
 let handle_upload (c : ctx) flow (req : Http_server.request) =
   let q k = Option.value ~default:"" (List.assoc_opt k req.query) in
-  match find_source c (q "source") with
+  match find_source c (workspace_of req) (q "source") with
   | None -> json_error flow 404 "no such source"
   | Some { src_upload = None; _ } -> json_error flow 400 "this source takes no uploads"
   | Some { src_upload = Some upload; _ } ->
@@ -563,14 +574,15 @@ let handle_upload (c : ctx) flow (req : Http_server.request) =
 
 (* GET /api/sources: each source as /api/stats has it, plus whether the
    admin UI may remove it (it was added there). *)
-let handle_sources (c : ctx) flow =
+let handle_sources (c : ctx) flow req =
+  let workspace = workspace_of req in
   let added = List.filter_map (fun (w, name, _) -> if w = workspace then Some name else None)
                 (Store.added_sources c.store) in
   let sources = List.map (function
     | `Assoc fields ->
       let name = match List.assoc_opt "name" fields with Some (`String n) -> n | _ -> "" in
       `Assoc (("removable", `Bool (List.mem name added)) :: fields)
-    | j -> j) (sources_json ~source_status:(workspace_sources c) c.status_cache.stats_data) in
+    | j -> j) (sources_json ~source_status:(workspace_sources c workspace) c.status_cache.stats_data) in
   Http_server.write_json flow 200 (Yojson.Basic.to_string (`Assoc [
     ("serve_mode", `Bool c.serve_mode);
     ("max_upload", `Int max_upload);
@@ -579,7 +591,7 @@ let handle_sources (c : ctx) flow =
 (* GET /api/sources/files?source=NAME *)
 let handle_source_files (c : ctx) flow (req : Http_server.request) =
   let source = Option.value ~default:"" (List.assoc_opt "source" req.query) in
-  let files = Store.source_files c.store ~workspace ~source in
+  let files = Store.source_files c.store ~workspace:(workspace_of req) ~source in
   Http_server.write_json flow 200 (Yojson.Basic.to_string (`List (List.map (fun (f : Store.source_file) ->
     `Assoc [("name",   `String f.sf_name);
             ("doc_id", `Int f.sf_doc_id);
@@ -595,14 +607,14 @@ let handle_add_feed (c : ctx) flow (req : Http_server.request) =
   if url = "" || String.exists (fun ch -> ch = ' ' || Char.code ch < 32) url then
     json_error flow 400 "paste the feed's link"
   else
-    ask c flow (fun reply -> Types.Add_source { workspace; spec = "rss:" ^ url; reply }) (function
+    ask c flow (fun reply -> Types.Add_source { workspace = workspace_of req; spec = "rss:" ^ url; reply }) (function
       | Ok name -> Http_server.write_json flow 200 (Yojson.Basic.to_string (`Assoc [("name", `String name)]))
       | Error e -> json_error flow 400 e)
 
 (* POST /api/sources/remove?source=NAME *)
 let handle_remove_source (c : ctx) flow (req : Http_server.request) =
   let name = Option.value ~default:"" (List.assoc_opt "source" req.query) in
-  ask c flow (fun reply -> Types.Remove_source { workspace; name; reply }) (function
+  ask c flow (fun reply -> Types.Remove_source { workspace = workspace_of req; name; reply }) (function
     | Ok ()   -> Http_server.write_json flow 200 {|{"ok":true}|}
     | Error e -> json_error flow 400 e)
 
@@ -730,7 +742,8 @@ let handle_workspace_action (c : ctx) flow req action =
 
 let handle_filter_search ~store ~filter_cache flow (req : Http_server.request) =
   let q = List.assoc_opt "q" req.query |> Option.value ~default:"" in
-  let hits = Store.search_filters store ~cache:filter_cache ~source_label:Source.label ~query:q in
+  let hits = Store.search_filters store ~cache:filter_cache ~workspace:(workspace_of req)
+               ~source_label:Source.label ~query:q in
   let strings l = `List (List.map (fun s -> `String s) l) in
   let json = `Assoc [
     ("docs",    strings hits.hit_docs);
@@ -739,8 +752,8 @@ let handle_filter_search ~store ~filter_cache flow (req : Http_server.request) =
   ] |> Yojson.Basic.to_string in
   Http_server.write_json flow 200 json
 
-let handle_random ~store flow =
-  match Store.random_feed_item store with
+let handle_random ~store flow req =
+  match Store.random_feed_item ~workspace:(workspace_of req) store with
   | None    -> Http_server.write_json flow 200 "null"
   | Some fi -> Http_server.write_json flow 200 (feed_item_to_json fi)
 
@@ -907,7 +920,7 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "GET",  ("/" | "/index.html") -> reader_page (fun () -> page "/index.html")
   | "GET",  "/api/feed"          -> reader_api (fun () -> handle_feed          ~store:c.store flow req)
   | "GET",  "/api/stream"        -> reader_api (fun () -> handle_sse           ~store:c.store c.broker flow req)
-  | "GET",  "/api/random"        -> reader_api (fun () -> handle_random        ~store:c.store flow)
+  | "GET",  "/api/random"        -> reader_api (fun () -> handle_random        ~store:c.store flow req)
   | "GET",  "/api/item"          -> reader_api (fun () -> handle_item          ~store:c.store flow req)
   | "GET",  "/api/filter-search" -> reader_api (fun () -> handle_filter_search ~store:c.store ~filter_cache:c.filter_cache flow req)
   (* Signing in *)
@@ -944,7 +957,7 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "GET",  "/api/stats"        -> guard_api (fun () -> handle_stats        ~status_cache:c.status_cache ~llm_status:c.ctl.llm_status ~source_status:c.ctl.source_status flow)
   | "GET",  "/api/dweets"       -> guard_api (fun () -> handle_dweets       ~store:c.store flow req)
   | "GET",  "/api/syntheses"    -> guard_api (fun () -> handle_syntheses    ~store:c.store flow req)
-  | "GET",  "/api/jobs"         -> guard_api (fun () -> handle_jobs         ~status_cache:c.status_cache ~llm_active_docs:c.ctl.llm_active_docs ~serve_mode:c.serve_mode flow)
+  | "GET",  "/api/jobs"         -> guard_api (fun () -> handle_jobs         ~status_cache:c.status_cache ~llm_active_docs:c.ctl.llm_active_docs ~serve_mode:c.serve_mode flow req)
   | "GET",  "/api/logs"         -> guard_api (fun () -> handle_logs         ~get_logs:c.get_logs flow)
   | "GET",  "/api/leaderboard"  -> guard_api (fun () -> handle_leaderboard  ~status_cache:c.status_cache flow)
   | "GET",  "/api/paused"       -> guard_api (fun () -> handle_paused       ~paused:c.ctl.paused flow)
@@ -957,7 +970,7 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "POST", "/api/retry"        -> guard_api (fun () -> handle_retry c flow req)
   | "POST", "/api/flag"         -> guard_api (fun () -> handle_flag c       ~store:c.store flow req)
   | "POST", "/api/reset-feed"   -> guard_api (fun () -> handle_reset_feed   ~store:c.store flow)
-  | "GET",  "/api/sources"       -> guard_api (fun () -> handle_sources c flow)
+  | "GET",  "/api/sources"       -> guard_api (fun () -> handle_sources c flow req)
   | "GET",  "/api/sources/files" -> guard_api (fun () -> handle_source_files c flow req)
   | "POST", "/api/sources/feed"  -> guard_api (fun () -> handle_add_feed c flow req)
   | "POST", "/api/sources/remove" -> guard_api (fun () -> handle_remove_source c flow req)

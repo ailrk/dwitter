@@ -208,7 +208,8 @@ type filter_hits = {
 
 val search_filters :
   t ->
-  cache:(float * filter_hits) option ref ->
+  cache:(float * workspace_id * filter_hits) option ref ->
+  workspace:workspace_id ->
   source_label:(string -> string) ->   (* how a source's name is shown *)
   query:string ->
   filter_hits
@@ -253,6 +254,7 @@ type doc_status_row = {
   updated_at     : float;
   source         : string;   (* the source its location is in *)
   boost          : Boost.t;
+  workspace      : workspace_id;
 }
 
 type feed_item = {
@@ -264,6 +266,7 @@ type feed_item = {
   fi_source_docs  : string list;
   fi_doc_ids      : int list;      (* dweet: its doc; synthesis: its source docs *)
   fi_sources      : string list;   (* names of the sources its docs are in *)
+  fi_workspace    : workspace_id;
   fi_created_at   : float;         (* for posted dweets: when they were posted *)
   fi_diagram      : string option;
   fi_doc_position : float option;  (* 0.0–1.0 fraction through the doc; None for syntheses *)
@@ -284,6 +287,7 @@ end
 val get_feed :
   t ->
   ?cursor:[ `Before of Cursor.t | `After of Cursor.t ] ->
+  ?workspace:workspace_id ->       (* only items made in it *)
   limit:int ->
   offset:int ->
   item_type:string option ->
@@ -292,7 +296,7 @@ val get_feed :
   ?sources:string list ->          (* source names: items from docs in one of them *)
   unit ->
   feed_item list
-val random_feed_item : t -> feed_item option
+val random_feed_item : ?workspace:workspace_id -> t -> feed_item option
 val get_item_by_id   : t -> int -> string -> feed_item option
 
 type stats = {

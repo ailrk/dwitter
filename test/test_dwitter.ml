@@ -472,7 +472,7 @@ let store = [
     (* a feed whose docs have no posts yet is found too *)
     Store.insert_doc st ~workspace:default_workspace ~source:"rss:https://quiet.org/f"
       { file_name = "q"; file_path = "/q"; hash = DocHash "quiet" };
-    let hits q = (Store.search_filters st ~cache:(ref None) ~source_label:Source.label ~query:q).hit_sources in
+    let hits q = (Store.search_filters st ~cache:(ref None) ~workspace:default_workspace ~source_label:Source.label ~query:q).hit_sources in
     check Alcotest.(list string) "rss first"
       ["rss ex.org/feed?a=1,2"; "rss other.net/x"; "rss quiet.org/f"]
       (List.sort compare (List.filteri (fun i _ -> i < 3) (hits "rss")));
@@ -652,7 +652,8 @@ let workspace_with_post st (WorkspaceId n as w) hash =
   if w <> default_workspace then
     ignore (Sqlite3.exec st.Store.db
               (Printf.sprintf "INSERT INTO workspaces (id, name, created_at) VALUES (%d, 'w%d', 0)" n n));
-  Store.insert_doc st ~workspace:w ~source:"dir:/x" { file_name = "a.pdf"; file_path = "/x/a.pdf"; hash };
+  let file_name = Printf.sprintf "doc%d.pdf" n in
+  Store.insert_doc st ~workspace:w ~source:"dir:/x" { file_name; file_path = "/x/" ^ file_name; hash };
   let doc_id = Option.get (Store.get_doc_id st ~workspace:w hash) in
   let poi_id = Option.get (Store.insert_poi_merge st doc_id 0 (poi (Printf.sprintf "fact in %d" n))) in
   let d = Store.insert_dweet st ~poi_id ~doc_id
@@ -691,6 +692,23 @@ let workspace_tests = [
     check Alcotest.(list string) "only Default" ["post in 1"; "synthesis in 1"] (feed_contents st);
     ignore (Workspace.restore st other);
     check Alcotest.int "back" 4 (List.length (feed_contents st))));
+
+  case "a workspace's feed, random item and search are its own" (fun () -> with_store (fun st ->
+    let other = WorkspaceId 2 in
+    ignore (workspace_with_post st default_workspace (DocHash "h1"));
+    ignore (workspace_with_post st other (DocHash "h2"));
+    let feed w = List.sort compare (List.map (fun (i : Store.feed_item) -> i.fi_content)
+      (Store.get_feed st ~workspace:w ~limit:50 ~offset:0 ~item_type:None ~tags:[] ~docs:[] ())) in
+    check Alcotest.(list string) "Default's" ["post in 1"; "synthesis in 1"] (feed default_workspace);
+    check Alcotest.(list string) "the other's" ["post in 2"; "synthesis in 2"] (feed other);
+    for _ = 1 to 10 do
+      match Store.random_feed_item ~workspace:other st with
+      | Some i -> check Alcotest.bool "random from it" true (i.fi_workspace = other)
+      | None -> Alcotest.fail "nothing"
+    done;
+    let docs w = (Store.search_filters st ~cache:(ref None) ~workspace:w ~source_label:Source.label ~query:"doc").hit_docs in
+    check Alcotest.(list string) "search: its docs" ["doc2.pdf"] (docs other);
+    check Alcotest.(list string) "search: Default's" ["doc1.pdf"] (docs default_workspace)));
 
   case "purged after the undo window: all it owned, nothing else" (fun () -> with_store (fun st ->
     let dir = temp_dir "dwitter-purge" in

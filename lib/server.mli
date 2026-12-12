@@ -19,7 +19,7 @@ val broadcast_item : broker -> Store.t -> item_type:string -> int -> unit
 type ctx = {
   store        : Store.t;
   broker       : broker;
-  filter_cache : (float * Store.filter_hits) option ref;
+  filter_cache : (float * workspace_id * Store.filter_hits) option ref;
   status_cache : status_cache;
   ctl          : pipeline_control;
   get_logs     : unit -> log_entry list;
