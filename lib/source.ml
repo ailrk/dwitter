@@ -15,7 +15,8 @@ type entry = {
 type on_disappear = Mirror | Keep
 
 type t = {
-  name          : string;          (* unique among the configured sources *)
+  name          : string;          (* unique among its workspace's sources *)
+  workspace     : int;             (* the workspace its documents belong to *)
   poll_interval : float;           (* seconds between listings *)
   on_disappear  : on_disappear;
   cache_dir     : string option;   (* where it keeps local copies it fetched: files
@@ -63,6 +64,7 @@ let upload_checked ~name f =
 
 let local ~watch_dir ~poll_interval = {
   name          = "dir:" ^ watch_dir;
+  workspace     = Types.default_workspace;
   poll_interval;
   on_disappear  = Mirror;
   cache_dir     = None;
@@ -121,6 +123,7 @@ let s3 ~env ~s3_url ~bucket ~prefix ~region ~cache_dir ~poll_interval =
   let secret_key = (try Sys.getenv "AWS_SECRET_ACCESS_KEY" with Not_found -> "") in
   {
     name          = (if prefix = "" then "s3:" ^ bucket else Printf.sprintf "s3:%s/%s" bucket prefix);
+    workspace     = Types.default_workspace;
     poll_interval;
     on_disappear  = Mirror;
     cache_dir     = Some cache_dir;
@@ -212,6 +215,7 @@ let rss ~env ~url ~poll_interval ~cache_dir =
   in
   {
     name          = "rss:" ^ url;
+    workspace     = Types.default_workspace;
     poll_interval;
     on_disappear  = Keep;
     cache_dir     = Some cache_dir;

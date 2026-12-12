@@ -36,4 +36,4 @@ val add_source : t -> Source.t -> (unit, string) result
 (* Stop watching the source called [name], as if it were no longer
    configured: a doc no other source holds is removed (its posts stay).
    Returns once no scan of it is running.  false: no such source. *)
-val remove_source : t -> string -> bool
+val remove_source : t -> workspace:int -> string -> bool

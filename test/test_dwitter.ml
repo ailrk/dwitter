@@ -308,15 +308,41 @@ let with_store f =
 
 let add_doc store name =
   let hash = DocHash (Digest.to_hex (Digest.string name)) in
-  Store.insert_doc store ~source:"dir:test" { file_name = name; file_path = "/nowhere/" ^ name; hash };
-  (Option.get (Store.get_doc_id store hash), hash)
+  Store.insert_doc store ~workspace:default_workspace ~source:"dir:test"
+    { file_name = name; file_path = "/nowhere/" ^ name; hash };
+  (Option.get (Store.get_doc_id store ~workspace:default_workspace hash), hash)
 
 let poi fact = { fact; why = "because"; hook = "why?"; tags = ["t"] }
 
 let store = [
+  case "the same file in two workspaces: two documents, one shared text" (fun () -> with_store (fun st ->
+    ignore (Sqlite3.exec st.db "INSERT INTO workspaces (id, name, created_at) VALUES (2, 'Other', 0)");
+    let hash = DocHash "same-content" in
+    let doc workspace source =
+      Store.insert_doc st ~workspace ~source { file_name = "a.pdf"; file_path = "/" ^ source ^ "/a.pdf"; hash };
+      Option.get (Store.get_doc_id st ~workspace hash) in
+    let one = doc default_workspace "one" and two = doc 2 "two" in
+    check Alcotest.bool "two documents" true (one <> two);
+    (* points: each document's own *)
+    ignore (Store.insert_poi_merge st one 0 (poi "Only in the first workspace"));
+    check Alcotest.int "first's points" 1 (Store.new_pois_this_pass st one);
+    check Alcotest.int "second's points" 0 (Store.new_pois_this_pass st two);
+    (* local copies: each workspace's entries *)
+    let entry workspace path =
+      Store.save_source_entry st ~workspace ~source:"dir:/x"
+        { se_id = path; se_name = "a.pdf"; se_fingerprint = "f"; se_hash = hash; se_path = path } in
+    entry default_workspace "/one/a.pdf"; entry 2 "/two/a.pdf";
+    check Alcotest.(list string) "first's copy" ["/one/a.pdf"] (Store.entry_paths st one);
+    check Alcotest.(list string) "second's copy" ["/two/a.pdf"] (Store.entry_paths st two);
+    check Alcotest.int "listing per workspace" 1
+      (List.length (Store.source_files st ~workspace:2 ~source:"dir:/x"));
+    (* the extracted text: shared by content *)
+    Store.save_doc_text st hash "the text" "plaintext";
+    check Alcotest.bool "shared text" true (Store.get_doc_text st hash = Some "the text")));
+
   case "feed order, offsets and cursors over dweets and syntheses with tied times" (fun () ->
     with_store (fun st ->
-    let doc_id, hash = add_doc st "doc" in
+    let doc_id, _ = add_doc st "doc" in
     let sql q = ignore (Sqlite3.exec st.db q) in
     (* times with ties, within and across the two kinds *)
     let times = [5.; 3.; 3.; 8.; 1.; 5.; 7.; 3.; 2.; 9.; 6.; 4.] in
@@ -326,7 +352,7 @@ let store = [
                   { id = 0; content = ""; tags = []; source_pois = []; source_docs = [];
                     created_at = t; diagram = None })
       else begin
-        let poi_id = Option.get (Store.insert_poi_merge st hash i (poi (Printf.sprintf "fact %d" i))) in
+        let poi_id = Option.get (Store.insert_poi_merge st doc_id i (poi (Printf.sprintf "fact %d" i))) in
         let d = Store.insert_dweet st ~poi_id ~doc_id
             { id = 0; content = ""; tags = []; source_doc = "doc"; created_at = 0.;
               diagram = None; doc_position = None } in
@@ -364,8 +390,8 @@ let store = [
       doc_id, hash in
     let day = 86400. in
     let lone, lone_hash = removed ~ago:(8. *. day) "lone" in
-    let cited, cited_hash = removed ~ago:(8. *. day) "cited" in
-    ignore (Store.insert_poi_merge st cited_hash 0 (poi "a fact"));
+    let cited, _ = removed ~ago:(8. *. day) "cited" in
+    ignore (Store.insert_poi_merge st cited 0 (poi "a fact"));
     let recent, _ = removed ~ago:day "recent" in
     let in_synth, _ = removed ~ago:(8. *. day) "in a synthesis" in
     ignore (Store.insert_synthesis st ~source_pois:[] ~source_doc_ids:[in_synth] ~source_docs:["x"]
@@ -413,9 +439,9 @@ let store = [
   case "feed items carry their sources and filter by them" (fun () -> with_store (fun st ->
     let post source name =
       let hash = DocHash (Digest.to_hex (Digest.string name)) in
-      Store.insert_doc st ~source { file_name = name; file_path = "/srv/" ^ name; hash };
-      let doc_id = Option.get (Store.get_doc_id st hash) in
-      let poi_id = Option.get (Store.insert_poi_merge st hash 0 (poi ("fact of " ^ name))) in
+      Store.insert_doc st ~workspace:default_workspace ~source { file_name = name; file_path = "/srv/" ^ name; hash };
+      let doc_id = Option.get (Store.get_doc_id st ~workspace:default_workspace hash) in
+      let poi_id = Option.get (Store.insert_poi_merge st doc_id 0 (poi ("fact of " ^ name))) in
       let d = Store.insert_dweet st ~poi_id ~doc_id
           { id = 0; content = name; tags = []; source_doc = name; created_at = 0.;
             diagram = None; doc_position = None } in
@@ -434,7 +460,7 @@ let store = [
     post "rss:https://other.net/x" "c.txt";
     post "dir:/srv/resources" "d.txt";
     (* a feed whose docs have no posts yet is found too *)
-    Store.insert_doc st ~source:"rss:https://quiet.org/f"
+    Store.insert_doc st ~workspace:default_workspace ~source:"rss:https://quiet.org/f"
       { file_name = "q"; file_path = "/q"; hash = DocHash "quiet" };
     let hits q = (Store.search_filters st ~cache:(ref None) ~source_label:Source.label ~query:q).hit_sources in
     check Alcotest.(list string) "rss first"
@@ -465,17 +491,17 @@ let store = [
     check Alcotest.int "max + 1" 5 (Store.next_chunk_idx st id)));
 
   case "a similar POI merges into the existing one" (fun () -> with_store (fun st ->
-    let _, hash = add_doc st "a.pdf" in
-    check Alcotest.bool "new" true (Store.insert_poi_merge st hash 0 (poi "Water boils at 100 C") <> None);
-    check Alcotest.bool "merged" true (Store.insert_poi_merge st hash 0 (poi "water boils at 100 C at sea level") = None);
-    check Alcotest.bool "other chunk is new" true (Store.insert_poi_merge st hash 1 (poi "Water boils at 100 C") <> None)));
+    let id, _ = add_doc st "a.pdf" in
+    check Alcotest.bool "new" true (Store.insert_poi_merge st id 0 (poi "Water boils at 100 C") <> None);
+    check Alcotest.bool "merged" true (Store.insert_poi_merge st id 0 (poi "water boils at 100 C at sea level") = None);
+    check Alcotest.bool "other chunk is new" true (Store.insert_poi_merge st id 1 (poi "Water boils at 100 C") <> None)));
 
   case "a POI's source chunk, while OCR is still going and after" (fun () -> with_store (fun st ->
     let id, hash = add_doc st "scan.pdf" in
     let page = repeat 600 "word " in   (* 3000 bytes a page *)
     List.iter (fun n -> ignore (Store.save_page_text st id n page)) [1; 2; 3; 4; 5; 6];
     let so_far = Store.join_pages (List.init 6 (fun _ -> page)) in
-    let pid = Option.get (Store.insert_poi_merge st hash 0 (poi "a fact")) in
+    let pid = Option.get (Store.insert_poi_merge st id 0 (poi "a fact")) in
     let chunk () = match Store.get_poi_chunk st pid with
       | Some (_, c, _, _) -> c | None -> Alcotest.fail "no source" in
     check Alcotest.string "from pages" (List.hd (Generate.settled_chunks so_far)) (chunk ());
@@ -604,7 +630,7 @@ let with_gc f = with_store (fun st ->
   let copy = Filename.concat cache "scan.pdf" and work = Filename.concat tmp h in
   Out_channel.with_open_bin copy (fun oc -> output_string oc "%PDF-");
   Util.mkdir_p work;
-  Store.save_source_entry st ~source:"s3:abc"
+  Store.save_source_entry st ~workspace:default_workspace ~source:"s3:abc"
     { se_id = "scan.pdf"; se_name = "scan.pdf"; se_fingerprint = "e1"; se_hash = hash; se_path = copy };
   f st gc ~dir ~doc_id ~hash ~copy ~work)
 
@@ -805,6 +831,33 @@ let pipeline env ~port = [
 (* --- Watcher: sources added and removed while it runs --- *)
 
 let watcher env = [
+  case "two workspaces holding the same file: two documents, apart" (fun () ->
+    let data_dir = temp_dir "dwitter-watch" in
+    let dir name = Filename.concat data_dir name in
+    let src workspace name =
+      match Source.of_spec ~env ~data_dir ("dir:" ^ dir name ^ "?interval=1") with
+      | Ok s -> { s with workspace } | Error e -> Alcotest.fail e in
+    let one = src default_workspace "one" and two = src 2 "two" in
+    List.iter (fun d -> Out_channel.with_open_bin (Filename.concat (dir d) "a.txt")
+                          (fun oc -> output_string oc "the same text")) ["one"; "two"];
+    with_store @@ fun store ->
+    ignore (Sqlite3.exec store.db "INSERT INTO workspaces (id, name, created_at) VALUES (2, 'Other', 0)");
+    let queued = ref [] in
+    let hooks = Watcher.{ log = (fun _ _ _ -> ()); queue = (fun _ id -> queued := id :: !queued);
+                          requeue = (fun _ _ -> ()); drop = (fun _ _ ~also:_ -> ()) } in
+    let w = Watcher.create ~store ~sources:[one; two] ~status:(ref []) ~hooks in
+    let clock = (Eio.Stdenv.clock env :> float Eio.Time.clock_ty Eio.Resource.t) in
+    let rec wait n f = if not (f ()) then
+        if n = 0 then Alcotest.fail "timed out" else (Eio.Time.sleep clock 0.1; wait (n - 1) f) in
+    Eio.Fiber.first (fun () -> Watcher.run w ~clock ~paused:(ref false)) (fun () ->
+      wait 100 (fun () -> List.length !queued = 2);
+      let id workspace = Option.get (Store.get_doc_id store ~workspace (Watcher.hash_file (Filename.concat (dir "one") "a.txt"))) in
+      check Alcotest.bool "two documents" true (id default_workspace <> id 2);
+      (* the second workspace's folder goes: only its document is removed *)
+      check Alcotest.bool "removed" true (Watcher.remove_source w ~workspace:2 two.name);
+      check Alcotest.bool "its doc removed" true (Store.get_doc_status store (id 2) = Some Doc_status.Removed);
+      check Alcotest.bool "the other stays" true (Store.get_doc_status store (id default_workspace) <> Some Doc_status.Removed)));
+
   case "a source added at run time is watched; removed, its docs are too" (fun () ->
     let data_dir = temp_dir "dwitter-watch" in
     let dir = Filename.concat data_dir "added" in
@@ -824,11 +877,11 @@ let watcher env = [
       check Alcotest.bool "twice" true (Result.is_error (Watcher.add_source w src));
       wait 100 (fun () -> !queued <> []);
       let doc_id = List.hd !queued in
-      check Alcotest.int "listed" 1 (List.length (Store.source_files store ~source:src.name));
-      check Alcotest.bool "removed" true (Watcher.remove_source w src.name);
-      check Alcotest.bool "gone" false (Watcher.remove_source w src.name);
+      check Alcotest.int "listed" 1 (List.length (Store.source_files store ~workspace:src.workspace ~source:src.name));
+      check Alcotest.bool "removed" true (Watcher.remove_source w ~workspace:src.workspace src.name);
+      check Alcotest.bool "gone" false (Watcher.remove_source w ~workspace:src.workspace src.name);
       check Alcotest.bool "doc removed" true (Store.get_doc_status store doc_id = Some Doc_status.Removed);
-      check Alcotest.int "no entries" 0 (List.length (Store.source_files store ~source:src.name))));
+      check Alcotest.int "no entries" 0 (List.length (Store.source_files store ~workspace:src.workspace ~source:src.name))));
 ]
 
 (* --- Accounts --- *)

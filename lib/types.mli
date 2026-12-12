@@ -7,6 +7,9 @@ val strategy_of_string : string -> strategy option
 
 type doc_hash = DocHash of string
 
+(* The workspace everything starts in, and that a fresh database creates. *)
+val default_workspace : int
+
 (* Lifecycle of a doc, stored in docs.status. *)
 module Doc_status : sig
   type t =
@@ -91,10 +94,10 @@ type command =
   | Set_boost   of int * Boost.t  (* doc id *)
   | Retry_failed of int option  (* doc id; None = every dead-lettered task *)
   | Recompile_flagged           (* a dweet was flagged: re-pass docs marked needs_recompile *)
-  | Add_source    of string * (string, string) result Eio.Promise.u
+  | Add_source    of { workspace : int; spec : string; reply : (string, string) result Eio.Promise.u }
       (* a spec from the admin UI: checked, watched and stored; -> its name *)
-  | Remove_source of string * (unit, string) result Eio.Promise.u
-      (* the name of a source added from the admin UI *)
+  | Remove_source of { workspace : int; name : string; reply : (unit, string) result Eio.Promise.u }
+      (* a source added from the admin UI *)
 
 (* One pipeline log line, as fields: the terminal pads them into columns,
    the admin UI lays them out itself (a browser's CJK glyphs are not exactly
@@ -119,6 +122,7 @@ type upload = name:string -> ((string -> unit) -> unit) -> (unit, upload_error) 
 (* A configured source as the watcher last saw it, for the admin UI. *)
 type source_status = {
   src_name     : string;
+  src_workspace : int;
   src_interval : float;          (* seconds between listings *)
   src_keeps    : bool;           (* entries leaving the listing are kept (feeds) *)
   src_entries  : int;            (* entries in its last successful listing *)

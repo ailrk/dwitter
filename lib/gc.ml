@@ -66,7 +66,7 @@ let apply t (st : stats) ~doc_id ~copies hash (live : Liveness.live) =
 (* One doc.  [also]: copies no longer recorded as source entries (an entry
    that just disappeared from its source). *)
 let collect ?(also = []) t ~doc_id hash =
-  apply t t.collected ~doc_id ~copies:(also @ Store.entry_paths t.store hash) hash
+  apply t t.collected ~doc_id ~copies:(also @ Store.entry_paths t.store doc_id) hash
     (Liveness.trace t.store hash);
   t.collected.tasks <- t.collected.tasks + 1
 

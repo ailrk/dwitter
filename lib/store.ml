@@ -12,6 +12,16 @@ type t = {
 let max_task_attempts = 4
 
 let schema = {|
+  -- A workspace holds one body of work: its sources, its documents and all
+  -- that is made from them.  Workspace 1, "Default", always exists.
+  CREATE TABLE IF NOT EXISTS workspaces (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT    NOT NULL UNIQUE COLLATE NOCASE,
+    created_at REAL    NOT NULL
+  );
+  INSERT OR IGNORE INTO workspaces (id, name, created_at) VALUES (1, 'Default', unixepoch());
+  -- Text extracted from a file, by its content hash: shared by the
+  -- documents of every workspace holding that file (OCR is done once).
   CREATE TABLE IF NOT EXISTS doc_texts (
     doc_hash  TEXT PRIMARY KEY,
     text      TEXT NOT NULL,
@@ -22,7 +32,8 @@ let schema = {|
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     file_name       TEXT    NOT NULL,
     file_path       TEXT    NOT NULL,
-    hash            TEXT    NOT NULL UNIQUE,
+    workspace_id    INTEGER NOT NULL DEFAULT 1 REFERENCES workspaces(id),
+    hash            TEXT    NOT NULL,   -- content: one document per hash in a workspace
     status          TEXT    NOT NULL DEFAULT 'pending' CHECK (status IN (@DOC_STATUSES@)),
     source          TEXT    NOT NULL DEFAULT '',  -- name of the source its location is in
     pass_count      INTEGER NOT NULL DEFAULT 0,
@@ -31,11 +42,12 @@ let schema = {|
     lang            TEXT    NOT NULL DEFAULT 'en',
     boost           INTEGER NOT NULL DEFAULT 0,
     removed_at      REAL,                         -- when it was removed; NULL unless removed
-    created_at      REAL    NOT NULL
+    created_at      REAL    NOT NULL,
+    UNIQUE (workspace_id, hash)
   );
   CREATE TABLE IF NOT EXISTS pois (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
-    doc_hash       TEXT    NOT NULL,
+    doc_id         INTEGER NOT NULL,
     chunk_idx      INTEGER NOT NULL DEFAULT -1,
     fact           TEXT    NOT NULL,
     why            TEXT    NOT NULL,
@@ -70,15 +82,16 @@ let schema = {|
   -- What the watcher knows about each source entry, so a restart (or a
   -- collected local copy) never means downloading and hashing it again.
   CREATE TABLE IF NOT EXISTS source_entries (
-    source      TEXT NOT NULL,
-    entry_id    TEXT NOT NULL,
-    name        TEXT NOT NULL,
-    fingerprint TEXT NOT NULL,
-    hash        TEXT NOT NULL,
-    path        TEXT NOT NULL,   -- local file (a source's own file, or its cached copy)
-    PRIMARY KEY (source, entry_id)
+    workspace_id INTEGER NOT NULL DEFAULT 1,   -- its source's
+    source       TEXT NOT NULL,
+    entry_id     TEXT NOT NULL,
+    name         TEXT NOT NULL,
+    fingerprint  TEXT NOT NULL,
+    hash         TEXT NOT NULL,
+    path         TEXT NOT NULL,   -- local file (a source's own file, or its cached copy)
+    PRIMARY KEY (workspace_id, source, entry_id)
   );
-  CREATE INDEX IF NOT EXISTS source_entries_hash ON source_entries(hash);
+  CREATE INDEX IF NOT EXISTS source_entries_hash ON source_entries(workspace_id, hash);
   -- Instance settings set from the web UI (the admin password hash).
   CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
@@ -103,9 +116,11 @@ let schema = {|
   -- Sources added from the admin UI (feeds), watched besides the
   -- configured ones.
   CREATE TABLE IF NOT EXISTS sources (
-    name     TEXT PRIMARY KEY,   -- e.g. rss:https://example.org/feed
-    spec     TEXT NOT NULL,      -- what Source.of_spec parses
-    added_at REAL NOT NULL
+    workspace_id INTEGER NOT NULL DEFAULT 1,
+    name         TEXT NOT NULL,   -- e.g. rss:https://example.org/feed
+    spec         TEXT NOT NULL,   -- what Source.of_spec parses
+    added_at     REAL NOT NULL,
+    PRIMARY KEY (workspace_id, name)
   );
   CREATE TABLE IF NOT EXISTS doc_pages (
     doc_id  INTEGER NOT NULL,
@@ -129,8 +144,8 @@ let schema = {|
   );
   CREATE UNIQUE INDEX IF NOT EXISTS dweets_poi_id ON dweets(poi_id) WHERE poi_id IS NOT NULL;
   CREATE INDEX IF NOT EXISTS tasks_pending        ON tasks(status, id);
-  CREATE INDEX IF NOT EXISTS pois_chunk           ON pois(doc_hash, chunk_idx);
-  CREATE INDEX IF NOT EXISTS pois_synthesized     ON pois(doc_hash, synthesized_at);
+  CREATE INDEX IF NOT EXISTS pois_chunk           ON pois(doc_id, chunk_idx);
+  CREATE INDEX IF NOT EXISTS pois_synthesized     ON pois(doc_id, synthesized_at);
   CREATE INDEX IF NOT EXISTS tasks_doc            ON tasks(doc_id, status);
   CREATE INDEX IF NOT EXISTS tasks_doc_kind       ON tasks(doc_id, status, kind);
   CREATE INDEX IF NOT EXISTS tasks_kind_status    ON tasks(kind, status);
@@ -288,46 +303,49 @@ let doc_of_cols stmt i =
 
 (* --- Docs --- *)
 
-(* Docs are keyed by content hash; inserting a hash that already exists is a
-   no-op.  Name/path changes go through [set_doc_location]. *)
-let insert_doc store ~source (doc : doc) =
+(* A doc is its content within a workspace: inserting a (workspace, hash)
+   that already exists is a no-op.  Everything else addresses a doc by id.
+   Name/path changes go through [set_doc_location]. *)
+let insert_doc store ~workspace ~source (doc : doc) =
   let (DocHash h) = doc.hash in
-  exec store "INSERT OR IGNORE INTO docs (file_name, file_path, hash, source, created_at) VALUES (?,?,?,?,?)"
-    ~args:[Text doc.file_name; Text doc.file_path; Text h; Text source; Float (Unix.gettimeofday ())]
+  exec store
+    "INSERT OR IGNORE INTO docs (workspace_id, file_name, file_path, hash, source, created_at) VALUES (?,?,?,?,?,?)"
+    ~args:[Int workspace; Text doc.file_name; Text doc.file_path; Text h; Text source;
+           Float (Unix.gettimeofday ())]
 
 (* Point a doc at a new name/path (the source was renamed/moved).
    dweets/syntheses reference docs by id, so they follow automatically. *)
-let set_doc_location store (DocHash h) ~source ~file_name ~file_path =
-  exec store "UPDATE docs SET file_name = ?, file_path = ?, source = ? WHERE hash = ?"
-    ~args:[Text file_name; Text file_path; Text source; Text h]
+let set_doc_location store doc_id ~source ~file_name ~file_path =
+  exec store "UPDATE docs SET file_name = ?, file_path = ?, source = ? WHERE id = ?"
+    ~args:[Text file_name; Text file_path; Text source; Int doc_id]
 
-let get_doc_id store (DocHash h) =
-  query_one store "SELECT id FROM docs WHERE hash = ? LIMIT 1" ~args:[Text h]
+let get_doc_id store ~workspace (DocHash h) =
+  query_one store "SELECT id FROM docs WHERE workspace_id = ? AND hash = ?" ~args:[Int workspace; Text h]
     (fun s -> int_col s 0)
 
 let get_doc_by_id store doc_id =
   query_one store "SELECT file_name, file_path, hash FROM docs WHERE id = ? LIMIT 1"
     ~args:[Int doc_id] (fun s -> doc_of_cols s 0)
 
-let update_doc_status store (DocHash h) (status : Doc_status.t) =
-  exec store "UPDATE docs SET status = ? WHERE hash = ?"
-    ~args:[Text (Doc_status.to_string status); Text h]
+let update_doc_status store doc_id (status : Doc_status.t) =
+  exec store "UPDATE docs SET status = ? WHERE id = ?"
+    ~args:[Text (Doc_status.to_string status); Int doc_id]
 
-let get_pass_count store (DocHash h) =
-  count store "SELECT pass_count FROM docs WHERE hash = ? LIMIT 1" ~args:[Text h]
+let get_pass_count store doc_id =
+  count store "SELECT pass_count FROM docs WHERE id = ?" ~args:[Int doc_id]
 
-let increment_pass_count store (DocHash h) =
-  exec store "UPDATE docs SET pass_count = pass_count + 1 WHERE hash = ?" ~args:[Text h]
+let increment_pass_count store doc_id =
+  exec store "UPDATE docs SET pass_count = pass_count + 1 WHERE id = ?" ~args:[Int doc_id]
 
 (* Mark the start of a compile pass; POIs created after this count as "new". *)
-let start_pass store (DocHash h) =
-  exec store "UPDATE docs SET pass_started_at = ? WHERE hash = ?"
-    ~args:[Float (Unix.gettimeofday ()); Text h]
+let start_pass store doc_id =
+  exec store "UPDATE docs SET pass_started_at = ? WHERE id = ?"
+    ~args:[Float (Unix.gettimeofday ()); Int doc_id]
 
 (* POIs inserted (not merged) since the current pass started. *)
-let new_pois_this_pass store (DocHash h) =
-  count store {|SELECT COUNT(*) FROM pois p JOIN docs d ON d.hash = p.doc_hash
-                WHERE d.hash = ? AND p.created_at >= d.pass_started_at|} ~args:[Text h]
+let new_pois_this_pass store doc_id =
+  count store {|SELECT COUNT(*) FROM pois p JOIN docs d ON d.id = p.doc_id
+                WHERE d.id = ? AND p.created_at >= d.pass_started_at|} ~args:[Int doc_id]
 
 (* --- Tasks --- *)
 
@@ -523,16 +541,17 @@ let set_setting store key value =
 
 (* --- Sources added from the admin UI --- *)
 
-(* (name, spec), oldest first. *)
+(* (workspace, name, spec), oldest first. *)
 let added_sources store =
-  query store "SELECT name, spec FROM sources ORDER BY added_at" (fun s -> (text_col s 0, text_col s 1))
+  query store "SELECT workspace_id, name, spec FROM sources ORDER BY added_at"
+    (fun s -> (int_col s 0, text_col s 1, text_col s 2))
 
-let add_source store ~name ~spec =
-  exec store "INSERT OR REPLACE INTO sources (name, spec, added_at) VALUES (?, ?, ?)"
-    ~args:[Text name; Text spec; Float (Unix.gettimeofday ())]
+let add_source store ~workspace ~name ~spec =
+  exec store "INSERT OR REPLACE INTO sources (workspace_id, name, spec, added_at) VALUES (?, ?, ?, ?)"
+    ~args:[Int workspace; Text name; Text spec; Float (Unix.gettimeofday ())]
 
-let remove_source store ~name =
-  exec store "DELETE FROM sources WHERE name = ?" ~args:[Text name]
+let remove_source store ~workspace ~name =
+  exec store "DELETE FROM sources WHERE workspace_id = ? AND name = ?" ~args:[Int workspace; Text name]
 
 (* --- Source entries --- *)
 
@@ -544,25 +563,27 @@ type source_entry = {
   se_path        : string;
 }
 
-let load_source_entries store ~source =
-  query store "SELECT entry_id, name, fingerprint, hash, path FROM source_entries WHERE source = ?"
-    ~args:[Text source]
+let load_source_entries store ~workspace ~source =
+  query store
+    "SELECT entry_id, name, fingerprint, hash, path FROM source_entries WHERE workspace_id = ? AND source = ?"
+    ~args:[Int workspace; Text source]
     (fun s -> { se_id = text_col s 0; se_name = text_col s 1; se_fingerprint = text_col s 2;
                 se_hash = DocHash (text_col s 3); se_path = text_col s 4 })
 
-let save_source_entry store ~source (e : source_entry) =
+let save_source_entry store ~workspace ~source (e : source_entry) =
   let (DocHash h) = e.se_hash in
   exec store
-    {|INSERT INTO source_entries (source, entry_id, name, fingerprint, hash, path)
-      VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT (source, entry_id) DO UPDATE SET
+    {|INSERT INTO source_entries (workspace_id, source, entry_id, name, fingerprint, hash, path)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (workspace_id, source, entry_id) DO UPDATE SET
         name = excluded.name, fingerprint = excluded.fingerprint,
         hash = excluded.hash, path = excluded.path|}
-    ~args:[Text source; Text e.se_id; Text e.se_name; Text e.se_fingerprint; Text h; Text e.se_path]
+    ~args:[Int workspace; Text source; Text e.se_id; Text e.se_name; Text e.se_fingerprint; Text h;
+           Text e.se_path]
 
-let delete_source_entry store ~source ~entry_id =
-  exec store "DELETE FROM source_entries WHERE source = ? AND entry_id = ?"
-    ~args:[Text source; Text entry_id]
+let delete_source_entry store ~workspace ~source ~entry_id =
+  exec store "DELETE FROM source_entries WHERE workspace_id = ? AND source = ? AND entry_id = ?"
+    ~args:[Int workspace; Text source; Text entry_id]
 
 (* What a source holds, for the admin UI: each entry with its doc (the doc
    of its content; several entries may share one).  Newest first. *)
@@ -573,11 +594,12 @@ type source_file = {
   sf_posts  : int;    (* dweets made from its doc *)
 }
 
-let source_files store ~source =
+let source_files store ~workspace ~source =
   query store
     {|SELECT e.name, d.id, d.status, (SELECT COUNT(*) FROM dweets w WHERE w.doc_id = d.id)
-      FROM source_entries e JOIN docs d ON d.hash = e.hash
-      WHERE e.source = ? ORDER BY e.rowid DESC|} ~args:[Text source]
+      FROM source_entries e JOIN docs d ON d.workspace_id = e.workspace_id AND d.hash = e.hash
+      WHERE e.workspace_id = ? AND e.source = ? ORDER BY e.rowid DESC|}
+    ~args:[Int workspace; Text source]
     (fun s -> { sf_name = text_col s 0; sf_doc_id = int_col s 1;
                 sf_status = Doc_status.of_string (text_col s 2); sf_posts = int_col s 3 })
 
@@ -612,9 +634,11 @@ let root_tasks ?hash store =
          Some { rt_doc_id = id; rt_hash = DocHash h; rt_has_text = has_text; rt_kind; rt_status }
        | _ -> None)
 
-(* Local files of the entries holding [hash]. *)
-let entry_paths store (DocHash h) =
-  query store "SELECT path FROM source_entries WHERE hash = ?" ~args:[Text h] (fun s -> text_col s 0)
+(* Local files of the entries holding a doc's content, in its workspace. *)
+let entry_paths store doc_id =
+  query store
+    {|SELECT e.path FROM source_entries e JOIN docs d ON d.workspace_id = e.workspace_id AND d.hash = e.hash
+      WHERE d.id = ?|} ~args:[Int doc_id] (fun s -> text_col s 0)
 
 (* Every entry's local file with the content it holds: which doc a cached
    copy belongs to. *)
@@ -663,7 +687,7 @@ let evict_removed_docs store ~before =
     exec store
       {|INSERT INTO evict SELECT d.id, d.hash FROM docs d
         WHERE d.status = 'removed' AND d.removed_at < ?
-          AND NOT EXISTS (SELECT 1 FROM pois p WHERE p.doc_hash = d.hash)
+          AND NOT EXISTS (SELECT 1 FROM pois p WHERE p.doc_id = d.id)
           AND NOT EXISTS (SELECT 1 FROM dweets w WHERE w.doc_id = d.id)
           -- uncorrelated: the syntheses' doc ids are read once, not per doc
           AND d.id NOT IN (SELECT j.value FROM syntheses s, json_each(s.source_doc_ids) j)|}
@@ -698,14 +722,15 @@ let reclaim_free_space store ~max_pages =
     (before - after) * count store "PRAGMA page_size"
   end
 
-(* Forget entries of sources that are no longer configured. *)
+(* Forget entries of sources that are no longer configured: [sources] are
+   (workspace, name). *)
 let delete_source_entries_except store ~sources =
   if sources = [] then exec store "DELETE FROM source_entries"
   else
     exec store
-      (Printf.sprintf "DELETE FROM source_entries WHERE source NOT IN (%s)"
-         (String.concat "," (List.map (fun _ -> "?") sources)))
-      ~args:(List.map (fun s -> Text s) sources)
+      (Printf.sprintf "DELETE FROM source_entries WHERE (workspace_id, source) NOT IN (%s)"
+         (String.concat "," (List.map (fun _ -> "(?, ?)") sources)))
+      ~args:(List.concat_map (fun (w, s) -> [Int w; Text s]) sources)
 
 (* --- Doc lifecycle ---
    A doc is 'removed' when no source holds its content any more.  Its pending
@@ -774,10 +799,10 @@ let revive_doc store doc_id =
         WHERE id = ?1|} ~args:[Int doc_id];
     tasks)
 
-(* (id, hash, source) of every doc not yet marked removed. *)
+(* (id, workspace, hash, source) of every doc not yet marked removed. *)
 let live_docs store =
-  query store "SELECT id, hash, source FROM docs WHERE status <> 'removed'"
-    (fun s -> (int_col s 0, DocHash (text_col s 1), text_col s 2))
+  query store "SELECT id, workspace_id, hash, source FROM docs WHERE status <> 'removed'"
+    (fun s -> (int_col s 0, int_col s 1, DocHash (text_col s 2), text_col s 3))
 
 (* --- POIs --- *)
 
@@ -785,13 +810,13 @@ let poi_of_cols s i =
   { fact = text_col s i; why = text_col s (i + 1); hook = text_col s (i + 2);
     tags = tags_of_json (text_col s (i + 3)) }
 
-(* Within the same (doc_hash, chunk_idx), if an existing POI has a similar fact,
+(* Within the same (doc, chunk_idx), if an existing POI has a similar fact,
    merge it (pick longer fields, union tags) and return None.
    Otherwise insert a new POI and return Some id. *)
-let insert_poi_merge store (DocHash h) chunk_idx (p : poi) =
+let insert_poi_merge store doc_id chunk_idx (p : poi) =
   let candidates =
-    query store "SELECT id, fact, why, hook, tags FROM pois WHERE doc_hash = ? AND chunk_idx = ?"
-      ~args:[Text h; Int chunk_idx] (fun s -> (int_col s 0, poi_of_cols s 1)) in
+    query store "SELECT id, fact, why, hook, tags FROM pois WHERE doc_id = ? AND chunk_idx = ?"
+      ~args:[Int doc_id; Int chunk_idx] (fun s -> (int_col s 0, poi_of_cols s 1)) in
   match List.find_opt (fun (_, q) -> Generate.similar p.fact q.fact) candidates with
   | Some (existing_id, existing_poi) ->
     let merged = Generate.merge_pois existing_poi p in
@@ -801,8 +826,8 @@ let insert_poi_merge store (DocHash h) chunk_idx (p : poi) =
     None
   | None ->
     exec store
-      "INSERT INTO pois (doc_hash, chunk_idx, fact, why, hook, tags, created_at) VALUES (?,?,?,?,?,?,?)"
-      ~args:[Text h; Int chunk_idx; Text p.fact; Text p.why; Text p.hook;
+      "INSERT INTO pois (doc_id, chunk_idx, fact, why, hook, tags, created_at) VALUES (?,?,?,?,?,?,?)"
+      ~args:[Int doc_id; Int chunk_idx; Text p.fact; Text p.why; Text p.hook;
              Text (tags_to_json p.tags); Float (Unix.gettimeofday ())];
     Some (last_id store)
 
@@ -838,10 +863,10 @@ let add_poi_correction store poi_id correction =
   exec store "UPDATE pois SET corrections = ? WHERE id = ?"
     ~args:[Text (tags_to_json (Option.value ~default:[] cur @ [correction])); Int poi_id]
 
-let get_chunk_corrections store (DocHash h) chunk_idx =
+let get_chunk_corrections store doc_id chunk_idx =
   query store {|SELECT corrections FROM pois
-                WHERE doc_hash = ? AND chunk_idx = ? AND corrections IS NOT NULL|}
-    ~args:[Text h; Int chunk_idx] (fun s -> tags_of_json (text_col s 0))
+                WHERE doc_id = ? AND chunk_idx = ? AND corrections IS NOT NULL|}
+    ~args:[Int doc_id; Int chunk_idx] (fun s -> tags_of_json (text_col s 0))
   |> List.concat
 
 (* Flag a dweet: change its status, store the correction on its source POI,
@@ -856,15 +881,15 @@ let flag_dweet store dweet_id comment =
     if String.trim comment <> "" then add_poi_correction store poi_id comment;
     exec store
       {|UPDATE docs SET needs_recompile = 1
-        WHERE hash = (SELECT doc_hash FROM pois WHERE id = ?)|} ~args:[Int poi_id]) poi_id
+        WHERE id = (SELECT doc_id FROM pois WHERE id = ?)|} ~args:[Int poi_id]) poi_id
 
 let docs_needing_recompile store =
   query store "SELECT id, file_name, file_path, hash FROM docs WHERE needs_recompile = 1"
     (fun s -> (int_col s 0, doc_of_cols s 1))
 
-let set_needs_recompile store (DocHash h) v =
-  exec store "UPDATE docs SET needs_recompile = ? WHERE hash = ?"
-    ~args:[Int (if v then 1 else 0); Text h]
+let set_needs_recompile store doc_id v =
+  exec store "UPDATE docs SET needs_recompile = ? WHERE id = ?"
+    ~args:[Int (if v then 1 else 0); Int doc_id]
 
 let set_doc_boost store doc_id (b : Boost.t) =
   exec store "UPDATE docs SET boost = ? WHERE id = ?" ~args:[Int (Boost.to_int b); Int doc_id]
@@ -889,10 +914,10 @@ let get_doc_lang store doc_id =
 let find_synthesis_seeds store ~limit =
   query store
     {|SELECT p.id, d.id
-      FROM pois p JOIN docs d ON d.hash = p.doc_hash
+      FROM pois p JOIN docs d ON d.id = p.doc_id
       WHERE p.synthesized_at IS NULL
       AND d.status <> 'removed'
-      AND (SELECT COUNT(*) FROM pois p2 WHERE p2.doc_hash = p.doc_hash) >= 2
+      AND (SELECT COUNT(*) FROM pois p2 WHERE p2.doc_id = p.doc_id) >= 2
       AND NOT EXISTS (
         SELECT 1 FROM tasks t
         WHERE t.kind = ?
@@ -907,7 +932,7 @@ let find_synthesis_seeds store ~limit =
 let find_same_doc_companions store poi_id ~limit =
   query store
     {|SELECT p2.id FROM pois p
-      JOIN pois p2 ON p2.doc_hash = p.doc_hash AND p2.id <> p.id
+      JOIN pois p2 ON p2.doc_id = p.doc_id AND p2.id <> p.id
       WHERE p.id = ?
       ORDER BY (p2.synthesized_at IS NOT NULL) ASC,
                ABS(p2.chunk_idx - p.chunk_idx) ASC, p2.id ASC
@@ -966,7 +991,7 @@ let dweet_of_cols s =
 let get_poi_doc_position store poi_id =
   query_one store
     {|SELECT CAST(p.chunk_idx AS REAL) /
-             CAST((SELECT MAX(p2.chunk_idx)+1 FROM pois p2 WHERE p2.doc_hash=p.doc_hash) AS REAL)
+             CAST((SELECT MAX(p2.chunk_idx)+1 FROM pois p2 WHERE p2.doc_id=p.doc_id) AS REAL)
       FROM pois p WHERE p.id = ?|} ~args:[Int poi_id]
     (fun s -> match Sqlite3.column s 0 with Sqlite3.Data.FLOAT f -> Some f | _ -> None)
   |> Option.join
@@ -1158,7 +1183,7 @@ let doc_text_so_far store ~doc_id hash =
 let get_poi_chunk store poi_id =
   match query_one store
     {|SELECT p.fact, p.why, p.hook, p.tags, p.chunk_idx, d.file_name, d.id, d.hash
-      FROM pois p JOIN docs d ON d.hash = p.doc_hash
+      FROM pois p JOIN docs d ON d.id = p.doc_id
       WHERE p.id = ? LIMIT 1|} ~args:[Int poi_id]
     (fun s -> (poi_of_cols s 0, int_col s 4, text_col s 5, int_col s 6, DocHash (text_col s 7)))
   with
@@ -1236,7 +1261,7 @@ let feed_dweet_select =
   {|SELECT 'dweet' AS type, d.id AS id, d.content AS content, d.tags AS tags,
            dc.file_name AS source_doc, '[]' AS source_docs, json_array(d.doc_id) AS doc_ids,
            d.created_at AS created_at, d.diagram AS diagram, p.chunk_idx AS chunk_idx,
-           (SELECT MAX(p2.chunk_idx)+1 FROM pois p2 WHERE p2.doc_hash=p.doc_hash) AS chunk_total,
+           (SELECT MAX(p2.chunk_idx)+1 FROM pois p2 WHERE p2.doc_id=p.doc_id) AS chunk_total,
            json_array(dc.source) AS sources
     FROM dweets d JOIN docs dc ON dc.id=d.doc_id LEFT JOIN pois p ON p.id=d.poi_id|}
 
@@ -1529,7 +1554,7 @@ let get_pipeline_status store =
         ) GROUP BY doc_id
       ),
       poi_counts AS MATERIALIZED (
-        SELECT doc_hash, COUNT(*) AS poi_count FROM pois GROUP BY doc_hash
+        SELECT doc_id, COUNT(*) AS poi_count FROM pois GROUP BY doc_id
       ),
       dweet_counts AS MATERIALIZED (
         SELECT doc_id, COUNT(*) AS dweet_count FROM dweets GROUP BY doc_id
@@ -1554,7 +1579,7 @@ let get_pipeline_status store =
     LEFT JOIN active_kind  ak ON ak.doc_id    = d.id
     LEFT JOIN priority_agg pa ON pa.doc_id    = d.id
     LEFT JOIN pending_kinds pk ON pk.doc_id   = d.id
-    LEFT JOIN poi_counts    pc ON pc.doc_hash  = d.hash
+    LEFT JOIN poi_counts    pc ON pc.doc_id    = d.id
     LEFT JOIN dweet_counts  dc ON dc.doc_id    = d.id
     ORDER BY
       CASE d.status WHEN 'processing' THEN 0 WHEN 'pending' THEN 1 WHEN 'done' THEN 2 ELSE 3 END,

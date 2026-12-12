@@ -315,16 +315,16 @@ let () = Eio_main.run @@ fun env ->
       sources;
     (* feeds added from the admin UI: one that no longer parses is skipped,
        not fatal — it's data, fixed from the UI *)
-    let added = List.filter_map (fun (name, spec) ->
-      if List.exists (fun (b : Source.t) -> b.name = name) sources then begin
+    let added = List.filter_map (fun (workspace, name, spec) ->
+      if List.exists (fun (b : Source.t) -> b.workspace = workspace && b.name = name) sources then begin
         (* configured now: the command line owns it, the UI can't remove it *)
-        Store.remove_source store ~name;
+        Store.remove_source store ~workspace ~name;
         None
       end
       else match Source.of_spec ~env:(env :> Eio_unix.Stdenv.base) ~data_dir:cfg.data_dir spec with
         | Ok src ->
           Printf.printf "Source: %s  (every %.0fs, added from the admin UI)\n%!" src.name src.poll_interval;
-          Some src
+          Some { src with workspace }
         | Error e -> Printf.eprintf "Warning: skipping added source %S: %s\n%!" spec e; None)
       (Store.added_sources store) in
     Eio.Fiber.fork ~sw (fun () ->

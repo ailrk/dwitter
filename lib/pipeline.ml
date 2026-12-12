@@ -588,7 +588,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
       failwith (Printf.sprintf "chunk %d out of range (have %d)" chunk_idx (List.length chunks))
     | Some chunk ->
       with_llm_slot (fun slot ->
-        let corrections = Store.get_chunk_corrections store doc.hash chunk_idx in
+        let corrections = Store.get_chunk_corrections store doc_id chunk_idx in
         let lang     = Generate.detect_lang full_text in
         Store.set_doc_lang store doc_id lang;
         let out_lang = resolve_lang cfg lang in
@@ -599,7 +599,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
         in
         log doc.file_name "compile" (Printf.sprintf "%s → %d POIs" label (List.length pois));
         List.iter (fun (p : poi) ->
-          match Store.insert_poi_merge store doc.hash chunk_idx p with
+          match Store.insert_poi_merge store doc_id chunk_idx p with
           | None        -> ()
           | Some poi_id -> enqueue store queue doc doc_id (Task.GenerateDweet { poi_id })
         ) pois)))
@@ -672,11 +672,11 @@ let enqueue_repass (s : state) doc doc_id =
   | None -> false
   | Some (_, chunks, _) ->
     let total = List.length chunks in
-    let pass  = Store.get_pass_count s.store doc.Types.hash in
-    Store.increment_pass_count s.store doc.Types.hash;
+    let pass  = Store.get_pass_count s.store doc_id in
+    Store.increment_pass_count s.store doc_id;
     log ~log_fn:s.log_fn doc.Types.file_name "re-pass"
       (Printf.sprintf "pass %d — %d chunks" (pass + 1) total);
-    Store.start_pass s.store doc.Types.hash;
+    Store.start_pass s.store doc_id;
     enqueue_many s.store s.queue doc doc_id (compile_kinds chunks);
     true
 
@@ -687,7 +687,7 @@ let enqueue_repass (s : state) doc doc_id =
 let check_doc_complete (s : state) (task : Task.t) =
   let doc = task.doc and doc_id = task.doc_id in
   let finish status msg =
-    Store.update_doc_status s.store doc.hash status;
+    Store.update_doc_status s.store doc_id status;
     log ~log_fn:s.log_fn doc.file_name (Doc_status.to_string status) msg
   in
   with_mutex s.fan_in_mutex (fun () ->
@@ -699,7 +699,7 @@ let check_doc_complete (s : state) (task : Task.t) =
       if failed > 0 then
         finish Doc_status.Failed (Printf.sprintf "%d dead-lettered tasks; retry to resume" failed)
       else
-        let fresh = Store.new_pois_this_pass s.store doc.hash in
+        let fresh = Store.new_pois_this_pass s.store doc_id in
         if fresh = 0 then
           finish Doc_status.Done "pass produced no new POIs — converged"
         else if not (enqueue_repass s doc doc_id) then
@@ -952,11 +952,13 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
   (* A source added from the admin UI (a feed).  It is listed once first, so
      a link that isn't a feed is refused now rather than failing at every
      poll; then watched, and stored to be watched again after a restart. *)
-  let add_source spec =
+  let add_source ~workspace spec =
     let ( let* ) = Result.bind in
     let* src = Source.of_spec ~env ~data_dir:cfg.data_dir spec in
+    let src = { src with workspace } in
     let* () =
-      if List.exists (fun (b : Source.t) -> b.name = src.name) (Watcher.sources watcher)
+      if List.exists (fun (b : Source.t) -> b.workspace = workspace && b.name = src.name)
+           (Watcher.sources watcher)
       then Error "already watched" else Ok () in
     let* () = match src.list_docs () with
       | exception (Eio.Cancel.Cancelled _ as e) -> raise e
@@ -965,7 +967,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
       | [] -> Error "nothing found there: is it an RSS or Atom feed?"
       | _ -> Ok () in
     let* () = Watcher.add_source watcher src in
-    Store.add_source store ~name:src.name ~spec;
+    Store.add_source store ~workspace ~name:src.name ~spec;
     Gc.set_cache_dirs s.gc (cache_dirs (Watcher.sources watcher));
     Ok src.name
   in
@@ -981,23 +983,23 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
       if tasks <> [] then
         log ~log_fn "(dead-letter)" "retry"
           (Printf.sprintf "requeued %d failed tasks" (List.length tasks))
-    | Types.Add_source (spec, reply) ->
+    | Types.Add_source { workspace; spec; reply } ->
       (* its first listing is a network fetch: don't hold up other commands *)
-      Eio.Fiber.fork ~sw (fun () -> Eio.Promise.resolve reply (add_source spec))
-    | Types.Remove_source (name, reply) ->
+      Eio.Fiber.fork ~sw (fun () -> Eio.Promise.resolve reply (add_source ~workspace spec))
+    | Types.Remove_source { workspace; name; reply } ->
       Eio.Promise.resolve reply (
-        if not (List.mem_assoc name (Store.added_sources store)) then
+        if not (List.exists (fun (w, n, _) -> w = workspace && n = name) (Store.added_sources store)) then
           Error "only sources added from the admin UI can be removed there"
         else begin
-          ignore (Watcher.remove_source watcher name);
-          Store.remove_source store ~name;
+          ignore (Watcher.remove_source watcher ~workspace name);
+          Store.remove_source store ~workspace ~name;
           Gc.set_cache_dirs s.gc (cache_dirs (Watcher.sources watcher));
           Ok ()
         end)
     | Types.Recompile_flagged ->
       List.iter (fun (doc_id, (doc : doc)) ->
-        Store.set_needs_recompile store doc.hash false;
-        Store.update_doc_status store doc.hash Doc_status.Processing;
+        Store.set_needs_recompile store doc_id false;
+        Store.update_doc_status store doc_id Doc_status.Processing;
         log ~log_fn doc.file_name "flagged" "re-pass with corrections";
         ignore (enqueue_repass s doc doc_id)
       ) (Store.docs_needing_recompile store)

@@ -11,15 +11,17 @@ val max_task_attempts : int
 val open_db           : string -> t
 
 (* --- Docs --- *)
-val insert_doc           : t -> source:string -> doc -> unit
-val set_doc_location     : t -> doc_hash -> source:string -> file_name:string -> file_path:string -> unit
-val get_doc_id           : t -> doc_hash -> int option
+(* A doc is its content (hash) within a workspace; everything else
+   addresses it by id. *)
+val insert_doc           : t -> workspace:int -> source:string -> doc -> unit
+val set_doc_location     : t -> int -> source:string -> file_name:string -> file_path:string -> unit
+val get_doc_id           : t -> workspace:int -> doc_hash -> int option
 val get_doc_by_id        : t -> int -> doc option
-val update_doc_status    : t -> doc_hash -> Doc_status.t -> unit
-val get_pass_count       : t -> doc_hash -> int
-val increment_pass_count : t -> doc_hash -> unit
-val start_pass           : t -> doc_hash -> unit
-val new_pois_this_pass   : t -> doc_hash -> int
+val update_doc_status    : t -> int -> Doc_status.t -> unit
+val get_pass_count       : t -> int -> int
+val increment_pass_count : t -> int -> unit
+val start_pass           : t -> int -> unit
+val new_pois_this_pass   : t -> int -> int
 
 (* --- Tasks --- *)
 val insert_task         : t -> doc_id:int -> kind:Task.kind -> int
@@ -73,9 +75,9 @@ val get_setting : t -> string -> string option
 val set_setting : t -> string -> string -> unit
 
 (* --- Sources added from the admin UI --- *)
-val added_sources : t -> (string * string) list          (* (name, spec), oldest first *)
-val add_source    : t -> name:string -> spec:string -> unit
-val remove_source : t -> name:string -> unit
+val added_sources : t -> (int * string * string) list   (* (workspace, name, spec), oldest first *)
+val add_source    : t -> workspace:int -> name:string -> spec:string -> unit
+val remove_source : t -> workspace:int -> name:string -> unit
 
 (* --- Source entries --- *)
 type source_entry = {
@@ -86,9 +88,9 @@ type source_entry = {
   se_path        : string;
 }
 
-val load_source_entries : t -> source:string -> source_entry list
-val save_source_entry   : t -> source:string -> source_entry -> unit
-val delete_source_entry : t -> source:string -> entry_id:string -> unit
+val load_source_entries : t -> workspace:int -> source:string -> source_entry list
+val save_source_entry   : t -> workspace:int -> source:string -> source_entry -> unit
+val delete_source_entry : t -> workspace:int -> source:string -> entry_id:string -> unit
 
 (* What a source holds, for the admin UI: each entry with its doc.  Newest
    first. *)
@@ -99,7 +101,7 @@ type source_file = {
   sf_posts  : int;    (* dweets made from its doc *)
 }
 
-val source_files : t -> source:string -> source_file list
+val source_files : t -> workspace:int -> source:string -> source_file list
 
 (* --- Garbage collection: Liveness's inputs, Gc's deletions --- *)
 
@@ -113,7 +115,7 @@ type root_task = {
 }
 
 val root_tasks                   : ?hash:doc_hash -> t -> root_task list
-val entry_paths                  : t -> doc_hash -> string list
+val entry_paths                  : t -> int -> string list   (* a doc's local copies *)
 val entry_owners                 : t -> (string * doc_hash) list
 val docs_with_pages              : t -> (int * doc_hash) list
 val delete_doc_pages             : t -> int -> int
@@ -129,7 +131,7 @@ val evict_removed_docs           : t -> before:float -> int
 val db_pages                     : t -> int * int
 val reclaim_free_space           : t -> max_pages:int -> int
 val repair_lost_ocr_pages        : t -> int
-val delete_source_entries_except : t -> sources:string list -> unit
+val delete_source_entries_except : t -> sources:(int * string) list -> unit   (* (workspace, name) *)
 
 (* --- Doc lifecycle --- *)
 val get_doc_status      : t -> int -> Doc_status.t option
@@ -139,18 +141,18 @@ val mark_task_dead      : t -> int -> string -> unit
 val reset_ocr_as_failed : t -> int -> error:string -> unit
 val mark_task_cancelled : t -> int -> unit
 val revive_doc          : t -> int -> Task.t list
-val live_docs           : t -> (int * doc_hash * string) list
+val live_docs           : t -> (int * int * doc_hash * string) list   (* id, workspace, hash, source *)
 
 (* --- POIs --- *)
-val insert_poi_merge       : t -> doc_hash -> int -> poi -> int option
+val insert_poi_merge       : t -> int -> int -> poi -> int option   (* doc id, chunk *)
 val get_poi_by_id          : t -> int -> poi option
 val mark_poi_synthesized   : t -> int -> unit
 val mark_pois_synthesized  : t -> int list -> unit
 val max_synthesis_overlap  : t -> int list -> (int * int) option
-val get_chunk_corrections  : t -> doc_hash -> int -> string list
+val get_chunk_corrections  : t -> int -> int -> string list
 val flag_dweet             : t -> int -> string -> unit
 val docs_needing_recompile : t -> (int * doc) list
-val set_needs_recompile    : t -> doc_hash -> bool -> unit
+val set_needs_recompile    : t -> int -> bool -> unit
 val set_doc_boost          : t -> int -> Boost.t -> unit
 val get_all_boosts         : t -> (int * Boost.t) list
 val set_doc_lang           : t -> int -> string -> unit

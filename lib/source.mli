@@ -17,7 +17,8 @@ type entry = {
 type on_disappear = Mirror | Keep
 
 type t = {
-  name          : string;          (* unique among the configured sources *)
+  name          : string;          (* unique among its workspace's sources *)
+  workspace     : int;             (* the workspace its documents belong to *)
   poll_interval : float;           (* seconds between listings *)
   on_disappear  : on_disappear;
   cache_dir     : string option;   (* where it keeps local copies it fetched: files

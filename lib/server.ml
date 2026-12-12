@@ -524,8 +524,15 @@ let ask (c : ctx) flow make k =
     k (Eio.Promise.await reply)
   end
 
+(* The sources pages and APIs act on one workspace: Default, until the API
+   is scoped to workspaces. *)
+let workspace = default_workspace
+
+let workspace_sources (c : ctx) =
+  List.filter (fun st -> st.src_workspace = workspace) !(c.ctl.source_status)
+
 let find_source (c : ctx) name =
-  List.find_opt (fun st -> st.src_name = name) !(c.ctl.source_status)
+  List.find_opt (fun st -> st.src_name = name) (workspace_sources c)
 
 (* PUT /api/sources/upload?source=NAME&file=FILE_NAME, the file as the body
    (streamed to its destination, never held in memory).  The watcher picks
@@ -557,12 +564,13 @@ let handle_upload (c : ctx) flow (req : Http_server.request) =
 (* GET /api/sources: each source as /api/stats has it, plus whether the
    admin UI may remove it (it was added there). *)
 let handle_sources (c : ctx) flow =
-  let added = List.map fst (Store.added_sources c.store) in
+  let added = List.filter_map (fun (w, name, _) -> if w = workspace then Some name else None)
+                (Store.added_sources c.store) in
   let sources = List.map (function
     | `Assoc fields ->
       let name = match List.assoc_opt "name" fields with Some (`String n) -> n | _ -> "" in
       `Assoc (("removable", `Bool (List.mem name added)) :: fields)
-    | j -> j) (sources_json ~source_status:!(c.ctl.source_status) c.status_cache.stats_data) in
+    | j -> j) (sources_json ~source_status:(workspace_sources c) c.status_cache.stats_data) in
   Http_server.write_json flow 200 (Yojson.Basic.to_string (`Assoc [
     ("serve_mode", `Bool c.serve_mode);
     ("max_upload", `Int max_upload);
@@ -571,7 +579,7 @@ let handle_sources (c : ctx) flow =
 (* GET /api/sources/files?source=NAME *)
 let handle_source_files (c : ctx) flow (req : Http_server.request) =
   let source = Option.value ~default:"" (List.assoc_opt "source" req.query) in
-  let files = Store.source_files c.store ~source in
+  let files = Store.source_files c.store ~workspace ~source in
   Http_server.write_json flow 200 (Yojson.Basic.to_string (`List (List.map (fun (f : Store.source_file) ->
     `Assoc [("name",   `String f.sf_name);
             ("doc_id", `Int f.sf_doc_id);
@@ -587,14 +595,14 @@ let handle_add_feed (c : ctx) flow (req : Http_server.request) =
   if url = "" || String.exists (fun ch -> ch = ' ' || Char.code ch < 32) url then
     json_error flow 400 "paste the feed's link"
   else
-    ask c flow (fun r -> Types.Add_source ("rss:" ^ url, r)) (function
+    ask c flow (fun reply -> Types.Add_source { workspace; spec = "rss:" ^ url; reply }) (function
       | Ok name -> Http_server.write_json flow 200 (Yojson.Basic.to_string (`Assoc [("name", `String name)]))
       | Error e -> json_error flow 400 e)
 
 (* POST /api/sources/remove?source=NAME *)
 let handle_remove_source (c : ctx) flow (req : Http_server.request) =
   let name = Option.value ~default:"" (List.assoc_opt "source" req.query) in
-  ask c flow (fun r -> Types.Remove_source (name, r)) (function
+  ask c flow (fun reply -> Types.Remove_source { workspace; name; reply }) (function
     | Ok ()   -> Http_server.write_json flow 200 {|{"ok":true}|}
     | Error e -> json_error flow 400 e)
 
