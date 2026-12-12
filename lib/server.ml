@@ -160,32 +160,42 @@ let redirect_error flow page msg =
 let handle_login ~env (c : ctx) flow (req : Http_server.request) =
   let f = form_fields req in
   let name = String.trim (field f "name") in
-  match Auth.login ~clock:(Eio.Stdenv.clock env) c.auth ~name ~password:(field f "password") with
-  | Ok w             -> record c ~who:w ~action:"sign in" Audit.Done; with_session c flow req w
-  | Error `No_users  -> Http_server.write_redirect flow "/setup"
-  | Error `Wrong     ->
-    record c ~actor:name ~action:"sign in" ~detail:"wrong name or password" Audit.Refused;
-    redirect_error flow "/login" "Wrong name or password."
+  let clock = Eio.Stdenv.clock env in
+  match Auth.login ~clock c.auth ~name ~password:(field f "password") with
+  | Ok w ->
+      record c ~who:w ~action:"sign in" Audit.Done;
+      with_session c flow req w
+  | Error `No_users ->
+      Http_server.write_redirect flow "/setup"
+  | Error `Wrong ->
+      record c ~actor:name ~action:"sign in" ~detail:"wrong name or password" Audit.Refused;
+      redirect_error flow "/login" "Wrong name or password."
 
 let handle_setup ~env (c : ctx) flow (req : Http_server.request) =
   let f = form_fields req in
   let name = String.trim (field f "name") in
-  match Auth.setup ~clock:(Eio.Stdenv.clock env) c.auth ~code:(String.trim (field f "code"))
-          ~name ~password:(field f "password") ~confirm:(field f "confirm") with
-  | Ok w    -> record c ~who:w ~action:"set up the instance" Audit.Done; with_session c flow req w
+  let clock = Eio.Stdenv.clock env in
+  let code = String.trim (field f "code") in
+  match Auth.setup ~clock c.auth ~code ~name ~password:(field f "password") ~confirm:(field f "confirm") with
+  | Ok w ->
+      record c ~who:w ~action:"set up the instance" Audit.Done;
+      with_session c flow req w
   | Error e ->
-    record c ~actor:name ~action:"set up the instance" ~detail:e Audit.Refused;
-    redirect_error flow "/setup" e
+      record c ~actor:name ~action:"set up the instance" ~detail:e Audit.Refused;
+      redirect_error flow "/setup" e
 
 (* POST /api/invite: an invite link's form creates the account. *)
 let handle_accept_invite (c : ctx) flow (req : Http_server.request) =
   let f = form_fields req in
-  let token = field f "token" and name = String.trim (field f "name") in
+  let token = field f "token" in
+  let name = String.trim (field f "name") in
   match Auth.accept_invite c.auth ~token ~name ~password:(field f "password") ~confirm:(field f "confirm") with
-  | Ok w    -> record c ~who:w ~action:"accept an invite" Audit.Done; with_session c flow req w
+  | Ok w ->
+      record c ~who:w ~action:"accept an invite" Audit.Done;
+      with_session c flow req w
   | Error e ->
-    record c ~actor:name ~action:"accept an invite" ~detail:e Audit.Refused;
-    redirect_error flow ("/invite?token=" ^ Util.url_encode token) e
+      record c ~actor:name ~action:"accept an invite" ~detail:e Audit.Refused;
+      redirect_error flow ("/invite?token=" ^ Util.url_encode token) e
 
 let handle_logout (auth : Auth.t) flow (req : Http_server.request) =
   Option.iter (Auth.end_session auth) (get_cookie req "authId");
@@ -579,101 +589,157 @@ let reply flow = function
   | Ok ()   -> Http_server.write_json flow 200 {|{"ok":true}|}
   | Error e -> json_error flow 400 e
 
-let role_param f = match Role.of_string (field f "role") with
-  | Some r -> Ok r
-  | None -> Error "role must be owner, account_manager or user"
+(* A body field, parsed: Error says what was expected. *)
+let parsed_field f key parse expected =
+  match parse (field f key) with
+  | Some v -> Ok v
+  | None -> Error expected
 
-let access_param f = match Access.of_string (field f "access") with
-  | Some a -> Ok a
-  | None -> Error "access must be manager, editor or reader"
-
-let id_param f = match int_of_string_opt (field f "id") with
-  | Some id -> Ok id
-  | None -> Error "missing id"
+let role_param f = parsed_field f "role" Role.of_string "role must be owner, account_manager or user"
+let access_param f = parsed_field f "access" Access.of_string "access must be manager, editor or reader"
+let id_param f = parsed_field f "id" int_of_string_opt "missing id"
 
 let ( let* ) = Result.bind
 
 (* GET /api/me: who, what across the instance, and in which workspaces *)
 let handle_me (c : ctx) flow (w : who) =
   let names = Store.workspaces c.store in
-  let workspaces = List.filter_map (fun (id, access) ->
-    Option.map (fun name ->
-      let (WorkspaceId n) = id in
-      `Assoc [("id", `Int n); ("name", `String name); ("access", `String (Access.to_string access))])
-      (List.assoc_opt id names)) (Policy.workspaces_of c.store (Some w)) in
-  Http_server.write_json flow 200 (Yojson.Basic.to_string (`Assoc [
-    ("name", `String w.name); ("role", `String (Role.to_string w.role));
-    ("admin_panel", `Bool (Policy.may_use_panel c.store w));
-    ("manages_accounts", `Bool (Role.manages_accounts w.role));
-    ("workspaces", `List workspaces);
+  let workspace_json (id, access) =
+    let (WorkspaceId n) = id in
+    List.assoc_opt id names
+    |> Option.map (fun name ->
+           `Assoc
+             [ ("id", `Int n)
+             ; ("name", `String name)
+             ; ("access", `String (Access.to_string access))
+             ])
+  in
+  let workspaces =
+    Policy.workspaces_of c.store (Some w)
+    |> List.filter_map workspace_json
+  in
+  Http_server.write_json flow 200 (Yojson.Basic.to_string (`Assoc
+    [ ("name", `String w.name)
+    ; ("role", `String (Role.to_string w.role))
+    ; ("admin_panel", `Bool (Policy.may_use_panel c.store w))
+    ; ("manages_accounts", `Bool (Role.manages_accounts w.role))
+    ; ("workspaces", `List workspaces)
     (* its password is --owner-password's, not changed here *)
-    ("fixed_password", `Bool (w.account = None))]))
+    ; ("fixed_password", `Bool (w.account = None))
+    ]))
 
 (* POST /api/me/password {current, password, confirm} *)
 let handle_change_password ~env (c : ctx) flow req (w : who) =
   let f = json_fields req in
-  reply flow (Auth.change_password ~clock:(Eio.Stdenv.clock env) c.auth w
-                ~session:(get_cookie req "authId")
-                ~current:(field f "current") ~password:(field f "password") ~confirm:(field f "confirm"))
+  let clock = Eio.Stdenv.clock env in
+  let session = get_cookie req "authId" in
+  reply flow
+    (Auth.change_password ~clock c.auth w ~session
+       ~current:(field f "current") ~password:(field f "password") ~confirm:(field f "confirm"))
 
 (* GET /api/users: accounts, each with whether [actor] may manage it, the
    pending invites it may revoke, and the roles it may give — so the page
    shows only what it can do (the rules are Policy's). *)
 let handle_users (c : ctx) flow (actor : who) =
-  let may role = `Bool (Role.may_manage actor.role role) in
-  let users = List.map (fun (u : Store.user) -> `Assoc [
-      ("id", `Int u.user_id); ("name", `String u.user_name);
-      ("role", `String (Role.to_string u.user_role)); ("created_at", `Float u.user_created);
-      ("manageable", may u.user_role)])
-      (Store.list_users c.store) in
+  let may_manage role = Role.may_manage actor.role role in
+  let user_json (u : Store.user) =
+    `Assoc
+      [ ("id", `Int u.user_id)
+      ; ("name", `String u.user_name)
+      ; ("role", `String (Role.to_string u.user_role))
+      ; ("created_at", `Float u.user_created)
+      ; ("manageable", `Bool (may_manage u.user_role))
+      ]
+  in
+  let membership_json = function
+    | Some (WorkspaceId w, access) -> [ ("workspace", `Int w); ("access", `String (Access.to_string access)) ]
+    | None -> []
+  in
+  let invite_json (i : Store.invite) =
+    `Assoc
+      ([ ("id", `Int i.invite_id)
+       ; ("role", `String (Role.to_string i.invite_role))
+       ; ("created_at", `Float i.invite_created)
+       ; ("expires_at", `Float i.invite_expires)
+       ]
+       @ membership_json i.invite_membership)
+  in
   (* the invites [actor] could have made, so may revoke: no one else's *)
-  let invites = List.filter_map (fun (i : Store.invite) ->
-      if not (Policy.allows c.store actor (Policy.Invite (i.invite_role, i.invite_membership))) then None
-      else Some (`Assoc ([
-        ("id", `Int i.invite_id); ("role", `String (Role.to_string i.invite_role));
-        ("created_at", `Float i.invite_created); ("expires_at", `Float i.invite_expires)]
-        @ match i.invite_membership with
-          | Some (WorkspaceId w, a) -> [("workspace", `Int w); ("access", `String (Access.to_string a))]
-          | None -> [])))
-      (Store.list_invites c.store) in
-  let grantable = List.filter (Role.may_manage actor.role) Role.[User; Account_manager; Owner] in
-  Http_server.write_json flow 200 (Yojson.Basic.to_string (`Assoc [
-    ("users", `List users); ("invites", `List invites);
-    ("grantable", `List (List.map (fun r -> `String (Role.to_string r)) grantable));
-    ("owner_password_account", `Bool (Auth.has_builtin_owner c.auth))]))
+  let revocable (i : Store.invite) =
+    Policy.allows c.store actor (Policy.Invite (i.invite_role, i.invite_membership))
+  in
+  let invites =
+    Store.list_invites c.store
+    |> List.filter revocable
+    |> List.map invite_json
+  in
+  let grantable =
+    Role.[ User; Account_manager; Owner ]
+    |> List.filter may_manage
+    |> List.map (fun r -> `String (Role.to_string r))
+  in
+  Http_server.write_json flow 200 (Yojson.Basic.to_string (`Assoc
+    [ ("users", `List (List.map user_json (Store.list_users c.store)))
+    ; ("invites", `List invites)
+    ; ("grantable", `List grantable)
+    ; ("owner_password_account", `Bool (Auth.has_builtin_owner c.auth))
+    ]))
 
 (* POST /api/users/{add,role,password,delete}, /api/invites{,/delete}: JSON
    bodies; [actor] is who asks (Policy decides what they may do). *)
 let handle_user_action (c : ctx) flow req (actor : who) action =
   let f = json_fields req in
   let auth = c.auth in
+  (* with "workspace" and "access": the account joins that workspace too *)
+  let membership () =
+    match int_of_string_opt (field f "workspace") with
+    | None -> Ok None
+    | Some w ->
+        let* access = access_param f in
+        Ok (Some (WorkspaceId w, access))
+  in
+  let invite () =
+    let* role = role_param f in
+    let* membership = membership () in
+    Option.iter (fun (w, _) -> about w) membership;
+    Auth.create_invite auth actor ~role ?membership ()
+  in
   match action with
   | `Add ->
-    reply flow (let* role = role_param f in
-                Auth.add_user auth actor ~name:(String.trim (field f "name")) ~role ~password:(field f "password")
-                |> Result.map ignore)
-  | `Role     -> reply flow (let* id = id_param f in let* role = role_param f in Auth.set_role auth actor ~id ~role)
-  | `Password -> reply flow (let* id = id_param f in Auth.reset_password auth actor ~id ~password:(field f "password"))
-  | `Delete   -> reply flow (let* id = id_param f in Auth.delete_user auth actor ~id)
+      reply flow
+        (let* role = role_param f in
+         let name = String.trim (field f "name") in
+         Auth.add_user auth actor ~name ~role ~password:(field f "password")
+         |> Result.map ignore)
+  | `Role ->
+      reply flow
+        (let* id = id_param f in
+         let* role = role_param f in
+         Auth.set_role auth actor ~id ~role)
+  | `Password ->
+      reply flow
+        (let* id = id_param f in
+         Auth.reset_password auth actor ~id ~password:(field f "password"))
+  | `Delete ->
+      reply flow
+        (let* id = id_param f in
+         Auth.delete_user auth actor ~id)
   | `Invite ->
-    (* with "workspace" and "access": the account joins that workspace too *)
-    let membership () = match int_of_string_opt (field f "workspace") with
-      | None -> Ok None
-      | Some w -> let* a = access_param f in Ok (Some (WorkspaceId w, a)) in
-    (match (let* role = role_param f in let* membership = membership () in
-            Option.iter (fun (w, _) -> about w) membership;
-            Auth.create_invite auth actor ~role ?membership ()) with
-     | Ok token ->
-       Http_server.write_json flow 200 (Yojson.Basic.to_string
-         (`Assoc [("link", `String ("/invite?token=" ^ token))]))
-     | Error e -> json_error flow 400 e)
-  | `Delete_invite -> reply flow (let* id = id_param f in Auth.delete_invite auth actor ~id)
+      (match invite () with
+       | Ok token ->
+           let link = `Assoc [ ("link", `String ("/invite?token=" ^ token)) ] in
+           Http_server.write_json flow 200 (Yojson.Basic.to_string link)
+       | Error e -> json_error flow 400 e)
+  | `Delete_invite ->
+      reply flow
+        (let* id = id_param f in
+         Auth.delete_invite auth actor ~id)
 
 (* --- Workspaces --- *)
 
-let workspace_param f = match int_of_string_opt (field f "id") with
-  | Some id -> Ok (WorkspaceId id)
-  | None -> Error "missing id"
+let workspace_param f =
+  let* id = id_param f in
+  Ok (WorkspaceId id)
 
 (* Run [k] if [actor] may do [action] (Policy); else 403, saying why. *)
 let if_allowed (c : ctx) flow actor action k =
@@ -686,104 +752,147 @@ let if_allowed (c : ctx) flow actor action k =
    visibility, deleting). *)
 let handle_workspaces (c : ctx) flow (actor : who) =
   let runs w = Policy.allows c.store actor (Policy.Run_workspace w) in
-  let item ((w : Store.workspace), docs) =
+  let deletion_json (w : Store.workspace) =
+    match w.ws_deleted_at with
+    | Some t -> [ ("deleted_at", `Float t); ("purge_at", `Float (t +. Workspace.undo_window)) ]
+    | None -> []
+  in
+  let workspace_json ((w : Store.workspace), docs) =
     let (WorkspaceId id) = w.ws_id in
-    `Assoc ([("id", `Int id); ("name", `String w.ws_name); ("docs", `Int docs);
-             ("legal_hold", `Bool w.ws_legal_hold);
-             ("visibility", `String (Visibility.to_string w.ws_visibility));
-             ("weight", `Int w.ws_weight);
-             ("paused", `Bool w.ws_paused);
-             ("strategy", `String (strategy_name w.ws_strategy));
-             ("delivery", `String (delivery_name w.ws_delivery));
-             ("manageable", `Bool (runs w.ws_id));
-             ("default", `Bool (w.ws_id = default_workspace))]
-            @ match w.ws_deleted_at with
-              | Some t -> [("deleted_at", `Float t); ("purge_at", `Float (t +. Workspace.undo_window))]
-              | None -> []) in
+    `Assoc
+      ([ ("id", `Int id)
+       ; ("name", `String w.ws_name)
+       ; ("docs", `Int docs)
+       ; ("legal_hold", `Bool w.ws_legal_hold)
+       ; ("visibility", `String (Visibility.to_string w.ws_visibility))
+       ; ("weight", `Int w.ws_weight)
+       ; ("paused", `Bool w.ws_paused)
+       ; ("strategy", `String (strategy_name w.ws_strategy))
+       ; ("delivery", `String (delivery_name w.ws_delivery))
+       ; ("manageable", `Bool (runs w.ws_id))
+       ; ("default", `Bool (w.ws_id = default_workspace))
+       ]
+       @ deletion_json w)
+  in
   let seen ((w : Store.workspace), _) =
-    if w.ws_deleted_at = None then Policy.access c.store (Some actor) w.ws_id <> None else runs w.ws_id in
-  Http_server.write_json flow 200 (Yojson.Basic.to_string
-    (`Assoc [("workspaces", `List (List.map item (List.filter seen (Store.all_workspaces c.store))))]))
+    if w.ws_deleted_at = None then Policy.access c.store (Some actor) w.ws_id <> None
+    else runs w.ws_id
+  in
+  let workspaces =
+    Store.all_workspaces c.store
+    |> List.filter seen
+    |> List.map workspace_json
+  in
+  Http_server.write_json flow 200 (Yojson.Basic.to_string (`Assoc [ ("workspaces", `List workspaces) ]))
 
-(* POST /api/workspaces/{add,delete,restore,hold,visibility,weight,pause,strategy,delivery}: JSON bodies,
-   "id" the workspace.  Adding, deleting and restoring start or stop
-   sources: the pipeline does them. *)
+(* POST /api/workspaces/{add,delete,restore,hold,visibility,weight,pause,
+   strategy,delivery}: JSON bodies, "id" the workspace.  Adding, deleting
+   and restoring start or stop sources: the pipeline does them. *)
 let handle_workspace_action (c : ctx) flow req (actor : who) action =
   let f = json_fields req in
-  let on_workspace need k = match workspace_param f with
-    | Error e -> json_error flow 400 e
-    | Ok w -> about w; if_allowed c flow actor (need w) (fun () -> k w) in
   let run w = Policy.Run_workspace w in
-  let pipeline cmd workspace = ask c flow (fun reply -> cmd workspace reply) (reply flow) in
-  match action with
-  | `Add ->
-    if_allowed c flow actor Policy.Create_workspace (fun () ->
-      ask c flow (fun reply -> Types.Create_workspace { name = field f "name"; reply }) (function
-        | Ok (WorkspaceId id as w) ->
+  let on_workspace need k =
+    match workspace_param f with
+    | Error e -> json_error flow 400 e
+    | Ok w ->
+        about w;
+        if_allowed c flow actor (need w) (fun () -> k w)
+  in
+  (* a setting from the body, set if it parses *)
+  let set_setting key parse expected set =
+    on_workspace run (fun w ->
+      reply flow
+        (let* value = parsed_field f key parse expected in
+         set c.store w value))
+  in
+  let pipeline command workspace =
+    ask c flow (fun reply -> command workspace reply) (reply flow)
+  in
+  let create () =
+    let created = function
+      | Ok (WorkspaceId id as w) ->
           about w;
           (* the creator runs it; it was made just now, so this holds *)
-          Option.iter (fun user -> ignore (Workspace.set_member c.store w ~user Access.Manager))
-            (Policy.creator_member actor);
+          Policy.creator_member actor
+          |> Option.iter (fun user -> ignore (Workspace.set_member c.store w ~user Access.Manager));
           Http_server.write_json flow 200 (Printf.sprintf {|{"id":%d}|} id)
-        | Error e -> json_error flow 400 e))
-  | `Delete  -> on_workspace run (pipeline (fun workspace reply -> Types.Delete_workspace { workspace; reply }))
-  | `Restore -> on_workspace run (pipeline (fun workspace reply -> Types.Restore_workspace { workspace; reply }))
+      | Error e ->
+          json_error flow 400 e
+    in
+    ask c flow (fun reply -> Types.Create_workspace { name = field f "name"; reply }) created
+  in
+  match action with
+  | `Add ->
+      if_allowed c flow actor Policy.Create_workspace create
+  | `Delete ->
+      on_workspace run (pipeline (fun workspace reply -> Types.Delete_workspace { workspace; reply }))
+  | `Restore ->
+      on_workspace run (pipeline (fun workspace reply -> Types.Restore_workspace { workspace; reply }))
   | `Visibility ->
-    on_workspace run (fun w -> reply flow (
-      match Visibility.of_string (field f "visibility") with
-      | Some v -> Workspace.set_visibility c.store w v
-      | None -> Error "visibility must be private, internal or public"))
-  | `Pause ->
-    (* its tasks wait, or are taken again: the pipeline's runners look anew *)
-    on_workspace run (fun w -> reply flow (
-      let on = field f "on" = "true" in
-      let r = Workspace.set_paused c.store w on in
-      if r = Ok () && not on && not c.serve_mode then Eio.Stream.add c.ctl.commands Types.Workspace_resumed;
-      r))
-  | `Delivery ->
-    on_workspace run (fun w -> reply flow (
-      match delivery_of_string (field f "delivery") with
-      | Some d -> Workspace.set_delivery c.store w d
-      | None -> Error "delivery must be drip or at_once"))
+      set_setting "visibility" Visibility.of_string "visibility must be private, internal or public"
+        Workspace.set_visibility
   | `Strategy ->
-    on_workspace run (fun w -> reply flow (
-      match strategy_of_string (field f "strategy") with
-      | Some st -> Workspace.set_strategy c.store w st
-      | None -> Error "strategy must be spread, random or synthesis"))
+      set_setting "strategy" strategy_of_string "strategy must be spread, random or synthesis"
+        Workspace.set_strategy
+  | `Delivery ->
+      set_setting "delivery" delivery_of_string "delivery must be drip or at_once"
+        Workspace.set_delivery
+  | `Pause ->
+      (* resumed, its tasks can be taken again: the pipeline's runners look anew *)
+      on_workspace run (fun w ->
+        let on = field f "on" = "true" in
+        let result = Workspace.set_paused c.store w on in
+        if result = Ok () && not on && not c.serve_mode then
+          Eio.Stream.add c.ctl.commands Types.Workspace_resumed;
+        reply flow result)
   | `Weight ->
-    (* the pipeline's turns are the instance's to share out *)
-    on_workspace (fun _ -> Policy.Run_instance) (fun w -> reply flow (
-      match int_of_string_opt (field f "weight") with
-      | Some n -> Workspace.set_weight c.store w n
-      | None -> Error "weight must be a number"))
+      (* the pipeline's turns are the instance's to share out *)
+      on_workspace (fun _ -> Policy.Run_instance) (fun w ->
+        reply flow
+          (let* n = parsed_field f "weight" int_of_string_opt "weight must be a number" in
+           Workspace.set_weight c.store w n))
   | `Hold ->
-    on_workspace (fun _ -> Policy.Hold_workspace) (fun w ->
-      reply flow (Workspace.set_legal_hold c.store w (field f "on" = "true")))
+      on_workspace (fun _ -> Policy.Hold_workspace) (fun w ->
+        reply flow (Workspace.set_legal_hold c.store w (field f "on" = "true")))
 
 (* GET /api/workspaces/members?id= *)
 let handle_members (c : ctx) flow req (actor : who) =
+  let member_json ((u : Store.user), access) =
+    `Assoc
+      [ ("id", `Int u.user_id)
+      ; ("name", `String u.user_name)
+      ; ("access", `String (Access.to_string access))
+      ]
+  in
   match Option.bind (List.assoc_opt "id" req.Http_server.query) int_of_string_opt with
-  | None -> json_error flow 400 "missing id"
+  | None ->
+      json_error flow 400 "missing id"
   | Some id ->
-    let workspace = WorkspaceId id in
-    if_allowed c flow actor (Policy.Run_workspace workspace) (fun () ->
-      Http_server.write_json flow 200 (Yojson.Basic.to_string (`List (List.map (fun ((u : Store.user), a) ->
-        `Assoc [("id", `Int u.user_id); ("name", `String u.user_name);
-                ("access", `String (Access.to_string a))])
-        (Store.members c.store ~workspace)))))
+      let workspace = WorkspaceId id in
+      if_allowed c flow actor (Policy.Run_workspace workspace) (fun () ->
+        let members = List.map member_json (Store.members c.store ~workspace) in
+        Http_server.write_json flow 200 (Yojson.Basic.to_string (`List members)))
 
 (* POST /api/workspaces/members/{set,remove} {id, user, access} *)
 let handle_member_action (c : ctx) flow req (actor : who) action =
   let f = json_fields req in
+  let change workspace user =
+    match action with
+    | `Set ->
+        let* access = access_param f in
+        Workspace.set_member c.store workspace ~user access
+    | `Remove ->
+        Workspace.remove_member c.store workspace ~user
+  in
   match workspace_param f, int_of_string_opt (field f "user") with
-  | Error e, _ -> json_error flow 400 e
-  | _, None -> json_error flow 400 "missing user"
+  | Error e, _ ->
+      json_error flow 400 e
+  | _, None ->
+      json_error flow 400 "missing user"
   | Ok workspace, Some user ->
-    about workspace;
-    if_allowed c flow actor (Policy.Run_workspace workspace) (fun () -> reply flow (
-      match action with
-      | `Set    -> let* a = access_param f in Workspace.set_member c.store workspace ~user a
-      | `Remove -> Workspace.remove_member c.store workspace ~user))
+      about workspace;
+      if_allowed c flow actor (Policy.Run_workspace workspace) (fun () ->
+        reply flow (change workspace user))
 
 let handle_filter_search ~workspace ~store ~filter_cache flow (req : Http_server.request) =
   let q = List.assoc_opt "q" req.query |> Option.value ~default:"" in
@@ -916,35 +1025,64 @@ let handle_static ~env ~web_dir flow path =
    a workspace's entries, for the owner and its managers, or everyone's, for
    the owner; newest first.  As CSV it is an export, and recorded as one. *)
 let handle_audit (c : ctx) flow (req : Http_server.request) (actor : who) =
-  let q k = List.assoc_opt k req.query in
-  let int_q k = Option.bind (q k) int_of_string_opt in
-  let csv = q "format" = Some "csv" in
-  let scope = match q "workspace" with
-    | Some "all" -> Ok (`All, Policy.Run_instance)
-    | Some w -> (match int_of_string_opt w with
-        | Some n -> Ok (`Workspace (WorkspaceId n), Policy.Run_workspace (WorkspaceId n))
-        | None -> Error "workspace must be an id or all")
-    | None -> Error "missing workspace" in
+  let query key = List.assoc_opt key req.query in
+  let int_query key = Option.bind (query key) int_of_string_opt in
+  let as_csv = query "format" = Some "csv" in
+  (* whose entries, and the right that takes *)
+  let scope =
+    match query "workspace" with
+    | Some "all" ->
+        Ok (`All, Policy.Run_instance)
+    | Some w ->
+        (match int_of_string_opt w with
+         | Some n -> Ok (`Workspace (WorkspaceId n), Policy.Run_workspace (WorkspaceId n))
+         | None -> Error "workspace must be an id or all")
+    | None ->
+        Error "missing workspace"
+  in
+  let entry_json (e : Store.audit_entry) =
+    let workspace =
+      match e.au_workspace with
+      | Some (WorkspaceId n, name) -> [ ("workspace", `Int n); ("workspace_name", `String name) ]
+      | None -> []
+    in
+    `Assoc
+      ([ ("id", `Int e.au_id)
+       ; ("at", `Float e.au_at)
+       ; ("actor", `String e.au_actor)
+       ; ("action", `String e.au_action)
+       ; ("target", `String e.au_target)
+       ; ("outcome", `String e.au_outcome)
+       ; ("detail", `String e.au_detail)
+       ]
+       @ workspace)
+  in
+  let export scope entries =
+    let workspace =
+      match scope with
+      | `Workspace w -> Some w
+      | `All -> None
+    in
+    let target = Printf.sprintf "%d entries" (List.length entries) in
+    record c ~who:actor ?workspace ~action:"export the audit log" ~target Audit.Done;
+    Http_server.write_response flow 200 (Audit.csv entries)
+      ~headers:
+        [ ("Content-Type", "text/csv; charset=utf-8")
+        ; ("Content-Disposition", "attachment; filename=\"dwitter-audit.csv\"")
+        ]
+  in
+  let answer scope () =
+    let limit =
+      if as_csv then max_int
+      else min 200 (Option.value ~default:50 (int_query "limit"))
+    in
+    let entries = Store.audit_entries c.store ~scope ?before:(int_query "before") ~limit () in
+    if as_csv then export scope entries
+    else Http_server.write_json flow 200 (Yojson.Basic.to_string (`List (List.map entry_json entries)))
+  in
   match scope with
   | Error e -> json_error flow 400 e
-  | Ok (scope, need) ->
-    if_allowed c flow actor need @@ fun () ->
-    let limit = if csv then max_int else min 200 (Option.value ~default:50 (int_q "limit")) in
-    let entries = Store.audit_entries c.store ~scope ?before:(int_q "before") ~limit () in
-    if csv then begin
-      record c ~who:actor ?workspace:(match scope with `Workspace w -> Some w | `All -> None)
-        ~action:"export the audit log" ~target:(Printf.sprintf "%d entries" (List.length entries)) Audit.Done;
-      Http_server.write_response flow 200 (Audit.csv entries)
-        ~headers:["Content-Type", "text/csv; charset=utf-8";
-                  "Content-Disposition", "attachment; filename=\"dwitter-audit.csv\""]
-    end else
-      Http_server.write_json flow 200 (Yojson.Basic.to_string (`List (List.map (fun (e : Store.audit_entry) ->
-        `Assoc ([("id", `Int e.au_id); ("at", `Float e.au_at); ("actor", `String e.au_actor);
-                 ("action", `String e.au_action); ("target", `String e.au_target);
-                 ("outcome", `String e.au_outcome); ("detail", `String e.au_detail)]
-                @ match e.au_workspace with
-                  | Some (WorkspaceId n, name) -> [("workspace", `Int n); ("workspace_name", `String name)]
-                  | None -> [])) entries)))
+  | Ok (scope, need) -> if_allowed c flow actor need (answer scope)
 
 (* Who may do what:
    - a workspace's feed (its page and read APIs): who may read it — its
@@ -960,59 +1098,101 @@ let handle_audit (c : ctx) flow (req : Http_server.request) (actor : who) =
    /login. *)
 let route ~env (c : ctx) flow (req : Http_server.request) =
   let who = Auth.who c.auth ~session:(get_cookie req "authId") ~bearer:(bearer_token req) in
+  let has_users = Auth.has_users c.auth in
   (* The workspace the request is about: ?workspace=<id>, else the caller's
      own (Policy.home).  Resolved once, here: the guard checks it and the
      handler serves it. *)
-  let workspace = match Option.bind (List.assoc_opt "workspace" req.query) int_of_string_opt with
+  let workspace =
+    match Option.bind (List.assoc_opt "workspace" req.query) int_of_string_opt with
     | Some n -> WorkspaceId n
-    | None -> Policy.home who in
-  let has_users = Auth.has_users c.auth in
-  let deny_api ?(why = "not allowed") () = match who with
+    | None -> Policy.home who
+  in
+  let panel =
+    match who with
+    | Some w when Policy.may_use_panel c.store w -> Some w
+    | _ -> None
+  in
+
+  (* Refusing: an API answers 401 or 403, a page redirects. *)
+  let deny_api ?(why = "not allowed") () =
+    match who with
     | _ when not has_users -> json_error flow 403 "no owner yet: open /admin to set one up"
-    | None   -> json_error flow 401 "sign in first"
-    | Some _ -> json_error flow 403 why in
-  let deny_page () = Http_server.write_redirect flow
-      (if not has_users then "/setup" else if who = None then "/login" else "/") in
-  (* Who may: the guards below run [f] (given the account, for the ones
-     that need it) or refuse. *)
-  let panel = match who with Some w when Policy.may_use_panel c.store w -> Some w | _ -> None in
-  let panel_api      f = match panel with Some w -> f w | None -> deny_api () in
-  let panel_page     f = if panel <> None then f () else deny_page () in
-  let signed_in_api  f = match who with Some w -> f w | None -> deny_api () in
+    | None -> json_error flow 401 "sign in first"
+    | Some _ -> json_error flow 403 why
+  in
+  let deny_page () =
+    let target =
+      if not has_users then "/setup"
+      else if who = None then "/login"
+      else "/"
+    in
+    Http_server.write_redirect flow target
+  in
+
+  (* The guards: each runs [f] (given the account, for those that need it)
+     or refuses. *)
+  let panel_api f =
+    match panel with
+    | Some w -> f w
+    | None -> deny_api ()
+  in
+  let panel_page f = if panel <> None then f () else deny_page () in
+  let signed_in_api f =
+    match who with
+    | Some w -> f w
+    | None -> deny_api ()
+  in
   let signed_in_page f = if who <> None then f () else deny_page () in
-  let instance_api   f = match who with
-    | Some w -> (match Policy.check c.store w Policy.Run_instance with
-        | Ok () -> f ()
-        | Error why -> deny_api ~why ())
-    | None -> deny_api () in
+  let instance_api f =
+    match Option.map (fun w -> Policy.check c.store w Policy.Run_instance) who with
+    | Some (Ok ()) -> f ()
+    | Some (Error why) -> deny_api ~why ()
+    | None -> deny_api ()
+  in
+
   (* [need] access to a workspace: the one asked about, a doc's, an item's *)
-  let allows need ws = match Policy.access c.store who ws with
+  let allows need ws =
+    match Policy.access c.store who ws with
     | Some a -> Access.at_least a need
-    | None -> false in
+    | None -> false
+  in
   let in_ws need ws f =
     about ws;
     if allows need ws then f ()
-    else deny_api ~why:(Printf.sprintf "this needs %s access to the workspace" (Access.to_string need)) () in
+    else deny_api ~why:(Printf.sprintf "this needs %s access to the workspace" (Access.to_string need)) ()
+  in
   let in_workspace need f = in_ws need workspace f in
-  let on_doc need f = match Option.bind (doc_id_param req) (Store.doc_workspace c.store) with
+  let on_doc need f =
+    match Option.bind (doc_id_param req) (Store.doc_workspace c.store) with
     | Some ws -> in_ws need ws f
-    | None -> json_error flow 404 "no such doc" in
+    | None -> json_error flow 404 "no such doc"
+  in
   (* an item one may not read is not found, as if there were none *)
-  let on_item need f = match item_param c.store req with
+  let on_item need f =
+    match item_param c.store req with
     | Some fi when allows Access.Reader fi.fi_workspace -> in_ws need fi.fi_workspace (fun () -> f fi)
-    | _ -> json_error flow 404 "not found" in
+    | _ -> json_error flow 404 "not found"
+  in
+
   let page file = handle_static ~env ~web_dir:c.web_dir flow file in
   (* The feed page, for a workspace one may read; without ?workspace=, the
-     first one may read *)
+     first one may read. *)
   let feed_page () =
+    let named = List.mem_assoc "workspace" req.query in
+    let readable = Policy.workspaces_of c.store who in
     if allows Access.Reader workspace then page "/index.html"
-    else match List.assoc_opt "workspace" req.query, Policy.workspaces_of c.store who, panel, who with
-      | None, (WorkspaceId n, _) :: _, _, _ -> Http_server.write_redirect flow (Printf.sprintf "/?workspace=%d" n)
-      | _, _, _, None -> deny_page ()
-      | _, _, Some _, _ -> Http_server.write_redirect flow "/admin"
-      | _, _, None, Some _ ->
-        Http_server.write_response flow 403
-          "You can't read this workspace. Ask its manager to add you, or sign in as someone else (/logout)." in
+    else
+      match readable, who with
+      | (WorkspaceId n, _) :: _, _ when not named ->
+          Http_server.write_redirect flow (Printf.sprintf "/?workspace=%d" n)
+      | _, None ->
+          deny_page ()
+      | _, Some _ when panel <> None ->
+          Http_server.write_redirect flow "/admin"
+      | _, Some _ ->
+          Http_server.write_response flow 403
+            "You can't read this workspace. Ask its manager to add you, or sign in as someone else (/logout)."
+  in
   let open Access in
   let dispatch () = match req.meth, req.path with
   (* A workspace's feed: for whoever may read it *)
@@ -1099,21 +1279,30 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   (* Every change — any request but a GET — goes in the audit log with how
      it went; signing in, setting up and accepting an invite record their
      own (they answer with a redirect either way). *)
-  let audited = req.meth <> "GET"
-                && not (List.mem req.path ["/api/login"; "/api/setup"; "/api/invite"]) in
+  let audited =
+    req.meth <> "GET"
+    && not (List.mem req.path [ "/api/login"; "/api/setup"; "/api/invite" ])
+  in
+  let record answer subject =
+    let fields = if req.meth = "POST" then json_fields req else [] in
+    let text =
+      if List.mem req.path [ "/api/flag"; "/api/sources/feed" ] then Some (String.trim (req.body ()))
+      else None
+    in
+    Audit.record_request c.store ~who ~req ~subject ~fields ~text answer
+  in
   if not audited then dispatch ()
   else begin
-    let answer = ref (None, None) in
-    Fun.protect (fun () -> answer := Audit.with_subject (fun () -> Http_server.answered dispatch))
-      ~finally:(fun () ->
-        let answer, subject = !answer in
-        (* reading the body to describe the change can fail (the client
-           went away); nothing may escape a [finally] *)
-        try
-          Audit.record_request c.store ~who ~req ~subject answer
-            ~fields:(if req.meth = "POST" then json_fields req else [])
-            ~text:(if List.mem req.path ["/api/flag"; "/api/sources/feed"] then Some (String.trim (req.body ())) else None)
-        with e -> Printf.eprintf "audit: %s %s not recorded: %s\n%!" req.meth req.path (Printexc.to_string e))
+    let outcome = ref (None, None) in
+    let run () = outcome := Audit.with_subject (fun () -> Http_server.answered dispatch) in
+    (* reading the body to describe the change can fail (the client went
+       away); nothing may escape a [finally] *)
+    let record_safely () =
+      let answer, subject = !outcome in
+      try record answer subject with
+      | e -> Printf.eprintf "audit: %s %s not recorded: %s\n%!" req.meth req.path (Printexc.to_string e)
+    in
+    Fun.protect run ~finally:record_safely
   end
 
 (* A failing handler answers 500 with a JSON error instead of dropping the
