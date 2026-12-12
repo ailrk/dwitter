@@ -809,6 +809,58 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
     Ok src.name
   in
 
+  (* Workspaces: created with their inbox watched; deleted, their sources
+     stop and their docs are removed; restored, their inbox and added
+     sources are watched again. *)
+  let refresh_cache_dirs () = Gc.set_cache_dirs s.gc (cache_dirs (Watcher.sources watcher)) in
+  let create_workspace name =
+    let ( let* ) = Result.bind in
+    let* workspace = Workspace.create store ~name in
+    ignore (Watcher.add_source watcher (Source.inbox ~data_dir:cfg.data_dir workspace));
+    log ~log_fn "(admin)" "workspace" ("created: " ^ name);
+    Ok workspace
+  in
+  let delete_workspace workspace =
+    let ( let* ) = Result.bind in
+    let stop (src : Source.t) =
+      if src.workspace = workspace then ignore (Watcher.remove_source watcher ~workspace src.name)
+    in
+    let remove (doc_id, w, hash, _) =
+      if w = workspace then begin
+        ignore (Store.mark_doc_removed store doc_id);
+        Task_queue.remove_doc queue doc_id;
+        Gc.collect s.gc ~doc_id hash
+      end
+    in
+    let* () = Workspace.delete store workspace in
+    (* its sources stop: their docs are removed as when a source goes *)
+    List.iter stop (Watcher.sources watcher);
+    (* and docs no source held any more *)
+    List.iter remove (Store.live_docs store);
+    refresh_cache_dirs ();
+    log ~log_fn "(admin)" "workspace" "deleted: restorable for 7 days, then purged";
+    Ok ()
+  in
+  let restore_workspace workspace =
+    let ( let* ) = Result.bind in
+    let added_source (w, _name, spec) =
+      if w <> workspace then None
+      else
+        Source.of_spec ~env ~data_dir:cfg.data_dir spec
+        |> Result.to_option
+        |> Option.map (fun (src : Source.t) -> { src with workspace })
+    in
+    let* () = Workspace.restore store workspace in
+    (* its inbox and added sources again; their docs come back as their
+       content is found again *)
+    let inbox = Source.inbox ~data_dir:cfg.data_dir workspace in
+    let added = List.filter_map added_source (Store.added_sources store) in
+    List.iter (fun src -> ignore (Watcher.add_source watcher src)) (inbox :: added);
+    refresh_cache_dirs ();
+    log ~log_fn "(admin)" "workspace" "restored";
+    Ok ()
+  in
+
   (* Admin actions, handled as they arrive — independent of the scan tick and
      of pause (pausing stops the runners, not bookkeeping). *)
   let handle_command (cmd : Types.command) =
@@ -835,44 +887,11 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
           Ok ()
         end)
     | Types.Create_workspace { name; reply } ->
-      Eio.Promise.resolve reply (
-        Result.map (fun workspace ->
-          ignore (Watcher.add_source watcher (Source.inbox ~data_dir:cfg.data_dir workspace));
-          log ~log_fn "(admin)" "workspace" ("created: " ^ name);
-          workspace)
-          (Workspace.create store ~name))
+      Eio.Promise.resolve reply (create_workspace name)
     | Types.Delete_workspace { workspace; reply } ->
-      Eio.Promise.resolve reply (
-        Result.map (fun () ->
-          (* its sources stop: their docs are removed as when a source goes *)
-          List.iter (fun (b : Source.t) ->
-            if b.workspace = workspace then ignore (Watcher.remove_source watcher ~workspace b.name))
-            (Watcher.sources watcher);
-          (* and docs no source held any more *)
-          List.iter (fun (doc_id, w, hash, _) ->
-            if w = workspace then begin
-              ignore (Store.mark_doc_removed store doc_id);
-              Task_queue.remove_doc queue doc_id;
-              Gc.collect s.gc ~doc_id hash
-            end) (Store.live_docs store);
-          Gc.set_cache_dirs s.gc (cache_dirs (Watcher.sources watcher));
-          log ~log_fn "(admin)" "workspace" "deleted: restorable for 7 days, then purged")
-          (Workspace.delete store workspace))
+      Eio.Promise.resolve reply (delete_workspace workspace)
     | Types.Restore_workspace { workspace; reply } ->
-      Eio.Promise.resolve reply (
-        Result.map (fun () ->
-          (* its inbox and added sources again; their docs come back as
-             their content is found again *)
-          let added = List.filter_map (fun (w, _, spec) ->
-            if w <> workspace then None
-            else Result.to_option (Source.of_spec ~env ~data_dir:cfg.data_dir spec)
-                 |> Option.map (fun (src : Source.t) -> { src with workspace }))
-            (Store.added_sources store) in
-          List.iter (fun src -> ignore (Watcher.add_source watcher src))
-            (Source.inbox ~data_dir:cfg.data_dir workspace :: added);
-          Gc.set_cache_dirs s.gc (cache_dirs (Watcher.sources watcher));
-          log ~log_fn "(admin)" "workspace" "restored")
-          (Workspace.restore store workspace))
+      Eio.Promise.resolve reply (restore_workspace workspace)
     | Types.Recompile_flagged ->
       List.iter (fun (doc_id, (doc : doc)) ->
         Store.set_needs_recompile store doc_id false;
