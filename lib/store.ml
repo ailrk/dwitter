@@ -215,6 +215,8 @@ let schema =
 type value = Int of int | Text of string | Float of float | Null
 
 let text_opt = function Some s -> Text s | None -> Null
+let int_opt = function Some n -> Int n | None -> Null
+let bool_value b = Int (if b then 1 else 0)
 let ws (WorkspaceId w) = Int w
 
 let fail store sql rc =
@@ -273,6 +275,18 @@ let exists ?args store sql = query_one ?args store sql ignore <> None
 let int_col s i = Sqlite3.column_int s i
 let text_col s i = Sqlite3.column_text s i
 let float_col s i = Sqlite3.column_double s i
+let bool_col s i = int_col s i = 1
+
+(* NULL: None *)
+let int_opt_col s i =
+  match Sqlite3.column s i with
+  | Sqlite3.Data.INT n -> Some (Int64.to_int n)
+  | _ -> None
+
+let float_opt_col s i =
+  match Sqlite3.column s i with
+  | Sqlite3.Data.FLOAT f -> Some f
+  | _ -> None
 
 (* --- Opening --- *)
 
@@ -514,63 +528,72 @@ type workspace = {
   ws_delivery   : delivery;
 }
 
-let workspace_cols = "w.id, w.name, w.deleted_at, w.legal_hold, w.visibility, w.weight, w.paused, w.strategy, w.delivery"
+let workspace_cols =
+  "w.id, w.name, w.deleted_at, w.legal_hold, w.visibility, w.weight, w.paused, w.strategy, w.delivery"
+
 let workspace_row s =
-  { ws_id = WorkspaceId (int_col s 0); ws_name = text_col s 1;
-    ws_deleted_at = (match Sqlite3.column s 2 with Sqlite3.Data.FLOAT f -> Some f | _ -> None);
-    ws_legal_hold = int_col s 3 = 1;
-    ws_visibility = Option.value ~default:Visibility.Private (Visibility.of_string (text_col s 4));
-    ws_weight = int_col s 5; ws_paused = int_col s 6 = 1;
-    ws_strategy = Option.value ~default:Spread (strategy_of_string (text_col s 7));
-    ws_delivery = Option.value ~default:Drip (delivery_of_string (text_col s 8)) }
+  let parsed parse default i = Option.value ~default (parse (text_col s i)) in
+  { ws_id         = WorkspaceId (int_col s 0)
+  ; ws_name       = text_col s 1
+  ; ws_deleted_at = float_opt_col s 2
+  ; ws_legal_hold = bool_col s 3
+  ; ws_visibility = parsed Visibility.of_string Visibility.Private 4
+  ; ws_weight     = int_col s 5
+  ; ws_paused     = bool_col s 6
+  ; ws_strategy   = parsed strategy_of_string Spread 7
+  ; ws_delivery   = parsed delivery_of_string Drip 8
+  }
 
 (* -> the new workspace's id; None if the name is taken (any case). *)
 let add_workspace store ~name =
-  if exists store "SELECT 1 FROM workspaces WHERE name = ?" ~args:[Text name] then None
+  if exists store "SELECT 1 FROM workspaces WHERE name = ?" ~args:[ Text name ] then None
   else begin
     exec store "INSERT INTO workspaces (name, created_at) VALUES (?, ?)"
-      ~args:[Text name; Float (Unix.gettimeofday ())];
+      ~args:[ Text name; Float (Unix.gettimeofday ()) ];
     Some (WorkspaceId (last_id store))
   end
 
 (* Every workspace, deleted ones too, with its number of docs not removed. *)
 let all_workspaces store =
-  query store
-    ("SELECT " ^ workspace_cols ^ {|,
-             (SELECT COUNT(*) FROM docs d WHERE d.workspace_id = w.id AND d.status <> 'removed')
-      FROM workspaces w ORDER BY w.id|})
-    (fun s -> (workspace_row s, int_col s 9))
-
-let get_workspace store w =
-  query_one store ("SELECT " ^ workspace_cols ^ " FROM workspaces w WHERE w.id = ?") ~args:[ws w] workspace_row
-
-let set_weight store w n = exec store "UPDATE workspaces SET weight = ? WHERE id = ?" ~args:[Int n; ws w]
-let set_paused store w on =
-  exec store "UPDATE workspaces SET paused = ? WHERE id = ?" ~args:[Int (if on then 1 else 0); ws w]
-let set_delivery store w d =
-  exec store "UPDATE workspaces SET delivery = ? WHERE id = ?" ~args:[Text (delivery_name d); ws w]
+  let sql =
+    "SELECT " ^ workspace_cols ^ {|,
+       (SELECT COUNT(*) FROM docs d WHERE d.workspace_id = w.id AND d.status <> 'removed')
+     FROM workspaces w ORDER BY w.id|}
+  in
+  query store sql (fun s -> (workspace_row s, int_col s 9))
 
 (* The workspaces not deleted. *)
 let live_workspaces store =
-  query store ("SELECT " ^ workspace_cols ^ " FROM workspaces w WHERE w.deleted_at IS NULL ORDER BY w.id") workspace_row
+  let sql = "SELECT " ^ workspace_cols ^ " FROM workspaces w WHERE w.deleted_at IS NULL ORDER BY w.id" in
+  query store sql workspace_row
 
-let set_strategy store w st =
-  exec store "UPDATE workspaces SET strategy = ? WHERE id = ?" ~args:[Text (strategy_name st); ws w]
+let get_workspace store w =
+  let sql = "SELECT " ^ workspace_cols ^ " FROM workspaces w WHERE w.id = ?" in
+  query_one store sql ~args:[ ws w ] workspace_row
 
-let set_visibility store w v =
-  exec store "UPDATE workspaces SET visibility = ? WHERE id = ?" ~args:[Text (Visibility.to_string v); ws w]
+(* One of a workspace's settings. *)
+let set_workspace_column store w column value =
+  exec store (Printf.sprintf "UPDATE workspaces SET %s = ? WHERE id = ?" column) ~args:[ value; ws w ]
+
+let set_visibility store w v = set_workspace_column store w "visibility" (Text (Visibility.to_string v))
+let set_weight store w n = set_workspace_column store w "weight" (Int n)
+let set_paused store w on = set_workspace_column store w "paused" (bool_value on)
+let set_strategy store w st = set_workspace_column store w "strategy" (Text (strategy_name st))
+let set_delivery store w d = set_workspace_column store w "delivery" (Text (delivery_name d))
+let set_legal_hold store w on = set_workspace_column store w "legal_hold" (bool_value on)
+
+let set_workspace_deleted store w at =
+  let value =
+    match at with
+    | Some t -> Float t
+    | None -> Null
+  in
+  set_workspace_column store w "deleted_at" value
 
 (* The workspace a doc is in. *)
 let doc_workspace store doc_id =
-  query_one store "SELECT workspace_id FROM docs WHERE id = ?" ~args:[Int doc_id]
+  query_one store "SELECT workspace_id FROM docs WHERE id = ?" ~args:[ Int doc_id ]
     (fun s -> WorkspaceId (int_col s 0))
-
-let set_workspace_deleted store w at =
-  exec store "UPDATE workspaces SET deleted_at = ? WHERE id = ?"
-    ~args:[(match at with Some t -> Float t | None -> Null); ws w]
-
-let set_legal_hold store w on =
-  exec store "UPDATE workspaces SET legal_hold = ? WHERE id = ?" ~args:[Int (if on then 1 else 0); ws w]
 
 (* Deleted before [before], and not held. *)
 let workspaces_to_purge store ~before =
@@ -617,9 +640,11 @@ let access_col s i = Option.value ~default:Access.Reader (Access.of_string (text
 
 let user_cols = "id, name, role, created_at"
 let user_of s =
-  { user_id = int_col s 0; user_name = text_col s 1;
-    user_role = role_col s 2;
-    user_created = float_col s 3 }
+  { user_id      = int_col s 0
+  ; user_name    = text_col s 1
+  ; user_role    = role_col s 2
+  ; user_created = float_col s 3
+  }
 
 let list_users store =
   query store ("SELECT " ^ user_cols ^ " FROM users ORDER BY name COLLATE NOCASE") user_of
@@ -669,32 +694,56 @@ type audit_entry = {
 }
 
 let add_audit store (e : audit_entry) =
+  let workspace_id, workspace_name =
+    match e.au_workspace with
+    | Some (w, name) -> (ws w, Text name)
+    | None -> (Null, Null)
+  in
   exec store
     {|INSERT INTO audit (at, actor, actor_id, workspace_id, workspace_name, action, target, outcome, detail)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)|}
-    ~args:[Float e.au_at; Text e.au_actor;
-           (match e.au_actor_id with Some i -> Int i | None -> Null);
-           (match e.au_workspace with Some (w, _) -> ws w | None -> Null);
-           (match e.au_workspace with Some (_, n) -> Text n | None -> Null);
-           Text e.au_action; Text e.au_target; Text e.au_outcome; Text e.au_detail]
+    ~args:
+      [ Float e.au_at
+      ; Text e.au_actor
+      ; int_opt e.au_actor_id
+      ; workspace_id
+      ; workspace_name
+      ; Text e.au_action
+      ; Text e.au_target
+      ; Text e.au_outcome
+      ; Text e.au_detail
+      ]
+
+let audit_row s =
+  { au_id        = int_col s 0
+  ; au_at        = float_col s 1
+  ; au_actor     = text_col s 2
+  ; au_actor_id  = int_opt_col s 3
+  ; au_workspace = int_opt_col s 4 |> Option.map (fun w -> (WorkspaceId w, text_col s 5))
+  ; au_action    = text_col s 6
+  ; au_target    = text_col s 7
+  ; au_outcome   = text_col s 8
+  ; au_detail    = text_col s 9
+  }
 
 (* Newest first, older than entry [before]: a workspace's ([`Workspace]),
    or everything ([`All]). *)
 let audit_entries store ~scope ?before ~limit () =
-  let where, args = match scope with
-    | `All -> "1", []
-    | `Workspace w -> "workspace_id = ?", [ws w] in
-  let where, args = match before with
-    | Some id -> where ^ " AND id < ?", args @ [Int id]
-    | None -> where, args in
-  query store
-    ("SELECT id, at, actor, actor_id, workspace_id, workspace_name, action, target, outcome, detail FROM audit WHERE "
-     ^ where ^ " ORDER BY id DESC LIMIT ?") ~args:(args @ [Int limit])
-    (fun s ->
-      let int_opt i = match Sqlite3.column s i with Sqlite3.Data.INT n -> Some (Int64.to_int n) | _ -> None in
-      { au_id = int_col s 0; au_at = float_col s 1; au_actor = text_col s 2; au_actor_id = int_opt 3;
-        au_workspace = Option.map (fun w -> (WorkspaceId w, text_col s 5)) (int_opt 4);
-        au_action = text_col s 6; au_target = text_col s 7; au_outcome = text_col s 8; au_detail = text_col s 9 })
+  let whose, whose_args =
+    match scope with
+    | `All -> ("1", [])
+    | `Workspace w -> ("workspace_id = ?", [ ws w ])
+  in
+  let older, older_args =
+    match before with
+    | Some id -> (" AND id < ?", [ Int id ])
+    | None -> ("", [])
+  in
+  let sql =
+    "SELECT id, at, actor, actor_id, workspace_id, workspace_name, action, target, outcome, detail"
+    ^ " FROM audit WHERE " ^ whose ^ older ^ " ORDER BY id DESC LIMIT ?"
+  in
+  query store sql ~args:(whose_args @ older_args @ [ Int limit ]) audit_row
 
 (* Entries older than a year, which nobody keeps: -> how many. *)
 let forget_old_audit store =
@@ -705,23 +754,26 @@ let forget_old_audit store =
 
 let membership store ~workspace ~user =
   query_one store "SELECT access FROM memberships WHERE workspace_id = ? AND user_id = ?"
-    ~args:[ws workspace; Int user] (fun s -> access_col s 0)
+    ~args:[ ws workspace; Int user ] (fun s -> access_col s 0)
 
 let set_membership store ~workspace ~user access =
   exec store
     {|INSERT INTO memberships (workspace_id, user_id, access) VALUES (?, ?, ?)
       ON CONFLICT (workspace_id, user_id) DO UPDATE SET access = excluded.access|}
-    ~args:[ws workspace; Int user; Text (Access.to_string access)]
+    ~args:[ ws workspace; Int user; Text (Access.to_string access) ]
 
 let remove_membership store ~workspace ~user =
-  exec store "DELETE FROM memberships WHERE workspace_id = ? AND user_id = ?" ~args:[ws workspace; Int user]
+  exec store "DELETE FROM memberships WHERE workspace_id = ? AND user_id = ?"
+    ~args:[ ws workspace; Int user ]
 
 (* A workspace's members: (user, access), by name. *)
 let members store ~workspace =
-  query store
-    ("SELECT " ^ String.concat ", " (List.map (( ^ ) "u.") ["id"; "name"; "role"; "created_at"])
-     ^ ", m.access FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.workspace_id = ? ORDER BY u.name COLLATE NOCASE")
-    ~args:[ws workspace] (fun s -> (user_of s, access_col s 4))
+  let sql =
+    {|SELECT u.id, u.name, u.role, u.created_at, m.access
+      FROM memberships m JOIN users u ON u.id = m.user_id
+      WHERE m.workspace_id = ? ORDER BY u.name COLLATE NOCASE|}
+  in
+  query store sql ~args:[ ws workspace ] (fun s -> (user_of s, access_col s 4))
 
 type invite = {
   invite_id         : int;
@@ -732,36 +784,49 @@ type invite = {
 }
 
 let invite_cols = "id, role, workspace_id, access, created_at, expires_at"
+
 let invite_of s =
-  { invite_id = int_col s 0; invite_role = role_col s 1;
-    invite_membership = (match Sqlite3.column s 2 with
-      | Sqlite3.Data.INT w -> Some (WorkspaceId (Int64.to_int w), access_col s 3)
-      | _ -> None);
-    invite_created = float_col s 4; invite_expires = float_col s 5 }
+  { invite_id         = int_col s 0
+  ; invite_role       = role_col s 1
+  ; invite_membership = int_opt_col s 2 |> Option.map (fun w -> (WorkspaceId w, access_col s 3))
+  ; invite_created    = float_col s 4
+  ; invite_expires    = float_col s 5
+  }
 
 (* Expired invites are cleared out when a new one is made. *)
 let add_invite store ~token_hash ~role ?membership ~expires_at () =
-  exec store "DELETE FROM invites WHERE expires_at < ?" ~args:[Float (Unix.gettimeofday ())];
+  let now = Unix.gettimeofday () in
+  let workspace_id, access =
+    match membership with
+    | Some (w, a) -> (ws w, Text (Access.to_string a))
+    | None -> (Null, Null)
+  in
+  exec store "DELETE FROM invites WHERE expires_at < ?" ~args:[ Float now ];
   exec store
-    "INSERT INTO invites (token_hash, role, workspace_id, access, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)"
-    ~args:([Text token_hash; Text (Role.to_string role)]
-           @ (match membership with
-              | Some (w, a) -> [ws w; Text (Access.to_string a)]
-              | None -> [Null; Null])
-           @ [Float (Unix.gettimeofday ()); Float expires_at])
+    {|INSERT INTO invites (token_hash, role, workspace_id, access, created_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?)|}
+    ~args:
+      [ Text token_hash
+      ; Text (Role.to_string role)
+      ; workspace_id
+      ; access
+      ; Float now
+      ; Float expires_at
+      ]
 
 (* Unexpired invites, newest first. *)
 let list_invites store =
-  query store ("SELECT " ^ invite_cols ^ " FROM invites WHERE expires_at >= ? ORDER BY created_at DESC")
-    ~args:[Float (Unix.gettimeofday ())] invite_of
+  let sql = "SELECT " ^ invite_cols ^ " FROM invites WHERE expires_at >= ? ORDER BY created_at DESC" in
+  query store sql ~args:[ Float (Unix.gettimeofday ()) ] invite_of
 
 (* The unexpired invite with this token hash. *)
 let find_invite store ~token_hash =
-  query_one store ("SELECT " ^ invite_cols ^ " FROM invites WHERE token_hash = ? AND expires_at >= ?")
-    ~args:[Text token_hash; Float (Unix.gettimeofday ())] invite_of
+  let sql = "SELECT " ^ invite_cols ^ " FROM invites WHERE token_hash = ? AND expires_at >= ?" in
+  query_one store sql ~args:[ Text token_hash; Float (Unix.gettimeofday ()) ] invite_of
 
 let get_invite store id =
-  query_one store ("SELECT " ^ invite_cols ^ " FROM invites WHERE id = ?") ~args:[Int id] invite_of
+  let sql = "SELECT " ^ invite_cols ^ " FROM invites WHERE id = ?" in
+  query_one store sql ~args:[ Int id ] invite_of
 
 let delete_invite store id = exec store "DELETE FROM invites WHERE id = ?" ~args:[Int id]
 
