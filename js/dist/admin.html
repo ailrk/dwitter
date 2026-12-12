@@ -184,7 +184,128 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 .audit-row .why { grid-column: 3; color: var(--warn); }
 .audit-row.refused .what::before { content: "refused · "; color: var(--warn); font-weight: 600; }
 .audit-row.failed  .what::before { content: "failed · ";  color: var(--warn); font-weight: 600; }
-.members { margin: 4px 0 10px 18px; padding-left: 14px; border-left: 2px solid var(--line); }
+.members {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--paper-2);
+  border-radius: 8px;
+}
+
+.ws-list-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ws-card {
+  background: var(--paper-elev);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 16px 18px;
+  transition: border-color 0.15s;
+}
+.ws-card.is-current {
+  border-color: var(--ink);
+}
+.ws-card.is-deleted {
+  opacity: 0.78;
+  border-style: dashed;
+}
+
+.ws-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.ws-card-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ws-card-name {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.ws-pill {
+  font-family: var(--sans);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--paper-2);
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.ws-pill.current { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+.ws-pill.warn    { background: var(--warn-bg); color: var(--warn); border-color: var(--warn-line); }
+.ws-pill.gold    { background: var(--gold-chip); color: var(--gold); border-color: var(--gold-line); }
+
+.ws-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px 12px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.ws-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-family: var(--sans);
+}
+.ws-field label {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.ws-field .src-input {
+  width: 100%;
+}
+
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px 12px;
+  align-items: end;
+}
+.form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-family: var(--sans);
+}
+.form-field label {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.form-field .src-input { width: 100%; }
+
+.members-subhead {
+  font-family: var(--sans);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  color: var(--faint);
+  margin: 12px 0 6px;
+}
+.members-subhead:first-child { margin-top: 0; }
 .src-head { display: flex; align-items: center; gap: 10px; }
 .src-head .stat-label { font-weight: 600; color: var(--ink); }
 
@@ -910,7 +1031,7 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
     </div>
     <div class="stats-section">
       <div class="stats-heading">Workspaces</div>
-      <div id="ws-list"></div>
+      <div id="ws-list" class="ws-list-grid"></div>
     </div>
   </div>
 </div>
@@ -919,16 +1040,25 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   <div class="admin-page">
     <div class="stats-section">
       <div class="stats-heading">Invite someone</div>
-      <div class="src-add-row">
-        <select id="invite-role" class="src-input user-role" title="Their role across this instance"></select>
-        <select id="invite-ws" class="src-input user-role" title="A workspace they join, optional"
-                onchange="inviteWsChanged()"></select>
-        <select id="invite-access" class="src-input user-role" disabled title="What they may do in it">
-          <option>reader</option><option>editor</option><option>manager</option>
-        </select>
+      <div class="form-grid">
+        <div class="form-field">
+          <label for="invite-role">Account role</label>
+          <select id="invite-role" class="src-input" title="Their role across this instance"></select>
+        </div>
+        <div class="form-field">
+          <label for="invite-ws">Workspace (optional)</label>
+          <select id="invite-ws" class="src-input" title="A workspace they join, optional"
+                  onchange="inviteWsChanged()"></select>
+        </div>
+        <div class="form-field">
+          <label for="invite-access">Workspace access</label>
+          <select id="invite-access" class="src-input" disabled title="What they may do in it">
+            <option>reader</option><option>editor</option><option>manager</option>
+          </select>
+        </div>
         <button class="src-btn primary" onclick="createInvite()">Create invite link</button>
       </div>
-      <div id="invite-out" class="src-add-row" style="display:none; margin-top:8px">
+      <div id="invite-out" class="src-add-row" style="display:none; margin-top:10px">
         <input id="invite-link" class="src-input" readonly onclick="this.select()">
         <button class="src-btn" onclick="copyInvite()">Copy</button>
       </div>
@@ -936,11 +1066,20 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
     </div>
     <div class="stats-section">
       <div class="stats-heading">Add a user</div>
-      <form class="src-add-row" onsubmit="addUser(event)">
-        <input id="nu-name" class="src-input" placeholder="name" maxlength="32" required>
-        <select id="nu-role" class="src-input user-role"></select>
-        <input id="nu-pw" class="src-input" type="password" placeholder="temporary password" minlength="8" required>
-        <button class="src-btn primary" type="submit">Add</button>
+      <form class="form-grid" onsubmit="addUser(event)">
+        <div class="form-field">
+          <label for="nu-name">Name</label>
+          <input id="nu-name" class="src-input" placeholder="name" maxlength="32" required>
+        </div>
+        <div class="form-field">
+          <label for="nu-role">Role</label>
+          <select id="nu-role" class="src-input"></select>
+        </div>
+        <div class="form-field">
+          <label for="nu-pw">Temporary password</label>
+          <input id="nu-pw" class="src-input" type="password" placeholder="at least 8 characters" minlength="8" required>
+        </div>
+        <button class="src-btn primary" type="submit">Add user</button>
       </form>
       <div id="user-msg" class="src-msg"></div>
     </div>
@@ -1736,7 +1875,7 @@ async function createInvite() {
 
 function copyInvite() {
   navigator.clipboard.writeText(document.getElementById('invite-link').value)
-    .then(() => setMsg('invite-msg', 'Copied.', 'ok'));
+    .then(() => { setMsg('invite-msg', 'Copied.', 'ok'); toast('Invite link copied', 'ok'); });
 }
 
 
@@ -1751,41 +1890,84 @@ async function loadWorkspaces() {
   fillWorkspaceSelect();
   applyAccess();
   document.getElementById('ws-list').innerHTML = data.workspaces.map(w => {
-    const state = w.deleted_at
-      ? `deleted · restorable until ${esc(new Date(w.purge_at * 1000).toLocaleDateString())}`
-      : `${w.docs} docs`;
-    const actions = !w.manageable ? '' : w.deleted_at
-      ? `<button class="src-btn" onclick="workspaceAction('restore', ${w.id})">restore</button>`
-      : (w.default || w.legal_hold ? '' :
-         `<button class="src-btn danger" onclick="deleteWorkspace(${w.id}, ${esc(JSON.stringify(w.name))})">delete</button>`);
-    const hold = w.default || me.role !== 'owner' ? '' :
-      `<button class="src-btn" title="A held workspace is neither deleted nor purged"
-               onclick="workspaceAction('hold', ${w.id}, ${!w.legal_hold})">${w.legal_hold ? 'release hold' : 'hold'}</button>`;
+    const isCurrent = w.id === workspace;
     const live = w.manageable && !w.deleted_at;
-    const members = live ? `<button class="src-btn" onclick="toggleMembers(${w.id})">members</button>` : '';
-    // who reads it besides its members
-    const visibility = live
-      ? `<select class="src-input user-role" title="Who reads it besides its members"
-                 onchange="setVisibility(${w.id}, this.value)">` +
-        [['private', 'members only'], ['internal', 'all users'], ['public', 'anyone']].map(([v, l]) =>
-          `<option value="${v}"${v === w.visibility ? ' selected' : ''}>${l}</option>`).join('') + '</select>'
-      : `<span class="src-state">${esc(w.visibility)}</span>`;
-    // its share of the pipeline's turns: the owner's to set
-    const weight = me.role === 'owner' && !w.deleted_at
-      ? `<input type="number" class="src-input ws-weight" min="1" max="100" value="${w.weight}"
-               title="Its share of the pipeline's turns against other workspaces (1-100)"
-               onchange="setWeight(${w.id}, this.value)">` : '';
-    return `<div class="stat-row">
-      <span class="stat-label">${esc(w.name)}${w.legal_hold ? ' · on legal hold' : ''}</span>
-      <span class="user-actions"><span class="src-state">${state}</span>${weight}${visibility}${members}${hold}${actions}</span>
-    </div>
-    <div id="members-${w.id}" class="members" style="display:none"></div>`;
+    const pills = [
+      isCurrent ? '<span class="ws-pill current">active</span>' : '',
+      w.deleted_at
+        ? `<span class="ws-pill warn">deleted · restorable until ${esc(new Date(w.purge_at * 1000).toLocaleDateString())}</span>`
+        : `<span class="ws-pill">${w.docs} docs</span>`,
+      w.paused && !w.deleted_at ? '<span class="ws-pill warn">paused</span>' : '',
+      w.legal_hold ? '<span class="ws-pill gold">legal hold</span>' : '',
+    ].filter(Boolean).join('');
+
+    const switchBtn = !w.deleted_at && !isCurrent
+      ? `<button class="src-btn" onclick="switchWorkspace(${w.id})">Switch</button>` : '';
+    const membersBtn = live
+      ? `<button class="src-btn" onclick="toggleMembers(${w.id})">Members</button>` : '';
+    const pauseBtn = live
+      ? `<button class="src-btn" onclick="setWorkspacePaused(${w.id}, ${!w.paused})">${w.paused ? 'Resume' : 'Pause'}</button>` : '';
+    const holdBtn = w.default || me.role !== 'owner' ? '' :
+      `<button class="src-btn" title="A held workspace is neither deleted nor purged"
+               onclick="workspaceAction('hold', ${w.id}, ${!w.legal_hold})">${w.legal_hold ? 'Release hold' : 'Legal hold'}</button>`;
+    const lifecycleBtn = !w.manageable ? '' : w.deleted_at
+      ? `<button class="src-btn primary" onclick="workspaceAction('restore', ${w.id})">Restore</button>`
+      : (w.default || w.legal_hold ? '' :
+         `<button class="src-btn danger" style="margin-left:0" onclick="deleteWorkspace(${w.id}, ${esc(JSON.stringify(w.name))})">Delete</button>`);
+
+    const settingsGrid = live ? `
+      <div class="ws-settings-grid">
+        <div class="ws-field">
+          <label>Visibility</label>
+          <select class="src-input" title="Who reads it besides its members"
+                  onchange="setVisibility(${w.id}, this.value)">
+            ${[['private', 'Members only'], ['internal', 'All signed-in users'], ['public', 'Anyone (public)']].map(([v, l]) =>
+              `<option value="${v}"${v === w.visibility ? ' selected' : ''}>${l}</option>`).join('')}
+          </select>
+        </div>
+        <div class="ws-field">
+          <label>Strategy</label>
+          <select class="src-input" title="Which document goes next"
+                  onchange="setWorkspaceSetting('strategy', ${w.id}, this.value)">
+            ${[['spread', 'Spread'], ['synthesis', 'Synthesis first'], ['random', 'Random']].map(([v, l]) =>
+              `<option value="${v}"${v === w.strategy ? ' selected' : ''}>${l}</option>`).join('')}
+          </select>
+        </div>
+        <div class="ws-field">
+          <label>Delivery</label>
+          <select class="src-input" title="How posts reach its feed"
+                  onchange="setWorkspaceSetting('delivery', ${w.id}, this.value)">
+            ${[['drip', 'Drip (1 / min)'], ['at_once', 'All at once']].map(([v, l]) =>
+              `<option value="${v}"${v === w.delivery ? ' selected' : ''}>${l}</option>`).join('')}
+          </select>
+        </div>
+        ${me.role === 'owner' ? `
+        <div class="ws-field">
+          <label>Pipeline weight (1–100)</label>
+          <input type="number" class="src-input" min="1" max="100" value="${w.weight}"
+                 title="Share of pipeline turns against other workspaces"
+                 onchange="setWeight(${w.id}, this.value)">
+        </div>` : ''}
+      </div>` : `<div class="src-state" style="margin-top:8px">Visibility: ${esc(w.visibility)} · Strategy: ${esc(w.strategy)} · Delivery: ${w.delivery === 'at_once' ? 'all at once' : 'drip'}</div>`;
+
+    return `
+      <div class="ws-card${isCurrent ? ' is-current' : ''}${w.deleted_at ? ' is-deleted' : ''}">
+        <div class="ws-card-head">
+          <div class="ws-card-title">
+            <span class="ws-card-name">${esc(w.name)}</span>
+            ${pills}
+          </div>
+          <div class="user-actions">${switchBtn}${membersBtn}${pauseBtn}${holdBtn}${lifecycleBtn}</div>
+        </div>
+        ${settingsGrid}
+        <div id="members-${w.id}" class="members" style="display:none"></div>
+      </div>`;
   }).join('');
   openMembers.forEach(id => loadMembers(id));
 }
 
-// A workspace's members, for the owner and its managers: what each may do
-// in it, and a way to add an existing account.
+// A workspace's members, for the owner and its managers: existing accounts,
+// plus workspace-scoped invite links (available to workspace managers too).
 const openMembers = new Set();
 
 function toggleMembers(id) {
@@ -1799,34 +1981,106 @@ async function loadMembers(id) {
   const box = document.getElementById('members-' + id);
   if (!box) return;
   box.style.display = '';
-  let members, users;
+  let members, users, invites;
   try {
-    [members, { users }] = await Promise.all([
+    [members, { users, invites }] = await Promise.all([
       fetch('/api/workspaces/members?id=' + id).then(r => r.json()),
       fetch('/api/users').then(r => r.json())]);
   } catch { return; }
   const access = (a, onchange) => `<select class="src-input user-role" onchange="${onchange}">` +
     ['reader', 'editor', 'manager'].map(x => `<option${x === a ? ' selected' : ''}>${x}</option>`).join('') + '</select>';
   const others = users.filter(u => u.role === 'user' && !members.some(m => m.id === u.id));
-  box.innerHTML = members.map(m => `
-    <div class="stat-row">
-      <span class="stat-label">${esc(m.name)}</span>
-      <span class="user-actions">
-        ${access(m.access, `memberAction('set', ${id}, ${m.id}, this.value)`)}
-        <button class="src-btn danger" onclick="memberAction('remove', ${id}, ${m.id})">remove</button>
-      </span>
-    </div>`).join('') + (others.length ? `
-    <div class="stat-row">
-      <span class="user-actions">
+  const wsInvites = (invites || []).filter(i => i.workspace === id);
+
+  box.innerHTML = `
+    <div class="members-subhead">Members</div>
+    ${members.length ? members.map(m => `
+      <div class="stat-row">
+        <span class="stat-label">${esc(m.name)}</span>
+        <span class="user-actions">
+          ${access(m.access, `memberAction('set', ${id}, ${m.id}, this.value)`)}
+          <button class="src-btn danger" style="margin-left:0" onclick="memberAction('remove', ${id}, ${m.id})">Remove</button>
+        </span>
+      </div>`).join('')
+      : '<div class="files-more">No members yet (owners always have access).</div>'}
+    ${others.length ? `
+      <div class="src-add-row" style="margin-top:8px">
         <select id="add-member-${id}" class="src-input user-role">
           ${others.map(u => `<option value="${u.id}">${esc(u.name)}</option>`).join('')}</select>
         <select id="add-access-${id}" class="src-input user-role">
           <option>reader</option><option>editor</option><option>manager</option></select>
         <button class="src-btn" onclick="memberAction('set', ${id},
           Number(document.getElementById('add-member-${id}').value),
-          document.getElementById('add-access-${id}').value)">add</button>
-      </span>
-    </div>` : '') + (members.length ? '' : '<div class="files-more">no members yet: the owner sees every workspace</div>');
+          document.getElementById('add-access-${id}').value)">Add member</button>
+      </div>` : ''}
+    <div class="members-subhead">Invite a new user to this workspace</div>
+    <div class="src-add-row">
+      <select id="ws-invite-access-${id}" class="src-input user-role">
+        <option>reader</option><option>editor</option><option>manager</option>
+      </select>
+      <button class="src-btn" onclick="createWorkspaceInvite(${id})">Create invite link</button>
+    </div>
+    <div id="ws-invite-out-${id}" class="src-add-row" style="display:none; margin-top:8px">
+      <input id="ws-invite-link-${id}" class="src-input" readonly onclick="this.select()">
+      <button class="src-btn" onclick="copyWsInvite(${id})">Copy</button>
+    </div>
+    ${wsInvites.length ? `
+      <div class="members-subhead">Pending workspace invites</div>
+      ${wsInvites.map(i => `
+        <div class="stat-row">
+          <span class="stat-label">${esc(i.access)} · created ${reltime(i.created_at)}</span>
+          <span class="user-actions">
+            <span class="src-state">expires ${esc(new Date(i.expires_at * 1000).toLocaleDateString())}</span>
+            <button class="src-btn danger" style="margin-left:0" onclick="revokeWorkspaceInvite(${id}, ${i.id})">Revoke</button>
+          </span>
+        </div>`).join('')}` : ''}
+  `;
+}
+
+async function createWorkspaceInvite(id) {
+  const access = document.getElementById(`ws-invite-access-${id}`).value;
+  try {
+    const { link } = await postJSON('/api/invites', { role: 'user', workspace: id, access });
+    await loadMembers(id);
+    const out = document.getElementById(`ws-invite-out-${id}`);
+    const inp = document.getElementById(`ws-invite-link-${id}`);
+    if (out && inp) {
+      inp.value = location.origin + link;
+      out.style.display = '';
+    }
+    toast('Invite link created (valid 7 days)', 'ok');
+  } catch (err) {
+    toast(err.message || 'Failed to create invite', 'error');
+  }
+}
+
+function copyWsInvite(id) {
+  const inp = document.getElementById(`ws-invite-link-${id}`);
+  if (inp) navigator.clipboard.writeText(inp.value).then(() => toast('Invite link copied', 'ok'));
+}
+
+async function revokeWorkspaceInvite(wsId, inviteId) {
+  try {
+    await postJSON('/api/invites/delete', { id: inviteId });
+    toast('Invite revoked', 'ok');
+    loadMembers(wsId);
+  } catch (err) { toast(err.message || 'Failed to revoke invite', 'error'); }
+}
+
+async function setWorkspacePaused(id, on) {
+  try {
+    await postJSON('/api/workspaces/pause', { id, on });
+    toast(on ? 'Workspace paused' : 'Workspace resumed', 'ok');
+  } catch (err) { toast(err.message || 'Failed', 'error'); }
+  loadWorkspaces();
+}
+
+async function setWorkspaceSetting(kind, id, value) {
+  try {
+    await postJSON('/api/workspaces/' + kind, { id, [kind]: value });
+    toast(`Updated ${kind}`, 'ok');
+  } catch (err) { toast(err.message || 'Failed', 'error'); }
+  loadWorkspaces();
 }
 
 async function memberAction(action, id, user, access) {
@@ -1895,6 +2149,7 @@ function switchWorkspace(id) {
   if (currentView === 'pipeline') loadPipeline();
   if (currentView === 'sources')  loadSources();
   if (currentView === 'audit')    loadAudit();
+  if (currentView === 'workspaces') loadWorkspaces();
 }
 
 async function createWorkspace(e) {
