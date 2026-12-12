@@ -122,7 +122,7 @@ type ctx = {
   status_cache : status_cache;
   ctl          : Types.pipeline_control;
   get_logs     : unit -> log_entry list;
-  post_now     : unit -> bool;
+  post_now     : workspace_id -> bool;   (* its next queued post, now *)
   serve_mode   : bool;
   web_dir      : string option;   (* None: the copy built into the binary *)
   auth         : Auth.t;
@@ -694,6 +694,7 @@ let handle_workspaces (c : ctx) flow (actor : who) =
              ("weight", `Int w.ws_weight);
              ("paused", `Bool w.ws_paused);
              ("strategy", `String (strategy_name w.ws_strategy));
+             ("delivery", `String (delivery_name w.ws_delivery));
              ("manageable", `Bool (runs w.ws_id));
              ("default", `Bool (w.ws_id = default_workspace))]
             @ match w.ws_deleted_at with
@@ -704,7 +705,7 @@ let handle_workspaces (c : ctx) flow (actor : who) =
   Http_server.write_json flow 200 (Yojson.Basic.to_string
     (`Assoc [("workspaces", `List (List.map item (List.filter seen (Store.all_workspaces c.store))))]))
 
-(* POST /api/workspaces/{add,delete,restore,hold,visibility,weight,pause,strategy}: JSON bodies,
+(* POST /api/workspaces/{add,delete,restore,hold,visibility,weight,pause,strategy,delivery}: JSON bodies,
    "id" the workspace.  Adding, deleting and restoring start or stop
    sources: the pipeline does them. *)
 let handle_workspace_action (c : ctx) flow req (actor : who) action =
@@ -739,6 +740,11 @@ let handle_workspace_action (c : ctx) flow req (actor : who) action =
       let r = Workspace.set_paused c.store w on in
       if r = Ok () && not on && not c.serve_mode then Eio.Stream.add c.ctl.commands Types.Workspace_resumed;
       r))
+  | `Delivery ->
+    on_workspace run (fun w -> reply flow (
+      match delivery_of_string (field f "delivery") with
+      | Some d -> Workspace.set_delivery c.store w d
+      | None -> Error "delivery must be drip or at_once"))
   | `Strategy ->
     on_workspace run (fun w -> reply flow (
       match strategy_of_string (field f "strategy") with
@@ -839,8 +845,8 @@ let handle_flag (c : ctx) ~store flow (req : Http_server.request) =
     else send_command c flow Types.Recompile_flagged
   end
 
-let handle_post_now ~post_now flow =
-  if post_now () then
+let handle_post_now ~workspace (c : ctx) flow =
+  if c.post_now workspace then
     Http_server.write_json flow 200 {|{"ok":true}|}
   else
     Http_server.write_json flow 200 {|{"ok":false,"reason":"empty"}|}
@@ -859,8 +865,8 @@ let handle_paused ~paused flow =
   Http_server.write_json flow 200
     (Printf.sprintf {|{"paused":%b}|} !paused)
 
-let handle_reset_feed ~store flow =
-  Store.reset_feed store;
+let handle_reset_feed ~workspace ~store flow =
+  Store.reset_feed store ~workspace;
   Printf.printf "  *** feed reset ***\n%!";
   Http_server.write_json flow 200 {|{"ok":true}|}
 
@@ -1045,6 +1051,7 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "POST", "/api/workspaces/weight" -> panel_api (fun w -> handle_workspace_action c flow req w `Weight)
   | "POST", "/api/workspaces/pause"  -> panel_api (fun w -> handle_workspace_action c flow req w `Pause)
   | "POST", "/api/workspaces/strategy" -> panel_api (fun w -> handle_workspace_action c flow req w `Strategy)
+  | "POST", "/api/workspaces/delivery" -> panel_api (fun w -> handle_workspace_action c flow req w `Delivery)
   | "GET",  "/api/workspaces/members" -> panel_api (handle_members c flow req)
   | "POST", "/api/workspaces/members/set"    -> panel_api (fun w -> handle_member_action c flow req w `Set)
   | "POST", "/api/workspaces/members/remove" -> panel_api (fun w -> handle_member_action c flow req w `Remove)
@@ -1060,12 +1067,14 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "GET",  "/api/logs"         -> instance_api (fun () -> handle_logs         ~get_logs:c.get_logs flow)
   | "GET",  "/api/leaderboard"  -> instance_api (fun () -> handle_leaderboard  ~status_cache:c.status_cache flow)
   | "GET",  "/api/paused"       -> panel_api (fun _ -> handle_paused        ~paused:c.ctl.paused flow)
-  | "POST", "/api/post"         -> instance_api (fun () -> handle_post_now     ~post_now:c.post_now flow)
+
   | "POST", "/api/pause"        -> instance_api (fun () -> handle_pause        ~paused:c.ctl.paused flow)
   | "POST", "/api/resume"       -> instance_api (fun () -> handle_resume       ~paused:c.ctl.paused flow)
-  | "POST", "/api/reset-feed"   -> instance_api (fun () -> handle_reset_feed   ~store:c.store flow)
+
   | "POST", "/api/retry" when not (List.mem_assoc "id" req.query) -> instance_api (fun () -> handle_retry c flow req)
-  (* A workspace's pipeline: its managers *)
+  (* A workspace's pipeline and feed: its managers *)
+  | "POST", "/api/post"         -> in_workspace Manager (fun () -> handle_post_now ~workspace c flow)
+  | "POST", "/api/reset-feed"   -> in_workspace Manager (fun () -> handle_reset_feed ~workspace ~store:c.store flow)
   | "GET",  "/api/jobs"         -> in_workspace Manager (fun () -> handle_jobs ~workspace ~status_cache:c.status_cache ~llm_active_docs:c.ctl.llm_active_docs ~serve_mode:c.serve_mode flow)
   | "POST", "/api/bump"         -> on_doc Manager (fun () -> handle_boost c flow req Boost.Up)
   | "POST", "/api/drop"         -> on_doc Manager (fun () -> handle_boost c flow req Boost.Down)

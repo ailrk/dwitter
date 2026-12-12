@@ -355,7 +355,7 @@ let () = Eio_main.run @@ fun env ->
     Printf.printf "Serve-only mode: pipeline disabled\n%!";
 
   let log = Pipeline.log ~log_fn:push_log in
-  let post_now () = Poster.post_next ~store ~on_post ~log ~tag:"posted now" in
+  let post_now workspace = Poster.post_next ~store ~on_post ~log ~tag:"posted now" ~workspace in
 
   let ctx = Server.{
     store = server_store; broker; filter_cache; status_cache; ctl;
@@ -367,5 +367,5 @@ let () = Eio_main.run @@ fun env ->
   owner_password_ref := "";
 
   Eio.Fiber.fork ~sw (fun () ->
-    Poster.run ~clock:(Eio.Stdenv.clock env) ~store ~on_post ~log ~interval:60.0 ~burst:1);
+    Poster.run ~clock:(Eio.Stdenv.clock env) ~store ~on_post ~log ~interval:60.0);
   Server.start ~env ~sw ~cfg ctx

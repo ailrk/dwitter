@@ -669,6 +669,78 @@ let feed_contents st =
   List.sort compare (List.map (fun (i : Store.feed_item) -> i.fi_content)
     (Store.get_feed st ~limit:50 ~offset:0 ~item_type:None ~tags:[] ~docs:[] ()))
 
+(* A doc in [w] with [n] dweets queued, not posted: -> the doc's id. *)
+let doc_with_queued st (WorkspaceId k as w) name n =
+  if w <> default_workspace && Store.get_workspace st w = None then
+    ignore (Sqlite3.exec st.Store.db
+              (Printf.sprintf "INSERT INTO workspaces (id, name, created_at) VALUES (%d, 'w%d', 0)" k k));
+  Store.insert_doc st ~workspace:w ~source:"dir:/x" { file_name = name; file_path = "/x/" ^ name; hash = DocHash name };
+  let doc_id = Option.get (Store.get_doc_id st ~workspace:w (DocHash name)) in
+  for i = 1 to n do
+    let poi_id = Option.get (Store.insert_poi_merge st doc_id i (poi (Printf.sprintf "%s fact %d" name i))) in
+    ignore (Store.insert_dweet st ~poi_id ~doc_id
+              { id = 0; content = Printf.sprintf "%s %d" name i; tags = []; source_doc = name;
+                created_at = float_of_int i; diagram = None; doc_position = None })
+  done;
+  doc_id
+
+let delivery_tests = [
+  case "each workspace's queue is its own: next post, finished docs, rewind" (fun () -> with_store (fun st ->
+    let two = WorkspaceId 2 in
+    let a = doc_with_queued st default_workspace "a" 2 in
+    ignore (doc_with_queued st two "b" 2);
+    let c = doc_with_queued st two "c" 3 in
+    let content = Option.map (fun (d : dweet) -> d.content) in
+    check Alcotest.(option string) "Default's next is its own" (Some "a 1")
+      (content (Store.dequeue_spread st ~workspace:default_workspace));
+    check Alcotest.bool "2's next is 2's" true
+      (match content (Store.dequeue_spread st ~workspace:two) with Some s -> s.[0] <> 'a' | None -> false);
+    (* at once: only docs that are done, in the order they were made *)
+    check Alcotest.(list string) "none done yet" []
+      (List.map (fun (d : dweet) -> d.content) (Store.queued_of_done_docs st ~workspace:two));
+    Store.update_doc_status st c Doc_status.Done;
+    Store.update_doc_status st a Doc_status.Done;
+    check Alcotest.(list string) "c's, all of them, in order; not Default's a" ["c 1"; "c 2"; "c 3"]
+      (List.map (fun (d : dweet) -> d.content) (Store.queued_of_done_docs st ~workspace:two));
+    (* rewind: 2's feed starts over, Default's doesn't *)
+    List.iter (fun (d : dweet) -> Store.mark_posted st d.id) (Store.queued_of_done_docs st ~workspace:two);
+    List.iter (fun (d : dweet) -> Store.mark_posted st d.id) (Store.queued_of_done_docs st ~workspace:default_workspace);
+    Store.reset_feed st ~workspace:two;
+    check Alcotest.(list string) "2's posts queued again" ["c 1"; "c 2"; "c 3"]
+      (List.map (fun (d : dweet) -> d.content) (Store.queued_of_done_docs st ~workspace:two));
+    check Alcotest.(list string) "Default's stay posted" []
+      (List.map (fun (d : dweet) -> d.content) (Store.queued_of_done_docs st ~workspace:default_workspace))));
+
+  case "the poster: a finished doc's posts at once; a drip a post a minute, per workspace" (fun () ->
+    with_store (fun st ->
+    let two = WorkspaceId 2 and three = WorkspaceId 3 in
+    ignore (doc_with_queued st default_workspace "a" 3);
+    Store.update_doc_status st (doc_with_queued st two "c" 3) Doc_status.Done;
+    ignore (doc_with_queued st two "d" 2);           (* not done: waits *)
+    ignore (doc_with_queued st three "e" 3);
+    Store.set_delivery st two At_once;
+    let clock = Eio_mock.Clock.make () in
+    let posted = ref [] in
+    let on_post (d : dweet) = posted := d.content :: !posted in
+    (* run the poster until the clock reads [t] (it moves alarm to alarm) *)
+    let until t =
+      while Eio.Time.now clock < t do Eio_mock.Clock.advance clock; for _ = 1 to 5 do Eio.Fiber.yield () done done in
+    let first = function [] -> "" | s :: _ -> String.sub s 0 1 in
+    let by p = List.filter (fun s -> first [s] = p) !posted in
+    Eio.Fiber.first
+      (fun () -> Poster.run ~clock ~store:st ~on_post ~log:(fun _ _ _ -> ()) ~interval:60.)
+      (fun () ->
+        until 5.;
+        check Alcotest.(list string) "at once: c's three, at the first look" ["c 1"; "c 2"; "c 3"] (List.rev !posted);
+        until 60.;   (* the poster looks every 5 s: at 60 a drip seen at 5 still waits *)
+        check Alcotest.int "drips wait their minute" 3 (List.length !posted);
+        until 65.;
+        check Alcotest.(pair int int) "then one each: Default and 3" (1, 1) (List.length (by "a"), List.length (by "e"));
+        until 125.;
+        check Alcotest.(pair int int) "a minute on, one more each" (2, 2) (List.length (by "a"), List.length (by "e"));
+        check Alcotest.int "d, not done, still waits" 0 (List.length (by "d")))));
+]
+
 let workspace_tests = [
   case "deleting: Default never, not under a hold, not twice; restoring" (fun () -> with_store (fun st ->
     let other = WorkspaceId 2 in
@@ -1243,7 +1315,7 @@ let with_router env ~port f =
       store = st; broker; filter_cache = ref None; status_cache = make_status_cache ();
       ctl = { paused = ref false; commands = Eio.Stream.create 16;
               llm_active_docs = ref []; llm_status = ref []; source_status = ref [] };
-      get_logs = (fun () -> []); post_now = (fun () -> false); serve_mode = true; web_dir = None; auth } in
+      get_logs = (fun () -> []); post_now = (fun _ -> false); serve_mode = true; web_dir = None; auth } in
     let base_url = Printf.sprintf "http://127.0.0.1:%d" port in
     let item2 = (List.hd (Store.get_feed st ~workspace:two ~limit:1 ~offset:0 ~item_type:(Some "dweet")
                             ~tags:[] ~docs:[] ())).fi_id in
@@ -1304,6 +1376,12 @@ let access_tests env ~port = [
         check Alcotest.int "cy: not Default's" 403 (post as_cy "/api/workspaces/pause" {|{"id":1,"on":true}|});
         let ws2 = Option.get (Store.get_workspace st (WorkspaceId 2)) in
         check Alcotest.bool "paused, random" true (ws2.ws_paused && ws2.ws_strategy = Random);
+        (* its feed: delivery, "more" and rewind, by its managers *)
+        check Alcotest.int "cy: 2 at once" 200 (post as_cy "/api/workspaces/delivery" {|{"id":2,"delivery":"at_once"}|});
+        check Alcotest.int "cy: 2's next post" 200 (post as_cy "/api/post?workspace=2" "");
+        check Alcotest.int "cy: rewinds 2" 200 (post as_cy "/api/reset-feed?workspace=2" "");
+        check Alcotest.int "cy: not Default's feed" 403 (post as_cy "/api/reset-feed" "");
+        check Alcotest.bool "at once" true ((Option.get (Store.get_workspace st (WorkspaceId 2))).ws_delivery = At_once);
         (* the admin panel: amy (accounts) and cy (runs one), not bob *)
         expect "amy: the panel" 200 as_amy "/admin";
         expect "cy: the panel" 200 as_cy "/admin";
@@ -1538,6 +1616,7 @@ let () =
         "access",   access_tests env ~port:(port + 2);
         "isolation", isolation_tests env ~port:(port + 3);
         "queue",    task_queue_tests;
+        "delivery", delivery_tests;
         "watcher",  watcher env;
         "store",    store;
         "liveness", liveness;

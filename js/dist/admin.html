@@ -630,8 +630,9 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   .pipeline-summary { order: 1; flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   #sort-btn         { order: 2; }
   #strategy-btn     { order: 3; }
-  #ws-pause-btn     { order: 4; }
-  #pause-btn        { order: 5; }
+  #delivery-btn     { order: 4; }
+  #ws-pause-btn     { order: 5; }
+  #pause-btn        { order: 6; }
   #pipeline-search  { order: 5; flex: 0 0 100%; width: 100%; transition: border-color 0.15s; font-size: 16px; }
   #pipeline-search:focus { width: 100%; }
 
@@ -1028,8 +1029,8 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
       <div id="filter-chips"></div>
       <button id="filter-clear" class="filter-clear" style="display:none" onclick="clearFilters()">× clear</button>
       <button class="random-btn" onclick="pickRandom()">random</button>
-      <button id="more-btn" class="more-btn owner-only" onclick="forcePost()">more</button>
-      <button id="rewind-btn" class="more-btn danger owner-only" onclick="confirmResetFeed()" title="Re-queue all posted items from the beginning">rewind</button>
+      <button id="more-btn" class="more-btn manager-only" onclick="forcePost()" title="This workspace's next post, now">more</button>
+      <button id="rewind-btn" class="more-btn danger manager-only" onclick="confirmResetFeed()" title="Queue this workspace's posts again: its feed starts over">rewind</button>
     </div>
     <div id="banner" class="new-banner"></div>
     <div id="random-spotlight" style="display:none"></div>
@@ -1055,6 +1056,8 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
       <button id="removed-btn" class="sort-btn" onclick="toggleRemoved()" style="display:none"
               title="Documents whose source no longer holds them; their posts stay"></button>
       <button id="strategy-btn" class="strategy-btn manager-only" onclick="cycleStrategy()" title="Which of this workspace's documents goes next">spread</button>
+      <button id="delivery-btn" class="strategy-btn manager-only" onclick="toggleDelivery()"
+              title="How this workspace's posts reach its feed: one a minute, or a document's all at once when it is done">drip</button>
       <button id="ws-pause-btn" class="pause-btn running manager-only" onclick="toggleWsPause()" title="This workspace's tasks wait; other workspaces go on">Pause workspace</button>
       <button id="pause-btn" class="pause-btn running owner-only" onclick="togglePause()" title="Every workspace's tasks wait">Pause all</button>
     </div>
@@ -2640,7 +2643,7 @@ const SECTION_LABELS = { 0: 'Running', 1: 'Queued', 2: 'Completed' };
 let serveMode = false;
 
 function setPipelineMode(isServe) {
-  ['sort-btn', 'strategy-btn', 'ws-pause-btn', 'pause-btn', 'pipeline-search'].forEach(id => {
+  ['sort-btn', 'strategy-btn', 'delivery-btn', 'ws-pause-btn', 'pause-btn', 'pipeline-search'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.style.display = isServe ? 'none' : '';
   });
@@ -2717,11 +2720,27 @@ async function loadPipeline() {
       setPauseBtn(state.paused);
       setPauseBtn(!!ws.paused, 'ws-pause-btn');
       setStrategyBtn(ws.strategy || 'spread');
+      setDeliveryBtn(ws.delivery || 'drip');
       renderPipelineJobs(lastJobs);
     }
   } catch {
     document.getElementById('pipeline-summary').textContent = 'Failed to load';
   }
+}
+
+// how this workspace's posts reach its feed
+function setDeliveryBtn(d) {
+  const btn = document.getElementById('delivery-btn');
+  btn.dataset.delivery = d;
+  btn.textContent = d === 'at_once' ? 'all at once' : 'drip';
+}
+
+async function toggleDelivery() {
+  const cur = document.getElementById('delivery-btn').dataset.delivery;
+  const next = cur === 'at_once' ? 'drip' : 'at_once';
+  setDeliveryBtn(next);
+  try { await postJSON('/api/workspaces/delivery', { id: workspace, delivery: next }); }
+  catch { setDeliveryBtn(cur); }
 }
 
 const strategies = ['spread', 'random', 'synthesis'];
@@ -2801,12 +2820,12 @@ async function pickRandom() {
 }
 
 async function confirmResetFeed() {
-  if (!confirm('Re-queue all posted items? The feed will restart from the beginning.')) return;
+  if (!confirm("Queue this workspace's posts again? Its feed starts over from the beginning.")) return;
   const btn = document.getElementById('rewind-btn');
   if (!btn || btn.disabled) return;
   btn.disabled = true;
   try {
-    await fetch('/api/reset-feed', { method: 'POST' });
+    await fetch(withWs('/api/reset-feed'), { method: 'POST' });
     resetFeed();
   } catch { /* ignore */ }
   setTimeout(() => { btn.disabled = false; }, 1500);
@@ -2875,7 +2894,7 @@ async function forcePost() {
   btn.disabled = true;
   btn.classList.remove('empty');
   try {
-    const res  = await fetch('/api/post', { method: 'POST' });
+    const res  = await fetch(withWs('/api/post'), { method: 'POST' });
     const data = await res.json();
     if (!data.ok) {
       btn.classList.add('empty');

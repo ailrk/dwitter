@@ -23,7 +23,8 @@ let schema = {|
     visibility TEXT    NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'internal', 'public')),
     weight     INTEGER NOT NULL DEFAULT 1 CHECK (weight BETWEEN 1 AND 100),  -- its share of the pipeline's turns
     paused     INTEGER NOT NULL DEFAULT 0,                                   -- 1: its tasks wait
-    strategy   TEXT    NOT NULL DEFAULT 'spread' CHECK (strategy IN ('spread', 'random', 'synthesis'))
+    strategy   TEXT    NOT NULL DEFAULT 'spread' CHECK (strategy IN ('spread', 'random', 'synthesis')),
+    delivery   TEXT    NOT NULL DEFAULT 'drip' CHECK (delivery IN ('drip', 'at_once'))
   );
   INSERT OR IGNORE INTO workspaces (id, name, created_at) VALUES (1, 'Default', unixepoch());
   -- Text extracted from a file, by its content hash: shared by the
@@ -510,16 +511,18 @@ type workspace = {
   ws_weight     : int;
   ws_paused     : bool;
   ws_strategy   : strategy;
+  ws_delivery   : delivery;
 }
 
-let workspace_cols = "w.id, w.name, w.deleted_at, w.legal_hold, w.visibility, w.weight, w.paused, w.strategy"
+let workspace_cols = "w.id, w.name, w.deleted_at, w.legal_hold, w.visibility, w.weight, w.paused, w.strategy, w.delivery"
 let workspace_row s =
   { ws_id = WorkspaceId (int_col s 0); ws_name = text_col s 1;
     ws_deleted_at = (match Sqlite3.column s 2 with Sqlite3.Data.FLOAT f -> Some f | _ -> None);
     ws_legal_hold = int_col s 3 = 1;
     ws_visibility = Option.value ~default:Visibility.Private (Visibility.of_string (text_col s 4));
     ws_weight = int_col s 5; ws_paused = int_col s 6 = 1;
-    ws_strategy = Option.value ~default:Spread (strategy_of_string (text_col s 7)) }
+    ws_strategy = Option.value ~default:Spread (strategy_of_string (text_col s 7));
+    ws_delivery = Option.value ~default:Drip (delivery_of_string (text_col s 8)) }
 
 (* -> the new workspace's id; None if the name is taken (any case). *)
 let add_workspace store ~name =
@@ -536,7 +539,7 @@ let all_workspaces store =
     ("SELECT " ^ workspace_cols ^ {|,
              (SELECT COUNT(*) FROM docs d WHERE d.workspace_id = w.id AND d.status <> 'removed')
       FROM workspaces w ORDER BY w.id|})
-    (fun s -> (workspace_row s, int_col s 8))
+    (fun s -> (workspace_row s, int_col s 9))
 
 let get_workspace store w =
   query_one store ("SELECT " ^ workspace_cols ^ " FROM workspaces w WHERE w.id = ?") ~args:[ws w] workspace_row
@@ -544,6 +547,13 @@ let get_workspace store w =
 let set_weight store w n = exec store "UPDATE workspaces SET weight = ? WHERE id = ?" ~args:[Int n; ws w]
 let set_paused store w on =
   exec store "UPDATE workspaces SET paused = ? WHERE id = ?" ~args:[Int (if on then 1 else 0); ws w]
+let set_delivery store w d =
+  exec store "UPDATE workspaces SET delivery = ? WHERE id = ?" ~args:[Text (delivery_name d); ws w]
+
+(* The workspaces not deleted. *)
+let live_workspaces store =
+  query store ("SELECT " ^ workspace_cols ^ " FROM workspaces w WHERE w.deleted_at IS NULL ORDER BY w.id") workspace_row
+
 let set_strategy store w st =
   exec store "UPDATE workspaces SET strategy = ? WHERE id = ?" ~args:[Text (strategy_name st); ws w]
 
@@ -1319,8 +1329,9 @@ let live_synthesis =
   {|NOT EXISTS (SELECT 1 FROM json_each(s.source_doc_ids) j JOIN docs dd ON dd.id = j.value
                 JOIN workspaces w ON w.id = dd.workspace_id WHERE w.deleted_at IS NOT NULL)|}
 
-(* The next dweet to post: from the doc posted from least recently. *)
-let dequeue_spread store =
+(* A workspace's next dweet to post: from its doc posted from least
+   recently. *)
+let dequeue_spread store ~workspace =
   query_one store ({|
     WITH last_posted AS (
       SELECT doc_id, MAX(posted_at) AS last_at
@@ -1331,17 +1342,31 @@ let dequeue_spread store =
     FROM dweets d
     JOIN docs dc ON dc.id = d.doc_id
     LEFT JOIN last_posted lp ON lp.doc_id = d.doc_id
-    WHERE d.status = 'queued' AND |} ^ live_doc "dc" ^ {|
+    WHERE d.status = 'queued' AND dc.workspace_id = ? AND |} ^ live_doc "dc" ^ {|
     ORDER BY COALESCE(lp.last_at, 0) ASC, d.created_at ASC
-    LIMIT 1|}) dweet_of_cols
+    LIMIT 1|}) ~args:[ws workspace] dweet_of_cols
+
+(* A workspace's queued dweets of docs that are done, doc by doc, each
+   doc's in the order they were made. *)
+let queued_of_done_docs store ~workspace =
+  query store
+    {|SELECT d.id, d.content, d.tags, dc.file_name, d.created_at, d.diagram
+      FROM dweets d JOIN docs dc ON dc.id = d.doc_id
+      WHERE d.status = 'queued' AND dc.status = 'done' AND dc.workspace_id = ?
+      ORDER BY dc.id, d.created_at, d.id|}
+    ~args:[ws workspace] dweet_of_cols
 
 let mark_posted store id =
   let now = Unix.gettimeofday () in
   exec store "UPDATE dweets SET status='posted', posted_at=?, created_at=? WHERE id=?"
     ~args:[Float now; Float now; Int id]
 
-let reset_feed store =
-  exec store "UPDATE dweets SET status='queued', posted_at=NULL WHERE status='posted'"
+(* A workspace's posted dweets, queued again: its feed starts over. *)
+let reset_feed store ~workspace =
+  exec store
+    {|UPDATE dweets SET status='queued', posted_at=NULL
+      WHERE status='posted' AND doc_id IN (SELECT id FROM docs WHERE workspace_id = ?)|}
+    ~args:[ws workspace]
 
 (* --- OCR text cache --- *)
 

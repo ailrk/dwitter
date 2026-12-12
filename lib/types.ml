@@ -11,6 +11,11 @@ let strategy_of_string = function
   | "synthesis" -> Some Synthesis
   | _           -> None
 
+type delivery = Drip | At_once
+
+let delivery_name = function Drip -> "drip" | At_once -> "at_once"
+let delivery_of_string = function "drip" -> Some Drip | "at_once" -> Some At_once | _ -> None
+
 type doc_hash = DocHash of string
 
 (* A workspace's id: its own type, so it can't be mixed up with a document

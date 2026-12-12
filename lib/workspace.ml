@@ -71,6 +71,11 @@ let set_strategy store id st =
   let* _ = live store id in
   Ok (Store.set_strategy store id st)
 
+(* How its posts reach its feed. *)
+let set_delivery store id d =
+  let* _ = live store id in
+  Ok (Store.set_delivery store id d)
+
 (* Its share of the pipeline's turns against other workspaces'. *)
 let set_weight store id n =
   let* _ = live store id in

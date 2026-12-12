@@ -23,7 +23,7 @@ type ctx = {
   status_cache : status_cache;
   ctl          : pipeline_control;
   get_logs     : unit -> log_entry list;
-  post_now     : unit -> bool;
+  post_now     : workspace_id -> bool;   (* its next queued post, now *)
   serve_mode   : bool;
   web_dir      : string option;   (* None: the copy built into the binary *)
   auth         : Auth.t;

@@ -5,6 +5,13 @@ type strategy = Spread | Random | Synthesis
 val strategy_name      : strategy -> string
 val strategy_of_string : string -> strategy option
 
+(* How a workspace's posts reach its feed: one at a time, at a steady rate
+   (Drip), or a document's all together once it is done (At_once). *)
+type delivery = Drip | At_once
+
+val delivery_name      : delivery -> string
+val delivery_of_string : string -> delivery option
+
 type doc_hash = DocHash of string
 
 (* A workspace's id: its own type, so it can't be mixed up with a document

@@ -50,6 +50,7 @@ type workspace = {
   ws_weight     : int;            (* its share of the pipeline's turns, 1-100 *)
   ws_paused     : bool;           (* its tasks wait *)
   ws_strategy   : strategy;       (* which of its docs goes next *)
+  ws_delivery   : delivery;       (* how its posts reach its feed *)
 }
 
 val add_workspace         : t -> name:string -> workspace_id option   (* None: name taken *)
@@ -61,6 +62,8 @@ val set_visibility        : t -> workspace_id -> Visibility.t -> unit
 val set_weight            : t -> workspace_id -> int -> unit
 val set_paused            : t -> workspace_id -> bool -> unit
 val set_strategy          : t -> workspace_id -> strategy -> unit
+val set_delivery          : t -> workspace_id -> delivery -> unit
+val live_workspaces       : t -> workspace list   (* not deleted *)
 val doc_workspace         : t -> int -> workspace_id option
 val workspaces_to_purge   : t -> before:float -> workspace_id list   (* deleted before, not held *)
 
@@ -253,9 +256,10 @@ val search_filters :
 val doc_source_names : t -> string list
 
 (* --- Poster (feed posting queue) --- *)
-val dequeue_spread : t -> dweet option
+val dequeue_spread : t -> workspace:workspace_id -> dweet option   (* its next: from its doc posted from least recently *)
+val queued_of_done_docs : t -> workspace:workspace_id -> dweet list  (* of its docs that are done, doc by doc *)
 val mark_posted    : t -> int -> unit
-val reset_feed     : t -> unit
+val reset_feed     : t -> workspace:workspace_id -> unit   (* its posted dweets queued again *)
 
 (* --- OCR text cache --- *)
 val save_doc_text : t -> doc_hash -> string -> string -> unit

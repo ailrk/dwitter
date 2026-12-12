@@ -15,6 +15,7 @@ val set_member     : Store.t -> workspace_id -> user:int -> Access.t -> (unit, s
 val remove_member  : Store.t -> workspace_id -> user:int -> (unit, string) result
 val set_paused     : Store.t -> workspace_id -> bool -> (unit, string) result       (* its tasks wait *)
 val set_strategy   : Store.t -> workspace_id -> strategy -> (unit, string) result   (* which of its docs next *)
+val set_delivery   : Store.t -> workspace_id -> delivery -> (unit, string) result   (* how its posts reach its feed *)
 val set_weight     : Store.t -> workspace_id -> int -> (unit, string) result   (* 1-100: its share of turns *)
 val set_legal_hold : Store.t -> workspace_id -> bool -> (unit, string) result
 

@@ -1,23 +1,45 @@
-(* Publishes queued dweets to the feed: [burst] of them every [interval]
-   seconds, each from the doc that was posted from least recently, so the
-   feed mixes documents.  [on_post] announces a published dweet;
-   [log name tag msg] records it. *)
+(* Publishes queued dweets to each workspace's feed, as the workspace's
+   delivery says: one at a time every [interval] seconds, each from the doc
+   posted from least recently, so the feed mixes documents (Drip); or a
+   doc's all together, once the doc is done (At_once).  [on_post] announces
+   a published dweet; [log name tag msg] records it. *)
 
-(* Publish the next queued dweet, if any. *)
-let post_next ~store ~on_post ~log ~tag =
-  match Store.dequeue_spread store with
+open Types
+
+let publish ~store ~on_post ~log ~tag (d : dweet) =
+  Store.mark_posted store d.id;
+  log d.source_doc tag (Printf.sprintf "dweet %d" d.id);
+  on_post d
+
+let post_next ~store ~on_post ~log ~tag ~workspace =
+  match Store.dequeue_spread store ~workspace with
   | None -> false
-  | Some (d : Types.dweet) ->
-    Store.mark_posted store d.id;
-    log d.source_doc tag (Printf.sprintf "dweet %d" d.id);
-    on_post d;
-    true
+  | Some d -> publish ~store ~on_post ~log ~tag d; true
 
-let run ~clock ~store ~on_post ~log ~interval ~burst =
+(* How often the workspaces are looked at: an At_once doc's posts appear
+   within this of its being done. *)
+let tick = 5.0
+
+let run ~clock ~store ~on_post ~log ~interval =
+  (* when each Drip workspace last posted; one first seen waits [interval] *)
+  let last = Hashtbl.create 8 in
   let rec loop () =
-    Eio.Time.sleep clock interval;
-    let rec post n = n > 0 && post_next ~store ~on_post ~log ~tag:"posted" && post (n - 1) in
-    (try ignore (post burst) with
+    Eio.Time.sleep clock tick;
+    let now = Eio.Time.now clock in
+    (try
+       List.iter (fun (ws : Store.workspace) ->
+         let workspace = ws.ws_id in
+         match ws.ws_delivery with
+         | At_once ->
+           List.iter (publish ~store ~on_post ~log ~tag:"posted") (Store.queued_of_done_docs store ~workspace)
+         | Drip ->
+           match Hashtbl.find_opt last workspace with
+           | None -> Hashtbl.replace last workspace now
+           | Some at when now -. at >= interval ->
+             if post_next ~store ~on_post ~log ~tag:"posted" ~workspace then Hashtbl.replace last workspace now
+           | Some _ -> ())
+         (Store.live_workspaces store)
+     with
      | Eio.Cancel.Cancelled _ as e -> raise e
      | exn -> log "(poster)" "error" (Printexc.to_string exn));
     loop ()
