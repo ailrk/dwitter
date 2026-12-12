@@ -60,32 +60,50 @@ let read_prompt_file path default =
 let min_token_length = 32
 
 let read_api_tokens path =
-  let fail fmt = Printf.ksprintf (fun e -> Printf.eprintf "Error: API tokens file: %s\n%!" e; exit 1) fmt in
-  let parse n line =
-    let workspace w = match int_of_string_opt w with
+  let fail fmt =
+    let stop message =
+      Printf.eprintf "Error: API tokens file: %s\n%!" message;
+      exit 1
+    in
+    Printf.ksprintf stop fmt
+  in
+  let parse (n, line) =
+    let workspace w =
+      match int_of_string_opt w with
       | Some id when id > 0 -> Types.WorkspaceId id
-      | _ -> fail "line %d: %S is not a workspace id" n w in
-    let access a = match Types.Access.of_string a with
+      | _ -> fail "line %d: %S is not a workspace id" n w
+    in
+    let access a =
+      match Types.Access.of_string a with
       | Some a -> a
-      | None -> fail "line %d: %S is not manager, editor or reader" n a in
-    match String.split_on_char ' ' line |> List.filter (fun w -> w <> "") with
-    | [t]       -> (t, (Types.default_workspace, Types.Access.Manager))
-    | [t; w]    -> (t, (workspace w, Types.Access.Manager))
-    | [t; w; a] -> (t, (workspace w, access a))
-    | _ -> fail "line %d: expected <token> [<workspace id> [<access>]]" n in
+      | None -> fail "line %d: %S is not manager, editor or reader" n a
+    in
+    let words = String.split_on_char ' ' line |> List.filter (( <> ) "") in
+    match words with
+    | [ token ] -> (token, (Types.default_workspace, Types.Access.Manager))
+    | [ token; w ] -> (token, (workspace w, Types.Access.Manager))
+    | [ token; w; a ] -> (token, (workspace w, access a))
+    | _ -> fail "line %d: expected <token> [<workspace id> [<access>]]" n
+  in
+  let is_entry (_, line) = line <> "" && line.[0] <> '#' in
+  let long_enough (token, _) =
+    let ok = String.length token >= min_token_length in
+    if not ok then
+      Printf.eprintf "Warning: ignoring API token shorter than %d characters\n%!" min_token_length;
+    ok
+  in
+  let read lines =
+    lines
+    |> List.mapi (fun i line -> (i + 1, String.trim line))
+    |> List.filter is_entry
+    |> List.map parse
+    |> List.filter long_enough
+  in
   if path = "" then []
   else
     match In_channel.with_open_text path In_channel.input_lines with
     | exception Sys_error e -> fail "%s" e
-    | lines ->
-      lines
-      |> List.mapi (fun i l -> (i + 1, String.trim l))
-      |> List.filter (fun (_, l) -> l <> "" && l.[0] <> '#')
-      |> List.map (fun (n, l) -> parse n l)
-      |> List.filter (fun (t, _) ->
-           String.length t >= min_token_length
-           || (Printf.eprintf "Warning: ignoring API token shorter than %d characters\n%!"
-                 min_token_length; false))
+    | lines -> read lines
 
 let parse_lang_map s =
   try
