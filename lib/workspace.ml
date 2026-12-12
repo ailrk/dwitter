@@ -43,6 +43,27 @@ let set_legal_hold store id on =
   let* _ = find store id in
   Ok (Store.set_legal_hold store id on)
 
+(* Not deleted: what members, visibility and invites are about. *)
+let live store id =
+  let* w = find store id in
+  if w.ws_deleted_at <> None then Error "it is deleted" else Ok w
+
+let set_visibility store id v =
+  let* _ = live store id in
+  Ok (Store.set_visibility store id v)
+
+(* Members are users: an owner reaches every workspace already, an account
+   manager none. *)
+let set_member store id ~user access =
+  let* _ = live store id in
+  match Store.get_user store user with
+  | None -> Error "no such user"
+  | Some u when u.user_role <> Role.User ->
+    Error "only users are members: an owner sees every workspace, an account manager none"
+  | Some _ -> Ok (Store.set_membership store ~workspace:id ~user access)
+
+let remove_member store id ~user = Ok (Store.remove_membership store ~workspace:id ~user)
+
 (* Deleted workspaces whose undo window has passed, and that aren't held. *)
 let due_for_purge store =
   Store.workspaces_to_purge store ~before:(Unix.gettimeofday () -. undo_window)

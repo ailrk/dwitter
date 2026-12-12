@@ -1,10 +1,8 @@
-(* Accounts.  A request is from a signed-in account (a session token, which
-   the server keeps in a cookie) or a bot (an API token).  What it may do
-   follows its role across the instance (Types.Role) and its access to each
-   workspace (Types.Access): an owner's is everywhere; a user's comes from
-   its memberships; a bot's token is for one workspace; an account manager
-   has none.  A workspace's visibility lets others read it too.  Nothing here knows HTTP: the server hands in the tokens
-   and turns the results into responses.
+(* Who a request is from, and the accounts: a signed-in account (a session
+   token, which the server keeps in a cookie) or a bot (an API token, for
+   one workspace).  What a caller may do is Policy's; changes to accounts
+   and invites are checked with it here.  Nothing here knows HTTP: the
+   server hands in the tokens and turns the results into responses.
 
    Accounts are kept, hashed, in the database; --owner-password adds an
    owner stored nowhere.  Until there is an owner, /admin asks for one
@@ -25,18 +23,6 @@ let ct_equal a b =
     let r = ref 0 in
     String.iteri (fun i c -> r := !r lor (Char.code c lxor Char.code b.[i])) a;
     !r = 0
-
-(* Where an account's own access reaches. *)
-type reach =
-  | Everywhere                        (* an owner: manages every workspace *)
-  | Memberships of int                (* a user: its account's memberships *)
-  | Only of (workspace_id * Access.t) (* a bot: its token's workspace *)
-  | Nowhere                           (* an account manager *)
-
-(* Who a request is from.  [account]: the stored account; None for the
-   built-in owner of --owner-password and for bots' API tokens, which are
-   stored nowhere. *)
-type who = { account : int option; name : string; role : Role.t; reach : reach }
 
 type t = {
   store          : Store.t;
@@ -166,87 +152,6 @@ let create_account t ~name ~role ~password ~confirm ~ready =
   | Some id -> Ok { account = Some id; name; role; reach = reach_of id role }
   | None -> Error "that name is taken"
 
-(* --- Access to workspaces --- *)
-
-(* [w]'s own access to [workspace], by its reach.  An account manager has
-   none, even from memberships it had before being made one. *)
-let own_access t (w : who) workspace = match w.reach with
-  | Everywhere -> Some Access.Manager
-  | Memberships user -> Store.membership t.store ~workspace ~user
-  | Only (ws, a) -> if ws = workspace then Some a else None
-  | Nowhere -> None
-
-(* What a request from [who] (None: not signed in) may do in [workspace]:
-   its own access, else what the visibility gives — reading, to anyone if
-   public, to any signed-in user if internal. *)
-let access t (who : who option) workspace =
-  match Option.bind who (fun w -> own_access t w workspace) with
-  | Some a -> Some a
-  | None ->
-    match Store.get_workspace t.store workspace, who with
-    | Some { ws_visibility = Visibility.Public; _ }, _
-    | Some { ws_visibility = Visibility.Internal; _ }, Some { reach = Memberships _; _ } -> Some Access.Reader
-    | _ -> None
-
-let manages t w workspace = own_access t w workspace = Some Access.Manager
-
-(* The workspaces (not deleted) a request from [who] may see, with its
-   access to each. *)
-let workspaces_of t who =
-  List.filter_map (fun (id, _) -> Option.map (fun a -> (id, a)) (access t who id)) (Store.workspaces t.store)
-
-let runs_some t w = List.exists (fun (_, a) -> a = Access.Manager) (workspaces_of t (Some w))
-
-(* The admin panel: whoever manages accounts, or adds to a workspace
-   (an editor's uploads, a manager's sources and pipeline). *)
-let may_use_admin t w =
-  Role.manages_accounts w.role
-  || List.exists (fun (_, a) -> Access.at_least a Access.Editor) (workspaces_of t (Some w))
-
-(* A workspace's members are changed by the owner or its managers — never
-   an account manager, which could otherwise let itself in, nor a bot. *)
-let may_grant t (w : who) workspace =
-  w.role = Role.Owner || (w.account <> None && manages t w workspace)
-
-let workspace_exists t workspace = match Store.get_workspace t.store workspace with
-  | Some { ws_deleted_at = None; _ } -> Ok ()
-  | _ -> Error "no such workspace"
-
-let set_member t actor ~workspace ~user access =
-  if not (may_grant t actor workspace) then
-    Error "only the owner or a manager of this workspace can change its members"
-  else
-    let* () = workspace_exists t workspace in
-    match Store.get_user t.store user with
-    | None -> Error "no such user"
-    | Some u when u.user_role <> Role.User -> Error "only users are members: an owner sees every workspace, an account manager none"
-    | Some _ -> Ok (Store.set_membership t.store ~workspace ~user access)
-
-let remove_member t actor ~workspace ~user =
-  if not (may_grant t actor workspace) then
-    Error "only the owner or a manager of this workspace can change its members"
-  else Ok (Store.remove_membership t.store ~workspace ~user)
-
-(* Workspaces themselves: created by the owner or anyone running one (the
-   creator then runs the new one); deleted or restored by those who may
-   grant its membership; held (legal hold) by the owner only. *)
-let may_create_workspace t w =
-  w.role = Role.Owner || (w.account <> None && runs_some t w)
-
-let created_by t (w : who) workspace =
-  match w.reach with
-  | Memberships user -> Store.set_membership t.store ~workspace ~user Access.Manager
-  | _ -> ()
-
-let set_visibility t actor workspace v =
-  if not (may_grant t actor workspace) then
-    Error "only the owner or a manager of this workspace can change who reads it"
-  else
-    let* () = workspace_exists t workspace in
-    Ok (Store.set_visibility t.store workspace v)
-
-let may_hold (w : who) = w.role = Role.Owner
-
 let login ~clock t ~name ~password =
   if not (has_users t) then Error `No_users
   else
@@ -268,18 +173,16 @@ let setup ~clock t ~code ~name ~password ~confirm =
     else Error "wrong setup code: it is in the log printed when dwitter started") in
   create_account t ~name ~role:Role.Owner ~password ~confirm ~ready:no_owner_yet
 
-(* Accounts are managed downwards (Role.may_manage): [actor] must manage
-   the account's role, and for a change the new role too. *)
-let manage (actor : who) role =
-  if Role.may_manage actor.role role then Ok ()
-  else Error (Printf.sprintf "only an owner can manage %s accounts" (Role.to_string role))
+(* Accounts are managed downwards (Policy): [actor] must manage the
+   account's role, and for a change the new role too. *)
+let manage t (actor : who) role = Policy.check t.store actor (Policy.Manage_accounts role)
 
 let target t id = match Store.get_user t.store id with
   | Some u -> Ok u
   | None -> Error "no such user"
 
 let add_user t actor ~name ~role ~password =
-  let* () = manage actor role in
+  let* () = manage t actor role in
   create_account t ~name ~role ~password ~confirm:password ~ready:(fun () -> Ok ())
 
 (* One's own password, knowing the current one; one's other sessions end. *)
@@ -299,7 +202,7 @@ let change_password ~clock t (w : who) ~session ~current ~password ~confirm =
 (* Someone's password set for them (forgotten); their sessions end. *)
 let reset_password t actor ~id ~password =
   let* u = target t id in
-  let* () = manage actor u.user_role in
+  let* () = manage t actor u.user_role in
   let* () = check_password ~password ~confirm:password in
   Store.set_user_password t.store id (hash_off_loop password);
   end_sessions_of t id;
@@ -311,14 +214,14 @@ let last_owner t (u : Store.user) =
 
 let set_role t actor ~id ~role =
   let* u = target t id in
-  let* () = manage actor u.user_role in
-  let* () = manage actor role in
+  let* () = manage t actor u.user_role in
+  let* () = manage t actor role in
   if role <> Role.Owner && last_owner t u then Error "the last owner can't stop being one"
   else Ok (Store.set_user_role t.store id role)
 
 let delete_user t actor ~id =
   let* u = target t id in
-  let* () = manage actor u.user_role in
+  let* () = manage t actor u.user_role in
   if last_owner t u then Error "the last owner can't be deleted"
   else begin
     Store.delete_user t.store id;
@@ -328,21 +231,15 @@ let delete_user t actor ~id =
 
 (* An invite: a one-time link to create an account with [role] (a user or an
    account manager: an owner is made by promotion), valid a week, and with
-   [membership] a membership of that workspace too.  Who may make one: whoever
-   manages the role's accounts — or, for a user joining a workspace, the
-   owner or that workspace's managers.  Only the token's SHA-256 is stored. *)
+   [membership] a membership of that (live) workspace too.  Who may make or
+   revoke one is Policy's.  Only the token's SHA-256 is stored. *)
 let token_hash token = Digestif.SHA256.(to_hex (digest_string token))
 
-let may_invite t actor ~role ~membership =
-  match membership with
-  | Some (workspace, _) when role = Role.User ->
-    if may_grant t actor workspace then workspace_exists t workspace
-    else Error "only the owner or a manager of this workspace can invite someone into it"
-  | Some _ -> Error "an invite into a workspace is for a user"
-  | None -> manage actor role
-
 let create_invite t actor ~role ?membership () =
-  let* () = may_invite t actor ~role ~membership in
+  let* () = Policy.check t.store actor (Policy.Invite (role, membership)) in
+  let* () = match membership with
+    | Some (workspace, _) -> Result.map ignore (Workspace.live t.store workspace)
+    | None -> Ok () in
   if role = Role.Owner then Error "an owner is made by promotion, not invited"
   else begin
     let token = Util.random_hex 24 in
@@ -355,7 +252,7 @@ let delete_invite t actor ~id =
   match Store.get_invite t.store id with
   | None -> Error "no such invite"
   | Some i ->
-    let* () = may_invite t actor ~role:i.invite_role ~membership:i.invite_membership in
+    let* () = Policy.check t.store actor (Policy.Invite (i.invite_role, i.invite_membership)) in
     Ok (Store.delete_invite t.store id)
 
 (* The invite is looked up once the password is hashed, and used up with

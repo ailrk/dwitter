@@ -507,7 +507,7 @@ type workspace = {
 }
 
 let workspace_cols = "w.id, w.name, w.deleted_at, w.legal_hold, w.visibility"
-let workspace_of s =
+let workspace_row s =
   { ws_id = WorkspaceId (int_col s 0); ws_name = text_col s 1;
     ws_deleted_at = (match Sqlite3.column s 2 with Sqlite3.Data.FLOAT f -> Some f | _ -> None);
     ws_legal_hold = int_col s 3 = 1;
@@ -528,10 +528,10 @@ let all_workspaces store =
     ("SELECT " ^ workspace_cols ^ {|,
              (SELECT COUNT(*) FROM docs d WHERE d.workspace_id = w.id AND d.status <> 'removed')
       FROM workspaces w ORDER BY w.id|})
-    (fun s -> (workspace_of s, int_col s 5))
+    (fun s -> (workspace_row s, int_col s 5))
 
 let get_workspace store w =
-  query_one store ("SELECT " ^ workspace_cols ^ " FROM workspaces w WHERE w.id = ?") ~args:[ws w] workspace_of
+  query_one store ("SELECT " ^ workspace_cols ^ " FROM workspaces w WHERE w.id = ?") ~args:[ws w] workspace_row
 
 let set_visibility store w v =
   exec store "UPDATE workspaces SET visibility = ? WHERE id = ?" ~args:[Text (Visibility.to_string v); ws w]

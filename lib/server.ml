@@ -138,9 +138,15 @@ type ctx = {
 
 (* --- Audit log --- *)
 
+(* The workspace a request turned out to be about, for its audit entry:
+   noted where it is checked ([about]), in a fiber-local slot, like
+   Http_server.answered — so no list of paths has to know it. *)
+let subject_key : workspace_id option ref Eio.Fiber.key = Eio.Fiber.create_key ()
+let about w = Option.iter (fun r -> r := Some w) (Eio.Fiber.get subject_key)
+
 (* An entry: by [who] (or, not signed in, the name someone gave), about
    [workspace] (None: the instance). *)
-let record (c : ctx) ?(who : Auth.who option) ?(actor = "") ?workspace ~action ?(target = "") ?(detail = "")
+let record (c : ctx) ?(who : who option) ?(actor = "") ?workspace ~action ?(target = "") ?(detail = "")
     outcome =
   Store.add_audit c.store {
     au_id = 0; au_at = Unix.gettimeofday ();
@@ -163,10 +169,10 @@ let field fields k = Option.value ~default:"" (List.assoc_opt k fields)
 
 (* Signed in: a session cookie, then on to the admin panel (admins) or
    the feed (readers). *)
-let with_session (auth : Auth.t) flow req (w : Auth.who) =
+let with_session (c : ctx) flow req (w : who) =
   Http_server.write_response flow 302 ""
-    ~headers:[ "Location",   (if Auth.may_use_admin auth w then "/admin" else "/")
-             ; "Set-Cookie", Printf.sprintf "authId=%s; %s" (Auth.start_session auth w) (cookie_attrs req) ]
+    ~headers:[ "Location",   (if Policy.may_use_panel c.store w then "/admin" else "/")
+             ; "Set-Cookie", Printf.sprintf "authId=%s; %s" (Auth.start_session c.auth w) (cookie_attrs req) ]
 
 (* Back to a form page, with the reason it failed for it to show. *)
 let redirect_error flow page msg =
@@ -180,7 +186,7 @@ let handle_login ~env (c : ctx) flow (req : Http_server.request) =
   let f = form_fields req in
   let name = String.trim (field f "name") in
   match Auth.login ~clock:(Eio.Stdenv.clock env) c.auth ~name ~password:(field f "password") with
-  | Ok w             -> record c ~who:w ~action:"sign in" "ok"; with_session c.auth flow req w
+  | Ok w             -> record c ~who:w ~action:"sign in" "ok"; with_session c flow req w
   | Error `No_users  -> Http_server.write_redirect flow "/setup"
   | Error `Wrong     ->
     record c ~actor:name ~action:"sign in" ~detail:"wrong name or password" "refused";
@@ -191,7 +197,7 @@ let handle_setup ~env (c : ctx) flow (req : Http_server.request) =
   let name = String.trim (field f "name") in
   match Auth.setup ~clock:(Eio.Stdenv.clock env) c.auth ~code:(String.trim (field f "code"))
           ~name ~password:(field f "password") ~confirm:(field f "confirm") with
-  | Ok w    -> record c ~who:w ~action:"set up the instance" "ok"; with_session c.auth flow req w
+  | Ok w    -> record c ~who:w ~action:"set up the instance" "ok"; with_session c flow req w
   | Error e ->
     record c ~actor:name ~action:"set up the instance" ~detail:e "refused";
     redirect_error flow "/setup" e
@@ -201,7 +207,7 @@ let handle_accept_invite (c : ctx) flow (req : Http_server.request) =
   let f = form_fields req in
   let token = field f "token" and name = String.trim (field f "name") in
   match Auth.accept_invite c.auth ~token ~name ~password:(field f "password") ~confirm:(field f "confirm") with
-  | Ok w    -> record c ~who:w ~action:"accept an invite" "ok"; with_session c.auth flow req w
+  | Ok w    -> record c ~who:w ~action:"accept an invite" "ok"; with_session c flow req w
   | Error e ->
     record c ~actor:name ~action:"accept an invite" ~detail:e "refused";
     redirect_error flow ("/invite?token=" ^ Util.url_encode token) e
@@ -616,45 +622,47 @@ let id_param f = match int_of_string_opt (field f "id") with
 let ( let* ) = Result.bind
 
 (* GET /api/me: who, what across the instance, and in which workspaces *)
-let handle_me (c : ctx) flow (w : Auth.who) =
+let handle_me (c : ctx) flow (w : who) =
   let names = Store.workspaces c.store in
   let workspaces = List.filter_map (fun (id, access) ->
     Option.map (fun name ->
       let (WorkspaceId n) = id in
       `Assoc [("id", `Int n); ("name", `String name); ("access", `String (Access.to_string access))])
-      (List.assoc_opt id names)) (Auth.workspaces_of c.auth (Some w)) in
+      (List.assoc_opt id names)) (Policy.workspaces_of c.store (Some w)) in
   Http_server.write_json flow 200 (Yojson.Basic.to_string (`Assoc [
     ("name", `String w.name); ("role", `String (Role.to_string w.role));
-    ("admin_panel", `Bool (Auth.may_use_admin c.auth w));
+    ("admin_panel", `Bool (Policy.may_use_panel c.store w));
     ("manages_accounts", `Bool (Role.manages_accounts w.role));
     ("workspaces", `List workspaces);
     (* its password is --owner-password's, not changed here *)
     ("fixed_password", `Bool (w.account = None))]))
 
 (* POST /api/me/password {current, password, confirm} *)
-let handle_change_password ~env (c : ctx) flow req (w : Auth.who) =
+let handle_change_password ~env (c : ctx) flow req (w : who) =
   let f = json_fields req in
   reply flow (Auth.change_password ~clock:(Eio.Stdenv.clock env) c.auth w
                 ~session:(get_cookie req "authId")
                 ~current:(field f "current") ~password:(field f "password") ~confirm:(field f "confirm"))
 
-(* GET /api/users: accounts and pending invites, each with whether [actor]
-   may manage it, and the roles [actor] may give — so the page shows only
-   what it can do (the rules are Role.may_manage's). *)
-let handle_users (c : ctx) flow (actor : Auth.who) =
+(* GET /api/users: accounts, each with whether [actor] may manage it, the
+   pending invites it may revoke, and the roles it may give — so the page
+   shows only what it can do (the rules are Policy's). *)
+let handle_users (c : ctx) flow (actor : who) =
   let may role = `Bool (Role.may_manage actor.role role) in
   let users = List.map (fun (u : Store.user) -> `Assoc [
       ("id", `Int u.user_id); ("name", `String u.user_name);
       ("role", `String (Role.to_string u.user_role)); ("created_at", `Float u.user_created);
       ("manageable", may u.user_role)])
       (Store.list_users c.store) in
-  let invites = List.map (fun (i : Store.invite) -> `Assoc ([
-      ("id", `Int i.invite_id); ("role", `String (Role.to_string i.invite_role));
-      ("created_at", `Float i.invite_created); ("expires_at", `Float i.invite_expires);
-      ("manageable", may i.invite_role)]
-      @ match i.invite_membership with
-        | Some (WorkspaceId w, a) -> [("workspace", `Int w); ("access", `String (Access.to_string a))]
-        | None -> []))
+  (* the invites [actor] could have made, so may revoke: no one else's *)
+  let invites = List.filter_map (fun (i : Store.invite) ->
+      if not (Policy.allows c.store actor (Policy.Invite (i.invite_role, i.invite_membership))) then None
+      else Some (`Assoc ([
+        ("id", `Int i.invite_id); ("role", `String (Role.to_string i.invite_role));
+        ("created_at", `Float i.invite_created); ("expires_at", `Float i.invite_expires)]
+        @ match i.invite_membership with
+          | Some (WorkspaceId w, a) -> [("workspace", `Int w); ("access", `String (Access.to_string a))]
+          | None -> [])))
       (Store.list_invites c.store) in
   let grantable = List.filter (Role.may_manage actor.role) Role.[User; Account_manager; Owner] in
   Http_server.write_json flow 200 (Yojson.Basic.to_string (`Assoc [
@@ -663,8 +671,8 @@ let handle_users (c : ctx) flow (actor : Auth.who) =
     ("owner_password_account", `Bool (Auth.has_builtin_owner c.auth))]))
 
 (* POST /api/users/{add,role,password,delete}, /api/invites{,/delete}: JSON
-   bodies; [actor] is who asks (Auth checks what they may do). *)
-let handle_user_action (c : ctx) flow req (actor : Auth.who) action =
+   bodies; [actor] is who asks (Policy decides what they may do). *)
+let handle_user_action (c : ctx) flow req (actor : who) action =
   let f = json_fields req in
   let auth = c.auth in
   match action with
@@ -681,6 +689,7 @@ let handle_user_action (c : ctx) flow req (actor : Auth.who) action =
       | None -> Ok None
       | Some w -> let* a = access_param f in Ok (Some (WorkspaceId w, a)) in
     (match (let* role = role_param f in let* membership = membership () in
+            Option.iter (fun (w, _) -> about w) membership;
             Auth.create_invite auth actor ~role ?membership ()) with
      | Ok token ->
        Http_server.write_json flow 200 (Yojson.Basic.to_string
@@ -694,80 +703,88 @@ let workspace_param f = match int_of_string_opt (field f "id") with
   | Some id -> Ok (WorkspaceId id)
   | None -> Error "missing id"
 
-(* GET /api/workspaces: the workspaces [actor] may see, deleted ones too
-   (restorable until purge_at) if it manages them; [manageable]: it may
-   change their members, visibility, deletion. *)
-let handle_workspaces (c : ctx) flow (actor : Auth.who) =
+(* Run [k] if [actor] may do [action] (Policy); else 403, saying why. *)
+let if_allowed (c : ctx) flow actor action k =
+  match Policy.check c.store actor action with
+  | Ok () -> k ()
+  | Error e -> json_error flow 403 e
+
+(* GET /api/workspaces: the workspaces [actor] may see, and deleted ones
+   (restorable until purge_at) it runs; [manageable]: it runs it (members,
+   visibility, deleting). *)
+let handle_workspaces (c : ctx) flow (actor : who) =
+  let runs w = Policy.allows c.store actor (Policy.Run_workspace w) in
   let item ((w : Store.workspace), docs) =
     let (WorkspaceId id) = w.ws_id in
     `Assoc ([("id", `Int id); ("name", `String w.ws_name); ("docs", `Int docs);
              ("legal_hold", `Bool w.ws_legal_hold);
              ("visibility", `String (Visibility.to_string w.ws_visibility));
-             ("manageable", `Bool (Auth.may_grant c.auth actor w.ws_id));
+             ("manageable", `Bool (runs w.ws_id));
              ("default", `Bool (w.ws_id = default_workspace))]
             @ match w.ws_deleted_at with
               | Some t -> [("deleted_at", `Float t); ("purge_at", `Float (t +. Workspace.undo_window))]
               | None -> []) in
+  let seen ((w : Store.workspace), _) =
+    if w.ws_deleted_at = None then Policy.access c.store (Some actor) w.ws_id <> None else runs w.ws_id in
   Http_server.write_json flow 200 (Yojson.Basic.to_string
-    (`Assoc [("workspaces", `List (List.map item (List.filter (fun ((w : Store.workspace), _) ->
-       if w.ws_deleted_at = None then Auth.access c.auth (Some actor) w.ws_id <> None
-       else Auth.may_grant c.auth actor w.ws_id) (Store.all_workspaces c.store))))]))
+    (`Assoc [("workspaces", `List (List.map item (List.filter seen (Store.all_workspaces c.store))))]))
 
-(* POST /api/workspaces/{add,delete,restore,hold,visibility}: JSON bodies; [actor] is
-   who asks (Auth says what it may do).  Adding, deleting and restoring
-   start or stop sources: the pipeline does them. *)
-let handle_workspace_action (c : ctx) flow req (actor : Auth.who) action =
+(* POST /api/workspaces/{add,delete,restore,hold,visibility}: JSON bodies,
+   "id" the workspace.  Adding, deleting and restoring start or stop
+   sources: the pipeline does them. *)
+let handle_workspace_action (c : ctx) flow req (actor : who) action =
   let f = json_fields req in
-  let refuse msg = json_error flow 403 msg in
+  let on_workspace need k = match workspace_param f with
+    | Error e -> json_error flow 400 e
+    | Ok w -> about w; if_allowed c flow actor (need w) (fun () -> k w) in
+  let run w = Policy.Run_workspace w in
+  let pipeline cmd workspace = ask c flow (fun reply -> cmd workspace reply) (reply flow) in
   match action with
-  | `Add when not (Auth.may_create_workspace c.auth actor) ->
-    refuse "only the owner or a workspace's manager can create a workspace"
   | `Add ->
-    ask c flow (fun reply -> Types.Create_workspace { name = field f "name"; reply }) (function
-      | Ok (WorkspaceId id as w) ->
-        Auth.created_by c.auth actor w;
-        Http_server.write_json flow 200 (Printf.sprintf {|{"id":%d}|} id)
-      | Error e -> json_error flow 400 e)
-  | (`Delete | `Restore) as a ->
-    (match workspace_param f with
-     | Error e -> json_error flow 400 e
-     | Ok workspace when not (Auth.may_grant c.auth actor workspace) ->
-       refuse "only the owner or a manager of this workspace can delete or restore it"
-     | Ok workspace ->
-       ask c flow (fun reply -> match a with
-           | `Delete  -> Types.Delete_workspace { workspace; reply }
-           | `Restore -> Types.Restore_workspace { workspace; reply })
-         (reply flow))
+    if_allowed c flow actor Policy.Create_workspace (fun () ->
+      ask c flow (fun reply -> Types.Create_workspace { name = field f "name"; reply }) (function
+        | Ok (WorkspaceId id as w) ->
+          about w;
+          (* the creator runs it; it was made just now, so this holds *)
+          Option.iter (fun user -> ignore (Workspace.set_member c.store w ~user Access.Manager))
+            (Policy.creator_member actor);
+          Http_server.write_json flow 200 (Printf.sprintf {|{"id":%d}|} id)
+        | Error e -> json_error flow 400 e))
+  | `Delete  -> on_workspace run (pipeline (fun workspace reply -> Types.Delete_workspace { workspace; reply }))
+  | `Restore -> on_workspace run (pipeline (fun workspace reply -> Types.Restore_workspace { workspace; reply }))
   | `Visibility ->
-    reply flow (let* w = workspace_param f in
-                let* v = match Visibility.of_string (field f "visibility") with
-                  | Some v -> Ok v | None -> Error "visibility must be private, internal or public" in
-                Auth.set_visibility c.auth actor w v)
-  | `Hold when not (Auth.may_hold actor) -> refuse "only the owner can place or lift a legal hold"
+    on_workspace run (fun w -> reply flow (
+      match Visibility.of_string (field f "visibility") with
+      | Some v -> Workspace.set_visibility c.store w v
+      | None -> Error "visibility must be private, internal or public"))
   | `Hold ->
-    reply flow (let* w = workspace_param f in Workspace.set_legal_hold c.store w (field f "on" = "true"))
+    on_workspace (fun _ -> Policy.Hold_workspace) (fun w ->
+      reply flow (Workspace.set_legal_hold c.store w (field f "on" = "true")))
 
 (* GET /api/workspaces/members?id= *)
-let handle_members (c : ctx) flow req (actor : Auth.who) =
-  match int_of_string_opt (Option.value ~default:"" (List.assoc_opt "id" req.Http_server.query)) with
+let handle_members (c : ctx) flow req (actor : who) =
+  match Option.bind (List.assoc_opt "id" req.Http_server.query) int_of_string_opt with
   | None -> json_error flow 400 "missing id"
-  | Some id when not (Auth.may_grant c.auth actor (WorkspaceId id)) ->
-    json_error flow 403 "only the owner or a manager of this workspace can see its members"
   | Some id ->
-    Http_server.write_json flow 200 (Yojson.Basic.to_string (`List (List.map (fun ((u : Store.user), a) ->
-      `Assoc [("id", `Int u.user_id); ("name", `String u.user_name);
-              ("access", `String (Access.to_string a))])
-      (Store.members c.store ~workspace:(WorkspaceId id)))))
+    let workspace = WorkspaceId id in
+    if_allowed c flow actor (Policy.Run_workspace workspace) (fun () ->
+      Http_server.write_json flow 200 (Yojson.Basic.to_string (`List (List.map (fun ((u : Store.user), a) ->
+        `Assoc [("id", `Int u.user_id); ("name", `String u.user_name);
+                ("access", `String (Access.to_string a))])
+        (Store.members c.store ~workspace)))))
 
 (* POST /api/workspaces/members/{set,remove} {id, user, access} *)
-let handle_member_action (c : ctx) flow req (actor : Auth.who) action =
+let handle_member_action (c : ctx) flow req (actor : who) action =
   let f = json_fields req in
-  reply flow (
-    let* workspace = workspace_param f in
-    let* user = match int_of_string_opt (field f "user") with Some u -> Ok u | None -> Error "missing user" in
-    match action with
-    | `Set    -> let* a = access_param f in Auth.set_member c.auth actor ~workspace ~user a
-    | `Remove -> Auth.remove_member c.auth actor ~workspace ~user)
+  match workspace_param f, int_of_string_opt (field f "user") with
+  | Error e, _ -> json_error flow 400 e
+  | _, None -> json_error flow 400 "missing user"
+  | Ok workspace, Some user ->
+    about workspace;
+    if_allowed c flow actor (Policy.Run_workspace workspace) (fun () -> reply flow (
+      match action with
+      | `Set    -> let* a = access_param f in Workspace.set_member c.store workspace ~user a
+      | `Remove -> Workspace.remove_member c.store workspace ~user))
 
 let handle_filter_search ~store ~filter_cache flow (req : Http_server.request) =
   let q = List.assoc_opt "q" req.query |> Option.value ~default:"" in
@@ -916,21 +933,20 @@ let handle_static ~env ~web_dir flow path =
 (* GET /api/audit?workspace=<id>|all[&before=<entry id>][&limit=][&format=csv]:
    a workspace's entries, for the owner and its managers, or everyone's, for
    the owner; newest first.  As CSV it is an export, and recorded as one. *)
-let handle_audit (c : ctx) flow (req : Http_server.request) (actor : Auth.who) =
+let handle_audit (c : ctx) flow (req : Http_server.request) (actor : who) =
   let q k = List.assoc_opt k req.query in
   let int_q k = Option.bind (q k) int_of_string_opt in
   let csv = q "format" = Some "csv" in
   let scope = match q "workspace" with
-    | Some "all" when actor.role = Role.Owner -> Ok `All
-    | Some "all" -> Error (403, "only the owner reads the whole log")
+    | Some "all" -> Ok (`All, Policy.Run_instance)
     | Some w -> (match int_of_string_opt w with
-        | Some n when Auth.may_grant c.auth actor (WorkspaceId n) -> Ok (`Workspace (WorkspaceId n))
-        | Some _ -> Error (403, "only the owner or a manager of this workspace reads its log")
-        | None -> Error (400, "workspace must be an id or all"))
-    | None -> Error (400, "missing workspace") in
+        | Some n -> Ok (`Workspace (WorkspaceId n), Policy.Run_workspace (WorkspaceId n))
+        | None -> Error "workspace must be an id or all")
+    | None -> Error "missing workspace" in
   match scope with
-  | Error (code, e) -> json_error flow code e
-  | Ok scope ->
+  | Error e -> json_error flow 400 e
+  | Ok (scope, need) ->
+    if_allowed c flow actor need @@ fun () ->
     let limit = if csv then max_int else min 200 (Option.value ~default:50 (int_q "limit")) in
     let entries = Store.audit_entries c.store ~scope ?before:(int_q "before") ~limit () in
     let where (e : Store.audit_entry) = Option.map (fun (WorkspaceId n, name) -> (n, name)) e.au_workspace in
@@ -959,15 +975,39 @@ let handle_audit (c : ctx) flow (req : Http_server.request) (actor : Auth.who) =
                   | Some (n, name) -> [("workspace", `Int n); ("workspace_name", `String name)]
                   | None -> [])) entries)))
 
+(* A change's audit entry: by [who], about the workspace its handler
+   noted ([subject]), with how it went ([answer]).  What it was about: the
+   query and the body's fields that name things (never a password), or the
+   text a flag or a feed sends. *)
+let audit_request (c : ctx) ~who ~(req : Http_server.request) ~subject answer =
+  let fields = if req.meth = "POST" then json_fields req else [] in
+  let naming = ["name"; "role"; "id"; "user"; "access"; "workspace"; "on"; "visibility"] in
+  let target = String.concat " " (List.map (fun (k, v) -> k ^ "=" ^ v)
+      (List.filter (fun (k, _) -> k <> "workspace") req.query
+       @ List.filter (fun (k, _) -> List.mem k naming) fields)
+    @ (if List.mem req.path ["/api/flag"; "/api/sources/feed"] then [String.trim (req.body ())] else [])) in
+  let error_of body = match Yojson.Basic.from_string body with
+    | `Assoc kv -> (match List.assoc_opt "error" kv with Some (`String e) -> Some e | _ -> None)
+    | _ -> None
+    | exception Yojson.Json_error _ -> None in
+  let outcome, detail = match answer with
+    | Some (status, _) when status < 400 -> "ok", ""
+    | Some (status, body) ->
+      (if status = 401 || status = 403 then "refused" else "failed"),
+      Option.value ~default:(Util.utf8_prefix body 300) (error_of body)
+    | None -> "failed", "no answer (an internal error)" in
+  record c ?who ?workspace:subject ~action:(req.meth ^ " " ^ req.path)
+    ~target:(Util.utf8_prefix target 500) ~detail outcome
+
 (* Who may do what:
    - a workspace's feed (its page and read APIs): who may read it — its
-     members, and others as its visibility allows (Auth.access);
+     members, and others as its visibility allows (Policy.access);
    - its uploads and flags: its editors; its sources and pipeline: its
      managers;
    - the instance (stats, logs, pausing, strategy): the owner;
    - one's own profile: anyone signed in;
    - the admin panel: whoever manages accounts or edits a workspace;
-     which accounts and members they may change is Auth's.
+     which accounts and members they may change is Policy's.
    Refused: an API answers 401 (sign in) / 403 (not allowed, or no owner
    yet) / 404 (an item not to be seen); a page redirects to /setup or
    /login. *)
@@ -975,7 +1015,7 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   let who = Auth.who c.auth ~session:(get_cookie req "authId") ~bearer:(bearer_token req) in
   (* a bot's token is for one workspace: what it asks about, unless named *)
   let req = match who with
-    | Some { reach = Auth.Only (WorkspaceId n, _); _ } when not (List.mem_assoc "workspace" req.query) ->
+    | Some { reach = Only (WorkspaceId n, _); _ } when not (List.mem_assoc "workspace" req.query) ->
       { req with query = ("workspace", string_of_int n) :: req.query }
     | _ -> req in
   let has_users = Auth.has_users c.auth in
@@ -987,19 +1027,22 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
       (if not has_users then "/setup" else if who = None then "/login" else "/") in
   (* Who may: the guards below run [f] (given the account, for the ones
      that need it) or refuse. *)
-  let admin    = match who with Some w when Auth.may_use_admin c.auth w -> Some w | _ -> None in
-  let admin_api      f = match admin with Some w -> f w | None -> deny_api () in
-  let signed_in_api  f = match who   with Some w -> f w | None -> deny_api () in
-  let guard_page     f = if admin <> None then f () else deny_page () in
+  let panel = match who with Some w when Policy.may_use_panel c.store w -> Some w | _ -> None in
+  let panel_api      f = match panel with Some w -> f w | None -> deny_api () in
+  let panel_page     f = if panel <> None then f () else deny_page () in
+  let signed_in_api  f = match who with Some w -> f w | None -> deny_api () in
   let signed_in_page f = if who <> None then f () else deny_page () in
-  let owner_api      f = match who with
-    | Some { role = Role.Owner; _ } -> f ()
-    | _ -> deny_api ~why:"only the owner runs the instance" () in
+  let instance_api   f = match who with
+    | Some w -> (match Policy.check c.store w Policy.Run_instance with
+        | Ok () -> f ()
+        | Error why -> deny_api ~why ())
+    | None -> deny_api () in
   (* [need] access to a workspace: the one asked about, a doc's, an item's *)
-  let allows need ws = match Auth.access c.auth who ws with
+  let allows need ws = match Policy.access c.store who ws with
     | Some a -> Access.at_least a need
     | None -> false in
   let in_ws need ws f =
+    about ws;
     if allows need ws then f ()
     else deny_api ~why:(Printf.sprintf "this needs %s access to the workspace" (Access.to_string need)) () in
   let in_workspace need f = in_ws need (workspace_of req) f in
@@ -1015,50 +1058,13 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
      first one may read *)
   let feed_page () =
     if allows Access.Reader (workspace_of req) then page "/index.html"
-    else match List.assoc_opt "workspace" req.query, Auth.workspaces_of c.auth who, who with
-      | None, (WorkspaceId n, _) :: _, _ -> Http_server.write_redirect flow (Printf.sprintf "/?workspace=%d" n)
-      | _, _, None -> deny_page ()
-      | _, _, Some w when Auth.may_use_admin c.auth w -> Http_server.write_redirect flow "/admin"
-      | _, _, Some _ ->
+    else match List.assoc_opt "workspace" req.query, Policy.workspaces_of c.store who, panel, who with
+      | None, (WorkspaceId n, _) :: _, _, _ -> Http_server.write_redirect flow (Printf.sprintf "/?workspace=%d" n)
+      | _, _, _, None -> deny_page ()
+      | _, _, Some _, _ -> Http_server.write_redirect flow "/admin"
+      | _, _, None, Some _ ->
         Http_server.write_response flow 403
           "You can't read this workspace. Ask its manager to add you, or sign in as someone else (/logout)." in
-  (* Every change — any request but a GET — goes in the audit log with how
-     it went; signing in, setting up and accepting an invite record their
-     own.  What it was about: the query and the body's fields that name
-     things (never a password), or the text a flag or a feed sends. *)
-  let audited = req.meth <> "GET"
-                && not (List.mem req.path ["/api/login"; "/api/setup"; "/api/invite"]) in
-  let audit_request answer =
-    let fields = if req.meth = "POST" then json_fields req else [] in
-    let int_field k = Option.map (fun n -> WorkspaceId n) (Option.bind (List.assoc_opt k fields) int_of_string_opt) in
-    let json_string k body = match Yojson.Basic.from_string body with
-      | `Assoc kv -> List.assoc_opt k kv
-      | _ -> None
-      | exception Yojson.Json_error _ -> None in
-    let workspace = match Option.bind (List.assoc_opt "workspace" req.query) int_of_string_opt, req.path, answer with
-      | Some n, _, _ -> Some (WorkspaceId n)
-      | None, "/api/workspaces/add", Some (200, body) ->
-        (match json_string "id" body with Some (`Int n) -> Some (WorkspaceId n) | _ -> None)
-      | None, p, _ when String.starts_with ~prefix:"/api/workspaces/" p -> int_field "id"
-      | None, "/api/invites", _ -> int_field "workspace"
-      | None, ("/api/bump" | "/api/drop" | "/api/reset-boost" | "/api/retry"), _ ->
-        Option.bind (doc_id_param req) (Store.doc_workspace c.store)
-      | None, "/api/flag", _ -> Option.map (fun (fi : Store.feed_item) -> fi.fi_workspace) (item_param c.store req)
-      | None, p, _ when String.starts_with ~prefix:"/api/sources/" p -> Some (workspace_of req)
-      | None, _, _ -> None in
-    let naming = ["name"; "role"; "id"; "user"; "access"; "workspace"; "on"; "visibility"] in
-    let target = String.concat " " (List.map (fun (k, v) -> k ^ "=" ^ v)
-        (List.filter (fun (k, _) -> k <> "workspace") req.query
-         @ List.filter (fun (k, _) -> List.mem k naming) fields)
-      @ (if List.mem req.path ["/api/flag"; "/api/sources/feed"] then [String.trim (req.body ())] else [])) in
-    let outcome, detail = match answer with
-      | Some (status, _) when status < 400 -> "ok", ""
-      | Some (status, body) ->
-        (if status = 401 || status = 403 then "refused" else "failed"),
-        (match json_string "error" body with Some (`String e) -> e | _ -> Util.utf8_prefix body 300)
-      | None -> "failed", "no answer (an internal error)" in
-    record c ?who ?workspace ~action:(req.meth ^ " " ^ req.path)
-      ~target:(Util.utf8_prefix target 500) ~detail outcome in
   let open Access in
   let dispatch () = match req.meth, req.path with
   (* A workspace's feed: for whoever may read it *)
@@ -1082,40 +1088,40 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "GET",  "/profile"          -> signed_in_page (fun () -> page "/profile.html")
   | "GET",  "/api/me"           -> signed_in_api (handle_me c flow)
   | "POST", "/api/me/password"  -> signed_in_api (handle_change_password ~env c flow req)
-  (* Accounts, workspaces and their members (Auth says who may change what) *)
-  | "GET",  "/api/users"        -> admin_api (handle_users c flow)
-  | "POST", "/api/users/add"    -> admin_api (fun w -> handle_user_action c flow req w `Add)
-  | "POST", "/api/users/role"   -> admin_api (fun w -> handle_user_action c flow req w `Role)
-  | "POST", "/api/users/password" -> admin_api (fun w -> handle_user_action c flow req w `Password)
-  | "POST", "/api/users/delete" -> admin_api (fun w -> handle_user_action c flow req w `Delete)
-  | "GET",  "/api/workspaces"   -> admin_api (handle_workspaces c flow)
-  | "POST", "/api/workspaces/add"     -> admin_api (fun w -> handle_workspace_action c flow req w `Add)
-  | "POST", "/api/workspaces/delete"  -> admin_api (fun w -> handle_workspace_action c flow req w `Delete)
-  | "POST", "/api/workspaces/restore" -> admin_api (fun w -> handle_workspace_action c flow req w `Restore)
-  | "POST", "/api/workspaces/hold"    -> admin_api (fun w -> handle_workspace_action c flow req w `Hold)
-  | "POST", "/api/workspaces/visibility" -> admin_api (fun w -> handle_workspace_action c flow req w `Visibility)
-  | "GET",  "/api/workspaces/members" -> admin_api (handle_members c flow req)
-  | "POST", "/api/workspaces/members/set"    -> admin_api (fun w -> handle_member_action c flow req w `Set)
-  | "POST", "/api/workspaces/members/remove" -> admin_api (fun w -> handle_member_action c flow req w `Remove)
-  | "POST", "/api/invites"      -> admin_api (fun w -> handle_user_action c flow req w `Invite)
-  | "POST", "/api/invites/delete" -> admin_api (fun w -> handle_user_action c flow req w `Delete_invite)
-  | "GET",  "/api/audit"        -> admin_api (handle_audit c flow req)
+  (* Accounts, workspaces and their members (Policy says who may change what) *)
+  | "GET",  "/api/users"        -> panel_api (handle_users c flow)
+  | "POST", "/api/users/add"    -> panel_api (fun w -> handle_user_action c flow req w `Add)
+  | "POST", "/api/users/role"   -> panel_api (fun w -> handle_user_action c flow req w `Role)
+  | "POST", "/api/users/password" -> panel_api (fun w -> handle_user_action c flow req w `Password)
+  | "POST", "/api/users/delete" -> panel_api (fun w -> handle_user_action c flow req w `Delete)
+  | "GET",  "/api/workspaces"   -> panel_api (handle_workspaces c flow)
+  | "POST", "/api/workspaces/add"     -> panel_api (fun w -> handle_workspace_action c flow req w `Add)
+  | "POST", "/api/workspaces/delete"  -> panel_api (fun w -> handle_workspace_action c flow req w `Delete)
+  | "POST", "/api/workspaces/restore" -> panel_api (fun w -> handle_workspace_action c flow req w `Restore)
+  | "POST", "/api/workspaces/hold"    -> panel_api (fun w -> handle_workspace_action c flow req w `Hold)
+  | "POST", "/api/workspaces/visibility" -> panel_api (fun w -> handle_workspace_action c flow req w `Visibility)
+  | "GET",  "/api/workspaces/members" -> panel_api (handle_members c flow req)
+  | "POST", "/api/workspaces/members/set"    -> panel_api (fun w -> handle_member_action c flow req w `Set)
+  | "POST", "/api/workspaces/members/remove" -> panel_api (fun w -> handle_member_action c flow req w `Remove)
+  | "POST", "/api/invites"      -> panel_api (fun w -> handle_user_action c flow req w `Invite)
+  | "POST", "/api/invites/delete" -> panel_api (fun w -> handle_user_action c flow req w `Delete_invite)
+  | "GET",  "/api/audit"        -> panel_api (handle_audit c flow req)
   (* Admin page *)
-  | "GET",  "/admin"            -> guard_page (fun () -> handle_static ~env ~web_dir:c.web_dir flow "/admin.html")
-  | "GET",  "/admin.html"       -> guard_page (fun () -> handle_static ~env ~web_dir:c.web_dir flow "/admin.html")
+  | "GET",  "/admin"            -> panel_page (fun () -> handle_static ~env ~web_dir:c.web_dir flow "/admin.html")
+  | "GET",  "/admin.html"       -> panel_page (fun () -> handle_static ~env ~web_dir:c.web_dir flow "/admin.html")
   (* The instance: the owner's (reading whether it's paused, or its
      strategy, is for anyone in the admin panel) *)
-  | "GET",  "/api/stats"        -> owner_api (fun () -> handle_stats        ~status_cache:c.status_cache ~llm_status:c.ctl.llm_status ~source_status:c.ctl.source_status flow)
-  | "GET",  "/api/logs"         -> owner_api (fun () -> handle_logs         ~get_logs:c.get_logs flow)
-  | "GET",  "/api/leaderboard"  -> owner_api (fun () -> handle_leaderboard  ~status_cache:c.status_cache flow)
-  | "GET",  "/api/paused"       -> admin_api (fun _ -> handle_paused        ~paused:c.ctl.paused flow)
-  | "POST", "/api/post"         -> owner_api (fun () -> handle_post_now     ~post_now:c.post_now flow)
-  | "POST", "/api/pause"        -> owner_api (fun () -> handle_pause        ~paused:c.ctl.paused flow)
-  | "POST", "/api/resume"       -> owner_api (fun () -> handle_resume       ~paused:c.ctl.paused flow)
-  | "POST", "/api/reset-feed"   -> owner_api (fun () -> handle_reset_feed   ~store:c.store flow)
-  | "GET",  "/api/strategy"     -> admin_api (fun _ -> handle_get_strategy  ~strategy_ref:c.ctl.strategy flow)
-  | "POST", "/api/strategy"     -> owner_api (fun () -> handle_set_strategy ~strategy_ref:c.ctl.strategy flow req)
-  | "POST", "/api/retry" when not (List.mem_assoc "id" req.query) -> owner_api (fun () -> handle_retry c flow req)
+  | "GET",  "/api/stats"        -> instance_api (fun () -> handle_stats        ~status_cache:c.status_cache ~llm_status:c.ctl.llm_status ~source_status:c.ctl.source_status flow)
+  | "GET",  "/api/logs"         -> instance_api (fun () -> handle_logs         ~get_logs:c.get_logs flow)
+  | "GET",  "/api/leaderboard"  -> instance_api (fun () -> handle_leaderboard  ~status_cache:c.status_cache flow)
+  | "GET",  "/api/paused"       -> panel_api (fun _ -> handle_paused        ~paused:c.ctl.paused flow)
+  | "POST", "/api/post"         -> instance_api (fun () -> handle_post_now     ~post_now:c.post_now flow)
+  | "POST", "/api/pause"        -> instance_api (fun () -> handle_pause        ~paused:c.ctl.paused flow)
+  | "POST", "/api/resume"       -> instance_api (fun () -> handle_resume       ~paused:c.ctl.paused flow)
+  | "POST", "/api/reset-feed"   -> instance_api (fun () -> handle_reset_feed   ~store:c.store flow)
+  | "GET",  "/api/strategy"     -> panel_api (fun _ -> handle_get_strategy  ~strategy_ref:c.ctl.strategy flow)
+  | "POST", "/api/strategy"     -> instance_api (fun () -> handle_set_strategy ~strategy_ref:c.ctl.strategy flow req)
+  | "POST", "/api/retry" when not (List.mem_assoc "id" req.query) -> instance_api (fun () -> handle_retry c flow req)
   (* A workspace's pipeline: its managers *)
   | "GET",  "/api/jobs"         -> in_workspace Manager (fun () -> handle_jobs ~status_cache:c.status_cache ~llm_active_docs:c.ctl.llm_active_docs ~serve_mode:c.serve_mode flow req)
   | "POST", "/api/bump"         -> on_doc Manager (fun () -> handle_boost c flow req Boost.Up)
@@ -1138,12 +1144,17 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "GET",  path                -> handle_static       ~env ~web_dir:c.web_dir flow path
   | _,      _                   -> Http_server.write_response flow 405 "Method Not Allowed"
   in
+  (* Every change — any request but a GET — goes in the audit log with how
+     it went; signing in, setting up and accepting an invite record their
+     own (they answer with a redirect either way). *)
+  let audited = req.meth <> "GET"
+                && not (List.mem req.path ["/api/login"; "/api/setup"; "/api/invite"]) in
   if not audited then dispatch ()
   else begin
-    let answer = ref None in
-    Fun.protect (fun () -> answer := Http_server.answered dispatch)
+    let answer = ref None and subject = ref None in
+    Fun.protect (fun () -> answer := Eio.Fiber.with_binding subject_key subject (fun () -> Http_server.answered dispatch))
       ~finally:(fun () ->
-        try audit_request !answer
+        try audit_request c ~who ~req ~subject:!subject !answer
         with e -> Printf.eprintf "audit: %s %s not recorded: %s\n%!" req.meth req.path (Printexc.to_string e))
   end
 

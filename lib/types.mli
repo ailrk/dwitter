@@ -109,6 +109,18 @@ module Access : sig
   val at_least  : t -> t -> bool          (* [at_least have need] *)
 end
 
+(* Where a caller's own access reaches. *)
+type reach =
+  | Everywhere                        (* an owner: manages every workspace *)
+  | Memberships of int                (* a user: its account's memberships *)
+  | Only of (workspace_id * Access.t) (* a bot: its token's workspace *)
+  | Nowhere                           (* an account manager *)
+
+(* Who a request is from.  [account]: the stored account; None for the
+   built-in owner of --owner-password and for a bot's API token, which are
+   stored nowhere. *)
+type who = { account : int option; name : string; role : Role.t; reach : reach }
+
 (* Admin actions, sent by the server and handled by the pipeline as soon as
    they arrive (also while paused). *)
 type command =

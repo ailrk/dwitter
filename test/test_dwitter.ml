@@ -1100,7 +1100,7 @@ let accounts env = [
     let ann = ok (Auth.setup ~clock auth ~code:(Auth.setup_code auth)
                     ~name:"ann" ~password:"password1" ~confirm:"password1") in
     let add role name = ok (Auth.add_user auth ann ~name ~role ~password:"password1") in
-    let id (w : Auth.who) = Option.get w.account in
+    let id (w : who) = Option.get w.account in
     let bob = add Role.Account_manager "bob" in
     let bob_id = id bob and dee = id (add Role.Account_manager "dee") and cy = id (add Role.User "cy") in
     let ann_id = id ann in
@@ -1143,33 +1143,37 @@ let accounts env = [
     let auth = Auth.create ~store:st ~password:"" ~api_tokens:[] in
     let ok = function Ok v -> v | Error e -> Alcotest.fail e in
     let err r = Result.is_error r in
+    (* as the server does it: Policy, then Workspace *)
+    let grant actor workspace user access =
+      Result.bind (Policy.check st actor (Policy.Run_workspace workspace))
+        (fun () -> Workspace.set_member st workspace ~user access) in
     let owner = ok (Auth.setup ~clock auth ~code:(Auth.setup_code auth) ~name:"ann" ~password:"password1" ~confirm:"password1") in
     let add role name = ok (Auth.add_user auth owner ~name ~role ~password:"password1") in
     let am = add Role.Account_manager "amy" and bob = add Role.User "bob" and cy = add Role.User "cy" in
-    let id (w : Auth.who) = Option.get w.account in
+    let id (w : who) = Option.get w.account in
     let one = default_workspace and two = WorkspaceId 2 in
     ignore (Sqlite3.exec st.db "INSERT INTO workspaces (id, name, created_at) VALUES (2, 'Two', 0)");
     (* the owner grants anywhere; an account manager never *)
-    ok (Auth.set_member auth owner ~workspace:one ~user:(id bob) Access.Manager);
+    ok (grant owner one (id bob) Access.Manager);
     check Alcotest.bool "account manager can't grant" true
-      (err (Auth.set_member auth am ~workspace:one ~user:(id am) Access.Reader));
-    check Alcotest.bool "nor see a workspace" true (Auth.workspaces_of auth (Some am) = []);
+      (err (grant am one (id am) Access.Reader));
+    check Alcotest.bool "nor see a workspace" true (Policy.workspaces_of st (Some am) = []);
     check Alcotest.bool "nor be made a member" true
-      (err (Auth.set_member auth owner ~workspace:one ~user:(id am) Access.Reader));
+      (err (grant owner one (id am) Access.Reader));
     (* a manager grants in its workspace only *)
-    ok (Auth.set_member auth bob ~workspace:one ~user:(id cy) Access.Reader);
-    check Alcotest.bool "not in another" true (err (Auth.set_member auth bob ~workspace:two ~user:(id cy) Access.Reader));
-    check Alcotest.bool "cy reads one" true (Auth.access auth (Some cy) one = Some Access.Reader);
-    check Alcotest.bool "cy not two" true (Auth.access auth (Some cy) two = None);
-    check Alcotest.bool "the owner, everywhere" true (Auth.access auth (Some owner) two = Some Access.Manager);
+    ok (grant bob one (id cy) Access.Reader);
+    check Alcotest.bool "not in another" true (err (grant bob two (id cy) Access.Reader));
+    check Alcotest.bool "cy reads one" true (Policy.access st (Some cy) one = Some Access.Reader);
+    check Alcotest.bool "cy not two" true (Policy.access st (Some cy) two = None);
+    check Alcotest.bool "the owner, everywhere" true (Policy.access st (Some owner) two = Some Access.Manager);
     (* the admin panel: account managers and managers, not readers *)
-    check Alcotest.bool "panel: am" true (Auth.may_use_admin auth am);
-    check Alcotest.bool "panel: bob" true (Auth.may_use_admin auth bob);
-    check Alcotest.bool "panel: not cy" false (Auth.may_use_admin auth cy);
+    check Alcotest.bool "panel: am" true (Policy.may_use_panel st am);
+    check Alcotest.bool "panel: bob" true (Policy.may_use_panel st bob);
+    check Alcotest.bool "panel: not cy" false (Policy.may_use_panel st cy);
     (* invites into a workspace: from its manager or the owner, for a user *)
     let token = ok (Auth.create_invite auth bob ~role:Role.User ~membership:(one, Access.Editor) ()) in
     let dee = ok (Auth.accept_invite auth ~token ~name:"dee" ~password:"password1" ~confirm:"password1") in
-    check Alcotest.bool "dee edits one" true (Auth.access auth (Some dee) one = Some Access.Editor);
+    check Alcotest.bool "dee edits one" true (Policy.access st (Some dee) one = Some Access.Editor);
     check Alcotest.bool "not into another" true
       (err (Auth.create_invite auth bob ~role:Role.User ~membership:(two, Access.Reader) ()));
     check Alcotest.bool "no account managers from a manager" true
@@ -1177,10 +1181,10 @@ let accounts env = [
     check Alcotest.bool "account manager: no invites into workspaces" true
       (err (Auth.create_invite auth am ~role:Role.User ~membership:(one, Access.Reader) ()));
     (* creating a workspace: the creator runs it *)
-    check Alcotest.bool "a reader can't create" false (Auth.may_create_workspace auth cy);
-    check Alcotest.bool "a manager can" true (Auth.may_create_workspace auth bob);
-    Auth.created_by auth bob two;
-    check Alcotest.bool "bob runs two" true (Auth.access auth (Some bob) two = Some Access.Manager);
+    check Alcotest.bool "a reader can't create" false (Policy.allows st cy Policy.Create_workspace);
+    check Alcotest.bool "a manager can" true (Policy.allows st bob Policy.Create_workspace);
+    Option.iter (fun user -> ignore (Workspace.set_member st two ~user Access.Manager)) (Policy.creator_member bob);
+    check Alcotest.bool "bob runs two" true (Policy.access st (Some bob) two = Some Access.Manager);
     (* deleting an account takes its memberships *)
     ok (Auth.delete_user auth owner ~id:(id cy));
     check Alcotest.int "cy's membership gone" 0
@@ -1223,13 +1227,14 @@ let with_router env ~port f =
     let doc2 = workspace_with_post st two (DocHash "h2") in
     let bot_token = String.make 40 'b' in
     let auth = Auth.create ~store:st ~password:"" ~api_tokens:[(bot_token, (two, Access.Reader))] in
+    let grant _ workspace user access = Workspace.set_member st workspace ~user access in
     let ok = function Ok v -> v | Error e -> Alcotest.fail e in
     let clock = Eio.Stdenv.clock env in
     let owner = ok (Auth.setup ~clock auth ~code:(Auth.setup_code auth) ~name:"ann" ~password:"password1" ~confirm:"password1") in
     let add role name = ok (Auth.add_user auth owner ~name ~role ~password:"password1") in
     let bob = add Role.User "bob" and amy = add Role.Account_manager "amy" and cy = add Role.User "cy" in
-    ok (Auth.set_member auth owner ~workspace:two ~user:(Option.get bob.account) Access.Reader);
-    ok (Auth.set_member auth owner ~workspace:two ~user:(Option.get cy.account) Access.Manager);
+    ok (grant owner two (Option.get bob.account) Access.Reader);
+    ok (grant owner two (Option.get cy.account) Access.Manager);
     let cookie w = [("Cookie", "authId=" ^ Auth.start_session auth w)] in
     let as_owner = cookie owner and as_bob = cookie bob and as_amy = cookie amy and as_cy = cookie cy in
     let as_bot = [("Authorization", "Bearer " ^ bot_token)] and anyone = [] in
@@ -1335,6 +1340,28 @@ let access_tests env ~port = [
       check Alcotest.int "bob, a reader: no" 403 (status as_bob "/api/audit?workspace=2");
       check Alcotest.int "amy: no" 403 (status as_amy "/api/audit?workspace=2");
       check Alcotest.int "the owner: all" 200 (status as_owner "/api/audit?workspace=all");
+      (* a refusal from Policy is a 403, so a refused entry *)
+      check Alcotest.int "cy: no members of Default" 403
+        (status ~meth:"POST" ~body:{|{"id":1,"user":2,"access":"reader"}|} as_cy "/api/workspaces/members/set");
+      ignore (status anyone "/api/me");
+      let e = one "POST /api/workspaces/members/set" in
+      check Alcotest.(pair string (option int)) "refused, in Default" ("refused", Some 1)
+        (e.au_outcome, Option.map (fun (WorkspaceId n, _) -> n) e.au_workspace);
+      (* invites: shown to whoever may revoke them, and revoked by them *)
+      check Alcotest.int "cy invites into 2" 200
+        (status ~meth:"POST" ~body:{|{"role":"user","workspace":2,"access":"reader"}|} as_cy "/api/invites");
+      let invites who = match Yojson.Basic.from_string (get who "/api/users") with
+        | `Assoc kv -> (match List.assoc_opt "invites" kv with
+            | Some (`List l) -> List.filter_map (function
+                | `Assoc i -> (match List.assoc_opt "id" i with Some (`Int n) -> Some n | _ -> None)
+                | _ -> None) l
+            | _ -> [])
+        | _ -> [] in
+      let id = match invites as_cy with [id] -> id | l -> Alcotest.failf "cy sees %d invites" (List.length l) in
+      check Alcotest.(list int) "the owner sees it" [id] (invites as_owner);
+      check Alcotest.(list int) "amy doesn't" [] (invites as_amy);
+      check Alcotest.int "cy revokes it" 200
+        (status ~meth:"POST" ~body:(Printf.sprintf {|{"id":%d}|} id) as_cy "/api/invites/delete");
       let csv = get as_cy "/api/audit?workspace=2&format=csv" in
       check Alcotest.bool "the export holds the flag" true (Util.contains csv "POST /api/flag");
       check Alcotest.int "and is recorded" 1 (List.length (find "export the audit log"));

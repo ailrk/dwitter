@@ -2097,7 +2097,7 @@ async function loadUsers() {
     <div class="stat-row">
       <span class="stat-label">${esc(label(i.role))} invite${i.workspace ? ' · ' + esc(i.access) + ' of ' + esc(wsName(i.workspace)) : ''} · ${reltime(i.created_at)}</span>
       <span class="user-actions"><span class="src-state">until ${esc(new Date(i.expires_at * 1000).toLocaleDateString())}</span>
-        ${i.manageable ? `<button class="src-btn danger" onclick="deleteInvite(${i.id})">revoke</button>` : ''}</span>
+        <button class="src-btn danger" onclick="deleteInvite(${i.id})">revoke</button></span>
     </div>`).join('');
 }
 

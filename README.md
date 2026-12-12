@@ -398,7 +398,7 @@ scheme (`rss example.org/feed`). The `cursor` marks the item's place in publishi
 | `POST /api/post` | Publish the next post now |
 | `POST /api/reset-feed` | Re-queue every posted item from the beginning |
 
-| Accounts and workspaces (the admin panel; Auth checks each change) | |
+| Accounts and workspaces (the admin panel; Policy checks each change) | |
 |---|---|
 | `GET /api/users`; `POST /api/users/add`, `/role`, `/password`, `/delete` | Accounts; JSON bodies (`name`, `role`, `password`, `id`) |
 | `POST /api/invites`, `/api/invites/delete` | Create (`role`, optionally `workspace` and `access`) or revoke (`id`) an invite link |
