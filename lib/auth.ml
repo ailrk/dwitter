@@ -2,7 +2,8 @@
    the server keeps in a cookie) or a bot (an API token).  What it may do
    follows its role across the instance (Types.Role) and its access to each
    workspace (Types.Access): an owner's is everywhere; a user's comes from
-   its memberships.  Nothing here knows HTTP: the server hands in the tokens
+   its memberships; a bot's token is for one workspace; an account manager
+   has none.  A workspace's visibility lets others read it too.  Nothing here knows HTTP: the server hands in the tokens
    and turns the results into responses.
 
    Accounts are kept, hashed, in the database; --owner-password adds an
@@ -25,19 +26,24 @@ let ct_equal a b =
     String.iteri (fun i c -> r := !r lor (Char.code c lxor Char.code b.[i])) a;
     !r = 0
 
+(* Where an account's own access reaches. *)
+type reach =
+  | Everywhere                        (* an owner: manages every workspace *)
+  | Memberships of int                (* a user: its account's memberships *)
+  | Only of (workspace_id * Access.t) (* a bot: its token's workspace *)
+  | Nowhere                           (* an account manager *)
+
 (* Who a request is from.  [account]: the stored account; None for the
    built-in owner of --owner-password and for bots' API tokens, which are
-   stored nowhere.  [everywhere]: its access to every workspace — an
-   owner's, and (until tokens are scoped) a bot's; None for the others,
-   whose access comes from memberships. *)
-type who = { account : int option; name : string; role : Role.t; everywhere : Access.t option }
+   stored nowhere. *)
+type who = { account : int option; name : string; role : Role.t; reach : reach }
 
 type t = {
   store          : Store.t;
   owner_password : string option;   (* --owner-password, hashed *)
   dummy_hash     : string;          (* checked for unknown names: same cost *)
   setup_code     : string;
-  api_tokens     : string list;
+  api_tokens     : (string * (workspace_id * Access.t)) list;   (* token -> its workspace *)
   sessions       : (string, int option * float) Hashtbl.t;
                    (* token -> (account (None: the built-in owner), expiry) *)
   lock           : Eio.Mutex.t;
@@ -62,10 +68,13 @@ let matches stored password =
      | None -> false)
   | _ -> false
 
-let everywhere_of role = if role = Role.Owner then Some Access.Manager else None
+let reach_of id = function
+  | Role.Owner -> Everywhere
+  | Role.User -> Memberships id
+  | Role.Account_manager -> Nowhere
 
-let builtin_owner = { account = None; name = "owner"; role = Role.Owner; everywhere = Some Access.Manager }
-let bot           = { account = None; name = "bot"; role = Role.User; everywhere = Some Access.Manager }
+let builtin_owner = { account = None; name = "owner"; role = Role.Owner; reach = Everywhere }
+let bot scope     = { account = None; name = "bot"; role = Role.User; reach = Only scope }
 
 let create ~store ~password ~api_tokens =
   { store; api_tokens;
@@ -78,7 +87,7 @@ let has_users t = t.owner_password <> None || Store.count_users t.store > 0
 let setup_code t = t.setup_code
 let has_builtin_owner t = t.owner_password <> None
 let who_of (u : Store.user) =
-  { account = Some u.user_id; name = u.user_name; role = u.user_role; everywhere = everywhere_of u.user_role }
+  { account = Some u.user_id; name = u.user_name; role = u.user_role; reach = reach_of u.user_id u.user_role }
 let is_builtin_owner t name =
   t.owner_password <> None && String.lowercase_ascii name = builtin_owner.name
 
@@ -109,8 +118,9 @@ let who t ~session ~bearer =
       | _ -> None in
   match from_session, bearer with
   | Some w, _ -> Some w
-  | None, Some token when List.exists (ct_equal token) t.api_tokens -> Some bot
-  | None, _ -> None
+  | None, Some token ->
+    List.find_map (fun (t', scope) -> if ct_equal token t' then Some (bot scope) else None) t.api_tokens
+  | None, None -> None
 
 (* Hashing runs in a system thread, so other requests are served meanwhile.
    A check of a password someone types runs under the lock, and a wrong one
@@ -149,39 +159,50 @@ let create_account t ~name ~role ~password ~confirm ~ready =
   let hash = hash_off_loop password in
   let* () = ready () in
   match Store.add_user t.store ~name ~role ~password_hash:hash with
-  | Some id -> Ok { account = Some id; name; role; everywhere = everywhere_of role }
+  | Some id -> Ok { account = Some id; name; role; reach = reach_of id role }
   | None -> Error "that name is taken"
 
 (* --- Access to workspaces --- *)
 
-(* What [w] may do in [workspace]: its access everywhere, or its membership.
-   Only a user's memberships count: an account manager sees no workspace,
-   even one it was a member of before being made one. *)
-let member_id (w : who) = if w.role = Role.User then w.account else None
+(* [w]'s own access to [workspace], by its reach.  An account manager has
+   none, even from memberships it had before being made one. *)
+let own_access t (w : who) workspace = match w.reach with
+  | Everywhere -> Some Access.Manager
+  | Memberships user -> Store.membership t.store ~workspace ~user
+  | Only (ws, a) -> if ws = workspace then Some a else None
+  | Nowhere -> None
 
-let access t (w : who) workspace =
-  match w.everywhere, member_id w with
-  | Some a, _ -> Some a
-  | None, Some user -> Store.membership t.store ~workspace ~user
-  | None, None -> None
+(* What a request from [who] (None: not signed in) may do in [workspace]:
+   its own access, else what the visibility gives — reading, to anyone if
+   public, to any signed-in user if internal. *)
+let access t (who : who option) workspace =
+  match Option.bind who (fun w -> own_access t w workspace) with
+  | Some a -> Some a
+  | None ->
+    match Store.get_workspace t.store workspace, who with
+    | Some { ws_visibility = Visibility.Public; _ }, _
+    | Some { ws_visibility = Visibility.Internal; _ }, Some { reach = Memberships _; _ } -> Some Access.Reader
+    | _ -> None
 
-let manages t w workspace = access t w workspace = Some Access.Manager
+let manages t w workspace = own_access t w workspace = Some Access.Manager
 
-(* The workspaces [w] may see, with its access to each. *)
-let workspaces_of t (w : who) =
-  match w.everywhere, member_id w with
-  | Some a, _ -> List.map (fun (id, _) -> (id, a)) (Store.workspaces t.store)
-  | None, Some user -> Store.memberships_of t.store ~user
-  | None, None -> []
+(* The workspaces (not deleted) a request from [who] may see, with its
+   access to each. *)
+let workspaces_of t who =
+  List.filter_map (fun (id, _) -> Option.map (fun a -> (id, a)) (access t who id)) (Store.workspaces t.store)
 
-(* The admin panel: whoever runs a workspace or manages accounts. *)
+let runs_some t w = List.exists (fun (_, a) -> a = Access.Manager) (workspaces_of t (Some w))
+
+(* The admin panel: whoever manages accounts, or adds to a workspace
+   (an editor's uploads, a manager's sources and pipeline). *)
 let may_use_admin t w =
   Role.manages_accounts w.role
-  || List.exists (fun (_, a) -> a = Access.Manager) (workspaces_of t w)
+  || List.exists (fun (_, a) -> Access.at_least a Access.Editor) (workspaces_of t (Some w))
 
 (* A workspace's members are changed by the owner or its managers — never
-   an account manager, which could otherwise let itself in. *)
-let may_grant t (w : who) workspace = w.role = Role.Owner || manages t w workspace
+   an account manager, which could otherwise let itself in, nor a bot. *)
+let may_grant t (w : who) workspace =
+  w.role = Role.Owner || (w.account <> None && manages t w workspace)
 
 let workspace_exists t workspace = match Store.get_workspace t.store workspace with
   | Some { ws_deleted_at = None; _ } -> Ok ()
@@ -206,12 +227,19 @@ let remove_member t actor ~workspace ~user =
    creator then runs the new one); deleted or restored by those who may
    grant its membership; held (legal hold) by the owner only. *)
 let may_create_workspace t w =
-  w.role = Role.Owner || List.exists (fun (_, a) -> a = Access.Manager) (workspaces_of t w)
+  w.role = Role.Owner || (w.account <> None && runs_some t w)
 
 let created_by t (w : who) workspace =
-  match w.everywhere, w.account with
-  | None, Some user -> Store.set_membership t.store ~workspace ~user Access.Manager
+  match w.reach with
+  | Memberships user -> Store.set_membership t.store ~workspace ~user Access.Manager
   | _ -> ()
+
+let set_visibility t actor workspace v =
+  if not (may_grant t actor workspace) then
+    Error "only the owner or a manager of this workspace can change who reads it"
+  else
+    let* () = workspace_exists t workspace in
+    Ok (Store.set_visibility t.store workspace v)
 
 let may_hold (w : who) = w.role = Role.Owner
 

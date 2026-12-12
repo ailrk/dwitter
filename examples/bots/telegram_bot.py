@@ -14,7 +14,7 @@ Environment:
   TELEGRAM_CHAT_ID     chat to post to, e.g. -1001234567890         (required)
   DWITTER_URL          dwitter server            (default http://localhost:8080)
   DWITTER_PUBLIC_URL   base URL for item links   (default DWITTER_URL)
-  DWITTER_API_TOKEN    a token from --api-tokens-file, for a --private dwitter
+  DWITTER_API_TOKEN    a token from --api-tokens-file: the bot follows its workspace
   BOT_STATE_FILE       where the cursor is kept  (default ./telegram_bot.cursor)
 
 Run:
@@ -33,7 +33,7 @@ import urllib.request
 
 DWITTER_URL = os.environ.get("DWITTER_URL", "http://localhost:8080").rstrip("/")
 PUBLIC_URL = os.environ.get("DWITTER_PUBLIC_URL", DWITTER_URL).rstrip("/")
-# a --private dwitter only answers those signed in: bots send an API token
+# a workspace that isn't public answers only those allowed: bots send an API token
 AUTH = ({"Authorization": "Bearer " + os.environ["DWITTER_API_TOKEN"]}
         if os.environ.get("DWITTER_API_TOKEN") else {})
 STATE_FILE = os.environ.get("BOT_STATE_FILE", "telegram_bot.cursor")

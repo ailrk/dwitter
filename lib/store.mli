@@ -46,6 +46,7 @@ type workspace = {
   ws_name       : string;
   ws_deleted_at : float option;
   ws_legal_hold : bool;
+  ws_visibility : Visibility.t;
 }
 
 val add_workspace         : t -> name:string -> workspace_id option   (* None: name taken *)
@@ -53,6 +54,8 @@ val all_workspaces        : t -> (workspace * int) list   (* deleted ones too; w
 val get_workspace         : t -> workspace_id -> workspace option
 val set_workspace_deleted : t -> workspace_id -> float option -> unit
 val set_legal_hold        : t -> workspace_id -> bool -> unit
+val set_visibility        : t -> workspace_id -> Visibility.t -> unit
+val doc_workspace         : t -> int -> workspace_id option
 val workspaces_to_purge   : t -> before:float -> workspace_id list   (* deleted before, not held *)
 
 (* A workspace and everything it owned (docs and all made from them, its
@@ -202,11 +205,9 @@ val insert_synthesis :
   source_docs:string list ->
   synthesis ->
   synthesis
-val recent_syntheses : ?limit:int -> ?offset:int -> t -> synthesis list
 
 (* --- Dweets --- *)
 val insert_dweet  : t -> poi_id:int -> doc_id:int -> dweet -> dweet
-val recent_dweets : ?limit:int -> ?offset:int -> t -> dweet list
 
 (* --- Filter search --- *)
 (* What the filter search offers: doc names, tags, source labels. *)

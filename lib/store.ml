@@ -19,7 +19,8 @@ let schema = {|
     name       TEXT    NOT NULL UNIQUE COLLATE NOCASE,
     created_at REAL    NOT NULL,
     deleted_at REAL,                         -- deleted: purged once past the undo window
-    legal_hold INTEGER NOT NULL DEFAULT 0    -- 1: neither deleted nor purged
+    legal_hold INTEGER NOT NULL DEFAULT 0,   -- 1: neither deleted nor purged
+    visibility TEXT    NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'internal', 'public'))
   );
   INSERT OR IGNORE INTO workspaces (id, name, created_at) VALUES (1, 'Default', unixepoch());
   -- Text extracted from a file, by its content hash: shared by the
@@ -481,7 +482,15 @@ type workspace = {
   ws_name       : string;
   ws_deleted_at : float option;
   ws_legal_hold : bool;
+  ws_visibility : Visibility.t;
 }
+
+let workspace_cols = "w.id, w.name, w.deleted_at, w.legal_hold, w.visibility"
+let workspace_of s =
+  { ws_id = WorkspaceId (int_col s 0); ws_name = text_col s 1;
+    ws_deleted_at = (match Sqlite3.column s 2 with Sqlite3.Data.FLOAT f -> Some f | _ -> None);
+    ws_legal_hold = int_col s 3 = 1;
+    ws_visibility = Option.value ~default:Visibility.Private (Visibility.of_string (text_col s 4)) }
 
 (* -> the new workspace's id; None if the name is taken (any case). *)
 let add_workspace store ~name =
@@ -495,18 +504,21 @@ let add_workspace store ~name =
 (* Every workspace, deleted ones too, with its number of docs not removed. *)
 let all_workspaces store =
   query store
-    {|SELECT w.id, w.name, w.deleted_at, w.legal_hold,
+    ("SELECT " ^ workspace_cols ^ {|,
              (SELECT COUNT(*) FROM docs d WHERE d.workspace_id = w.id AND d.status <> 'removed')
-      FROM workspaces w ORDER BY w.id|}
-    (fun s -> ({ ws_id = WorkspaceId (int_col s 0); ws_name = text_col s 1;
-                 ws_deleted_at = (match Sqlite3.column s 2 with Sqlite3.Data.FLOAT f -> Some f | _ -> None);
-                 ws_legal_hold = int_col s 3 = 1 }, int_col s 4))
+      FROM workspaces w ORDER BY w.id|})
+    (fun s -> (workspace_of s, int_col s 5))
 
 let get_workspace store w =
-  query_one store "SELECT id, name, deleted_at, legal_hold FROM workspaces WHERE id = ?" ~args:[ws w]
-    (fun s -> { ws_id = WorkspaceId (int_col s 0); ws_name = text_col s 1;
-                ws_deleted_at = (match Sqlite3.column s 2 with Sqlite3.Data.FLOAT f -> Some f | _ -> None);
-                ws_legal_hold = int_col s 3 = 1 })
+  query_one store ("SELECT " ^ workspace_cols ^ " FROM workspaces w WHERE w.id = ?") ~args:[ws w] workspace_of
+
+let set_visibility store w v =
+  exec store "UPDATE workspaces SET visibility = ? WHERE id = ?" ~args:[Text (Visibility.to_string v); ws w]
+
+(* The workspace a doc is in. *)
+let doc_workspace store doc_id =
+  query_one store "SELECT workspace_id FROM docs WHERE id = ?" ~args:[Int doc_id]
+    (fun s -> WorkspaceId (int_col s 0))
 
 let set_workspace_deleted store w at =
   exec store "UPDATE workspaces SET deleted_at = ? WHERE id = ?"
@@ -1108,16 +1120,6 @@ let insert_synthesis store ~source_pois ~source_doc_ids ~source_docs (s : synthe
   insert_item_tags store "synthesis" id s.tags;
   { s with id; source_pois; source_docs }
 
-let recent_syntheses ?(limit = 20) ?(offset = 0) store =
-  query store
-    (Printf.sprintf
-       {|SELECT s.id, s.content, s.tags, s.source_pois, %s, s.created_at, s.diagram
-         FROM syntheses s ORDER BY s.created_at DESC LIMIT ? OFFSET ?|} (synth_doc_names "s"))
-    ~args:[Int limit; Int offset]
-    (fun s -> { id = int_col s 0; content = text_col s 1; tags = tags_of_json (text_col s 2);
-                source_pois = pois_of_json (text_col s 3); source_docs = tags_of_json (text_col s 4);
-                created_at = float_col s 5; diagram = col_diagram s 6 })
-
 (* --- Dweets --- *)
 
 (* id, content, tags, doc name, created_at, diagram *)
@@ -1142,12 +1144,6 @@ let insert_dweet store ~poi_id ~doc_id (d : dweet) =
   let id = last_id store in
   insert_item_tags store "dweet" id d.tags;
   { d with id; doc_position = get_poi_doc_position store poi_id }
-
-let recent_dweets ?(limit = 50) ?(offset = 0) store =
-  query store {|SELECT d.id, d.content, d.tags, dc.file_name, d.created_at, d.diagram
-                FROM dweets d JOIN docs dc ON dc.id = d.doc_id
-                WHERE d.status='posted' ORDER BY d.posted_at DESC LIMIT ? OFFSET ?|}
-    ~args:[Int limit; Int offset] dweet_of_cols
 
 (* --- Filter search --- *)
 

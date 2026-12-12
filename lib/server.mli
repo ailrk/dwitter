@@ -26,9 +26,13 @@ type ctx = {
   post_now     : unit -> bool;
   serve_mode   : bool;
   web_dir      : string option;   (* None: the copy built into the binary *)
-  private_mode : bool;            (* the feed only for those signed in *)
   auth         : Auth.t;
 }
+
+(* Answer one request (what [start] serves with). *)
+val make_handler :
+  env:Eio_unix.Stdenv.base -> ctx ->
+  [ `Generic | `Unix ] Eio.Net.stream_socket_ty Eio.Resource.t -> Http_server.request -> unit
 
 (* Serve the UI and API on [cfg.port] until cancelled. *)
 val start : env:Eio_unix.Stdenv.base -> sw:Eio.Switch.t -> cfg:config -> ctx -> 'a

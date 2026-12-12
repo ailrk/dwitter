@@ -32,7 +32,6 @@ let web_dir_ref            = ref (getenv "DWITTER_WEB_DIR" "")
 let debug_path_ref         = ref ""
 let paused_ref             = ref false
 let serve_ref              = ref (getenv "DWITTER_SERVE" "" <> "")
-let private_ref            = ref (getenv "DWITTER_PRIVATE" "" <> "")
 let llm_backends_ref       = ref ([] : Types.llm_backend list)
 
 let compile_prompt_file    = ref ""
@@ -51,23 +50,39 @@ let read_prompt_file path default =
       close_in ic;
       String.trim (Bytes.to_string s)
 
-(* API tokens for bots: one per line; blank lines and "#" comments ignored
-   (use a comment to note which bot a token belongs to).  A configured file
-   that can't be read is fatal: silently running without tokens could leave
-   the admin API open. *)
+(* API tokens for bots: one per line, "<token> [<workspace id> [<access>]]"
+   — a token is for one workspace (Default if none is given), with manager,
+   editor or reader access (manager if none is given).  Blank lines and "#"
+   comments are ignored (use a comment to note which bot a token belongs
+   to).  A configured file that can't be read, or a line that can't be
+   understood, is fatal: running without the tokens meant could leave the
+   API open, or shut a bot out without saying why. *)
 let min_token_length = 32
 
 let read_api_tokens path =
+  let fail fmt = Printf.ksprintf (fun e -> Printf.eprintf "Error: API tokens file: %s\n%!" e; exit 1) fmt in
+  let parse n line =
+    let workspace w = match int_of_string_opt w with
+      | Some id when id > 0 -> Types.WorkspaceId id
+      | _ -> fail "line %d: %S is not a workspace id" n w in
+    let access a = match Types.Access.of_string a with
+      | Some a -> a
+      | None -> fail "line %d: %S is not manager, editor or reader" n a in
+    match String.split_on_char ' ' line |> List.filter (fun w -> w <> "") with
+    | [t]       -> (t, (Types.default_workspace, Types.Access.Manager))
+    | [t; w]    -> (t, (workspace w, Types.Access.Manager))
+    | [t; w; a] -> (t, (workspace w, access a))
+    | _ -> fail "line %d: expected <token> [<workspace id> [<access>]]" n in
   if path = "" then []
   else
     match In_channel.with_open_text path In_channel.input_lines with
-    | exception Sys_error e ->
-      Printf.eprintf "Error: cannot read API tokens file: %s\n%!" e; exit 1
+    | exception Sys_error e -> fail "%s" e
     | lines ->
       lines
-      |> List.map String.trim
-      |> List.filter (fun l -> l <> "" && l.[0] <> '#')
-      |> List.filter (fun t ->
+      |> List.mapi (fun i l -> (i + 1, String.trim l))
+      |> List.filter (fun (_, l) -> l <> "" && l.[0] <> '#')
+      |> List.map (fun (n, l) -> parse n l)
+      |> List.filter (fun (t, _) ->
            String.length t >= min_token_length
            || (Printf.eprintf "Warning: ignoring API token shorter than %d characters\n%!"
                  min_token_length; false))
@@ -119,7 +134,6 @@ let () = Arg.parse [
   flag "--synthesize-prompt"(Arg.String (fun v -> synthesize_prompt_file := v)) " Synthesize prompt file (overrides built-in)";
   flag "--paused"           (Arg.Unit   (fun () -> paused_ref         := true)) " Start with pipeline paused";
   flag "--serve"            (Arg.Unit   (fun () -> serve_ref          := true)) " Serve-only mode: no pipeline [DWITTER_SERVE]";
-  flag "--private"          (Arg.Unit   (fun () -> private_ref        := true)) " The feed only for those signed in: no public view [DWITTER_PRIVATE]";
   flag "--debug"            (Arg.String (fun v -> debug_path_ref      := v)) " Debug a single PDF and exit";
   flag "--version"          (Arg.Unit   (fun () -> print_endline ("dwitter " ^ Version.version); exit 0)) " Print the version and exit";
 ] (fun _ -> ())
@@ -348,7 +362,6 @@ let () = Eio_main.run @@ fun env ->
     store = server_store; broker; filter_cache; status_cache; ctl;
     get_logs; post_now; serve_mode = !serve_ref;
     web_dir = (if !web_dir_ref = "" then None else Some !web_dir_ref);
-    private_mode = !private_ref;
     auth = Auth.create ~store:server_store ~password:!owner_password_ref
              ~api_tokens:(read_api_tokens !api_tokens_file_ref);
   } in

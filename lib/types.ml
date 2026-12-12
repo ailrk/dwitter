@@ -112,6 +112,15 @@ module Role = struct
     | User -> false
 end
 
+(* Who reads a workspace besides its members: nobody (private), every
+   signed-in user (internal), or anyone (public). *)
+module Visibility = struct
+  type t = Private | Internal | Public
+  let to_string = function Private -> "private" | Internal -> "internal" | Public -> "public"
+  let of_string = function
+    | "private" -> Some Private | "internal" -> Some Internal | "public" -> Some Public | _ -> None
+end
+
 (* What a member may do in one workspace: a manager runs it (sources,
    pipeline, members), an editor adds to it (uploads, flags), a reader
    reads it. *)

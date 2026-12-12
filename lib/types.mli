@@ -92,6 +92,14 @@ module Role : sig
   val may_manage       : t -> t -> bool   (* [may_manage actor role]: create, change, delete such accounts *)
 end
 
+(* Who reads a workspace besides its members: nobody (private), every
+   signed-in user (internal), or anyone (public). *)
+module Visibility : sig
+  type t = Private | Internal | Public
+  val to_string : t -> string
+  val of_string : string -> t option
+end
+
 (* What a member may do in one workspace: manager (sources, pipeline,
    members) > editor (uploads, flags) > reader. *)
 module Access : sig

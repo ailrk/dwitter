@@ -55,6 +55,7 @@ header h1 {
            font-size: 13px; }
 .account a { color: #888; text-decoration: none; }
 .account a:hover { color: #1a1a1a; }
+.account select { font: inherit; color: #888; background: none; border: none; cursor: pointer; }
 
 /* ---- Feed ---- */
 
@@ -736,7 +737,7 @@ async function loadMore() {
     // by cursor, not offset: items published meanwhile don't shift the pages
     const before = oldest ? '&before=' + encodeURIComponent(oldest) : '';
     const res  = await fetch(withWs(`/api/feed?limit=${LIMIT}${before}${filtersToQuery()}`));
-    if (res.status === 401) { location.href = '/login'; return; }   // a private instance
+    if (res.status === 401) { location.href = '/login'; return; }   // a workspace not public
     const data = await res.json();
 
     if (data.length === 0) {
@@ -770,13 +771,19 @@ async function loadMore() {
   loading = false;
 }
 
-// Who is reading: their name (to the profile) and the admin panel, or a
-// way to sign in.
+// Who is reading: the workspaces they may read (to switch between), their
+// name (to the profile) and the admin panel, or a way to sign in.
 fetch('/api/me').then(r => r.ok ? r.json() : null).catch(() => null).then(me => {
   const nav = document.getElementById('account');
   if (!me) { nav.innerHTML = '<a href="/login">Sign in</a>'; return; }
-  nav.innerHTML = `<a href="/profile"></a>${me.admin_panel ? '<a href="/admin">Admin</a>' : ''}`;
-  nav.firstChild.textContent = me.name;
+  const switcher = me.workspaces.length > 1
+    ? `<select title="The workspace shown" onchange="location.search = '?workspace=' + this.value">` +
+      me.workspaces.map(w => `<option value="${w.id}"${w.id === workspace ? ' selected' : ''}></option>`).join('') +
+      '</select>'
+    : '';
+  nav.innerHTML = `${switcher}<a href="/profile"></a>${me.admin_panel ? '<a href="/admin">Admin</a>' : ''}`;
+  nav.querySelectorAll('option').forEach((o, i) => o.textContent = me.workspaces[i].name);
+  nav.querySelector('a').textContent = me.name;
 });
 
 const io = new IntersectionObserver(entries => {

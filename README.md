@@ -104,7 +104,6 @@ Every option can be a flag or an environment variable; the flag wins.
 | `--port` | `DWITTER_PORT` | `8080` | |
 | `--ocr-model` | `DWITTER_OCR_MODEL` | `glm-ocr:latest` | Vision model for scanned PDFs |
 | `--local-concurrency` | `DWITTER_LOCAL_CONCURRENCY` | `2` | Parallel non-LLM work (text extraction, page counting) |
-| `--private` | `DWITTER_PRIVATE` | — | The feed only for those signed in — see [Access](#access) |
 | `--owner-password` | `DWITTER_OWNER_PASSWORD` | — | See [Access](#access) |
 | `--api-tokens-file` | `DWITTER_API_TOKENS_FILE` | — | See [Access](#access) |
 | `--web-dir` | `DWITTER_WEB_DIR` | built in | Serve the web UI from a directory instead, to work on it without rebuilding (`just dev` uses `js/dist`) |
@@ -239,13 +238,33 @@ A workspace's members are changed by the owner or by that workspace's
 managers, from **members** on the Workspaces tab. Anyone who manages a
 workspace can create another and becomes its manager. Deleting and restoring
 a workspace are for the owner and its managers. A legal hold is for the
-owner only. The admin panel is open to owners, account managers and
-workspace managers.
+owner only.
+
+Each workspace also has a **visibility**, which says who reads it besides its
+members:
+- **private:** members only. This is the default.
+- **internal:** every signed-in user.
+- **public:** anyone, signed in or not.
+
+The owner and the workspace's managers set it on the Workspaces tab. Others
+only ever read: visibility never lets anyone upload or change anything.
+
+The feed page shows one workspace, given by `?workspace=<id>`. Without it,
+you see Default if you may read it, or else the first workspace you may read.
+If you may read several, a menu at the top switches between them.
+
+The admin panel is open to owners, account managers, and workspace managers
+and editors. It shows only what you may do in the workspace chosen at the top:
+- **Feed:** anyone who reads the workspace.
+- **Sources:** editors and managers. Editors list and upload files; managers
+  also add and remove feeds.
+- **Pipeline:** managers. They see its documents and bump, drop and retry
+  them.
+- **Stats, logs, pausing, scheduling, "more" and "rewind":** the owner. These
+  act on the whole instance.
+- **Users:** the owner and account managers.
 
 Everyone has a profile page, `/profile`, where they change their own password.
-
-The feed is public unless you start dwitter with `--private`. Then only
-signed-in users can see it; everyone else is sent to the sign-in page.
 
 The owner is created on your first visit to `/admin`. To prove you run the
 server, that page asks for a setup code printed in dwitter's log at startup:
@@ -273,11 +292,22 @@ session cookie (`HttpOnly`, `SameSite=Strict`, and `Secure` behind an HTTPS
 proxy) that expires after 24 hours. Failed sign-ins are slowed to about one a
 second.
 
-Bots use a bearer token instead (`Authorization: Bearer <token>`). A bot
-manages every workspace but no accounts. Put tokens in a file, one per line — `#` comments are
-allowed, handy for noting which bot has which — and pass it with
-`--api-tokens-file`. Tokens need at least 32 characters; `openssl rand -hex 32`
-makes one. Outside localhost, put dwitter behind a TLS proxy, with response
+Bots use a bearer token instead (`Authorization: Bearer <token>`). Each token
+is for one workspace, with manager, editor or reader access there, and no
+accounts. Requests that don't name a workspace are about the token's.
+
+Put tokens in a file and pass it with `--api-tokens-file`. Write one per
+line: `<token> [<workspace id> [<access>]]`. The workspace defaults to
+Default (1) and the access to manager. `#` comments are allowed, handy for
+noting which bot has which token:
+
+```
+# the Telegram bot: reads Smith (workspace 2)
+3f9c...e1 2 reader
+```
+
+Tokens need at least 32 characters; `openssl rand -hex 32` makes one. A line
+dwitter can't read stops it at startup. Outside localhost, put dwitter behind a TLS proxy, with response
 buffering off for the event stream (Caddy `flush_interval -1`, nginx
 `proxy_buffering off`).
 
@@ -307,8 +337,11 @@ Every item looks the same wherever it appears:
 ```
 
 The feed, items, stream and search are those of one workspace:
-`workspace=<id>` chooses it, and without it they're Default's. So are the
-pipeline status (`/api/jobs`) and the sources endpoints.
+`workspace=<id>` chooses it. Without it, they're Default's, or for a bot, its
+token's workspace. The same goes for the pipeline status (`/api/jobs`) and the
+sources endpoints. Each endpoint needs the access listed below in that
+workspace. Without it, you get 401 if you're not signed in and 403 if you
+are. An item you may not read answers 404, as if it didn't exist.
 
 A synthesis has `source_docs`, `doc_ids` and `sources` (lists) instead of
 `source_doc`, `doc_id` and `source`. A source is named the way readers see it:
@@ -316,7 +349,7 @@ its kind, then never a server path but a folder's last segment (`dir papers`),
 a bucket's `bucket/prefix` (`s3 papers/inbox`), or a feed's URL without the
 scheme (`rss example.org/feed`). The `cursor` marks the item's place in publishing order.
 
-| Feed (public, or signed in with `--private`) | |
+| Feed (who may read the workspace) | |
 |---|---|
 | `GET /api/feed` | Newest first; `limit` up to 100. `before=<cursor>` pages back, `after=<cursor>` returns what was published since, oldest first. Filters: `type=dweet\|synthesis`, `tags=a,b`, `docs=name,...`, `source=NAME` (repeatable) |
 | `GET /api/item?type=&id=` | One item |
@@ -324,27 +357,39 @@ scheme (`rss example.org/feed`). The `cursor` marks the item's place in publishi
 | `GET /api/filter-search?q=` | Document names, tags and sources matching `q` |
 | `GET /api/stream` | Server-sent events: each new item, with its cursor as the event id |
 
-| Admin | |
+| Editors and managers of the workspace | |
 |---|---|
-| `GET /api/stats`, `/api/jobs`, `/api/logs`, `/api/leaderboard` | Pipeline status |
-| `GET /api/paused`, `POST /api/pause`, `/api/resume` | Pause or resume |
-| `GET /api/strategy`, `POST /api/strategy?name=` | Scheduling strategy |
-| `POST /api/bump?id=`, `/api/drop?id=`, `/api/reset-boost?id=` | Document priority |
-| `POST /api/retry[?id=]` | Retry failed tasks, of one document or all |
 | `POST /api/flag?id=` | Flag a post; the body is an optional correction |
-| `POST /api/post` | Publish the next post now |
 | `GET /api/sources`, `/api/sources/files?source=` | Sources, and what one holds |
 | `PUT /api/sources/upload?source=&file=` | Add a file to a folder or bucket; the body is the file |
+
+| Managers of the workspace | |
+|---|---|
+| `GET /api/jobs` | Its documents and their work |
+| `POST /api/bump?id=`, `/api/drop?id=`, `/api/reset-boost?id=` | Document priority |
+| `POST /api/retry?id=` | Retry a document's failed tasks |
 | `POST /api/sources/feed` | Follow a feed; the body is its URL |
 | `POST /api/sources/remove?source=` | Stop following a feed added here |
+
+| The owner (the whole instance) | |
+|---|---|
+| `GET /api/stats`, `/api/logs`, `/api/leaderboard` | Pipeline status |
+| `POST /api/pause`, `/api/resume` (`GET /api/paused`: anyone in the admin panel) | Pause or resume |
+| `POST /api/strategy?name=` (`GET /api/strategy`: anyone in the admin panel) | Scheduling strategy |
+| `POST /api/retry` | Retry every failed task |
+| `POST /api/post` | Publish the next post now |
+| `POST /api/reset-feed` | Re-queue every posted item from the beginning |
+
+| Accounts and workspaces (the admin panel; Auth checks each change) | |
+|---|---|
 | `GET /api/users`; `POST /api/users/add`, `/role`, `/password`, `/delete` | Accounts; JSON bodies (`name`, `role`, `password`, `id`) |
 | `POST /api/invites`, `/api/invites/delete` | Create (`role`, optionally `workspace` and `access`) or revoke (`id`) an invite link |
-| `GET /api/workspaces`; `POST /api/workspaces/add`, `/delete`, `/restore`, `/hold` | Workspaces; JSON bodies (`name`, `id`, `on`) |
+| `GET /api/workspaces`; `POST /api/workspaces/add`, `/delete`, `/restore`, `/hold`, `/visibility` | The workspaces you may see; JSON bodies (`name`, `id`, `on`, `visibility`) |
 | `GET /api/workspaces/members?id=`; `POST /api/workspaces/members/set`, `/remove` | A workspace's members; JSON bodies (`id`, `user`, `access`) |
 
 | Signed in | |
 |---|---|
-| `GET /api/me` | Your name and role |
+| `GET /api/me` | Your name, role, and the workspaces you may read with your access to each |
 | `POST /api/me/password` | Change your password: `{"current", "password", "confirm"}` |
 
 To follow the feed without missing anything, keep the cursor of the last item
@@ -372,5 +417,6 @@ python3 examples/bots/discord_bot.py
 ```
 
 `DWITTER_URL` (default `http://localhost:8080`) is where the bot reads from;
-`DWITTER_PUBLIC_URL` is used for the links it posts. With `--private`, give the bot one of
-your API tokens in `DWITTER_API_TOKEN`.
+`DWITTER_PUBLIC_URL` is used for the links it posts. Unless the workspace is
+public, give the bot an API token for it in `DWITTER_API_TOKEN`: the bot then
+follows that workspace.

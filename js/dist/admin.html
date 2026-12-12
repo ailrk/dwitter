@@ -350,6 +350,10 @@ header h1 {
 .src-msg.ok { color: #4a7a4a; }
 .user-role { flex: 0 0 auto; width: auto; }
 .user-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+/* what one may do (body classes, set from /api/me and the workspace shown) */
+body:not(.is-owner) .owner-only, body:not(.can-manage) .manager-only,
+body:not(.can-edit) .editor-only, body:not(.can-read) .reader-only,
+body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only { display: none !important; }
 .members { margin: 0 0 8px 18px; padding-left: 12px; border-left: 2px solid #ece8e1; }
 .src-head { display: flex; align-items: center; gap: 10px; }
 .src-head .stat-label { font-weight: 600; color: #1a1a1a; }
@@ -982,16 +986,16 @@ header h1 {
   <div class="header-inner">
     <div class="brand">
       <h1>Dwitter</h1>
-      <select id="ws-select" class="ws-select" onchange="switchWorkspace(this.value)"
+      <select id="ws-select" class="ws-select reader-only" onchange="switchWorkspace(this.value)"
               title="The workspace the panel shows"></select>
     </div>
     <nav class="nav">
-      <button class="nav-btn active" data-view="feed" onclick="showView('feed')">Feed</button>
-      <button class="nav-btn" data-view="stats" onclick="showView('stats')">Stats</button>
-      <button class="nav-btn" data-view="pipeline" onclick="showView('pipeline')">Pipeline</button>
-      <button class="nav-btn" data-view="sources" onclick="showView('sources')">Sources</button>
+      <button class="nav-btn active reader-only" data-view="feed" onclick="showView('feed')">Feed</button>
+      <button class="nav-btn owner-only" data-view="stats" onclick="showView('stats')">Stats</button>
+      <button class="nav-btn manager-only" data-view="pipeline" onclick="showView('pipeline')">Pipeline</button>
+      <button class="nav-btn editor-only" data-view="sources" onclick="showView('sources')">Sources</button>
       <button class="nav-btn" data-view="workspaces" onclick="showView('workspaces')">Workspaces</button>
-      <button class="nav-btn" data-view="users" onclick="showView('users')">Users</button>
+      <button class="nav-btn accounts-only" data-view="users" onclick="showView('users')">Users</button>
       <button class="nav-btn" onclick="location.href='/profile'">Profile</button>
       <button class="nav-btn" onclick="adminLogout()" style="margin-left:8px;border-color:#e0b0b0;color:#bf3a3a">Logout</button>
     </nav>
@@ -1013,8 +1017,8 @@ header h1 {
       <div id="filter-chips"></div>
       <button id="filter-clear" class="filter-clear" style="display:none" onclick="clearFilters()">× clear</button>
       <button class="random-btn" onclick="pickRandom()">random</button>
-      <button id="more-btn" class="more-btn" onclick="forcePost()">more</button>
-      <button id="rewind-btn" class="more-btn danger" onclick="confirmResetFeed()" title="Re-queue all posted items from the beginning">rewind</button>
+      <button id="more-btn" class="more-btn owner-only" onclick="forcePost()">more</button>
+      <button id="rewind-btn" class="more-btn danger owner-only" onclick="confirmResetFeed()" title="Re-queue all posted items from the beginning">rewind</button>
     </div>
     <div id="banner" class="new-banner"></div>
     <div id="random-spotlight" style="display:none"></div>
@@ -1025,7 +1029,7 @@ header h1 {
 
 <div id="view-stats" style="display:none">
   <div class="page">
-    <div id="log-panel" class="log-panel"><div id="log-entries"></div></div>
+    <div id="log-panel" class="log-panel owner-only"><div id="log-entries"></div></div>
     <div id="stats-page"></div>
   </div>
 </div>
@@ -1039,8 +1043,8 @@ header h1 {
       <button id="sort-btn" class="sort-btn" onclick="toggleSort()">↑ priority</button>
       <button id="removed-btn" class="sort-btn" onclick="toggleRemoved()" style="display:none"
               title="Documents whose source no longer holds them; their posts stay"></button>
-      <button id="strategy-btn" class="strategy-btn" onclick="cycleStrategy()" title="Pipeline scheduling strategy">spread</button>
-      <button id="pause-btn" class="pause-btn running" onclick="togglePause()">Pause</button>
+      <button id="strategy-btn" class="strategy-btn owner-only" onclick="cycleStrategy()" title="Pipeline scheduling strategy">spread</button>
+      <button id="pause-btn" class="pause-btn running owner-only" onclick="togglePause()">Pause</button>
     </div>
     <div id="pipeline-list"></div>
   </div>
@@ -1048,7 +1052,7 @@ header h1 {
 
 <div id="view-workspaces" style="display:none">
   <div class="page">
-    <div class="stats-section">
+    <div class="stats-section creator-only">
       <div class="stats-heading">New workspace</div>
       <form class="src-add-row" onsubmit="createWorkspace(event)">
         <input id="ws-name" class="src-input" placeholder="name, e.g. a client or a case" maxlength="64" required>
@@ -1165,6 +1169,36 @@ new ResizeObserver(([e]) => document.documentElement.style.setProperty(
 // The workspace the panel shows: chosen in the header, remembered in this
 // browser.  Every request about content names it (withWs).
 let workspace = Number(localStorage.getItem('dwitter.workspace')) || 1;
+
+// Who is using the panel (/api/me): role and the workspaces it may see,
+// with its access to each.  What the panel offers follows (body classes).
+let me = null;
+const rank = { reader: 1, editor: 2, manager: 3 };
+const accessHere = () => (me?.workspaces.find(w => w.id === workspace) || {}).access;
+const canRead = () => !!accessHere();
+
+function applyAccess() {
+  const a = rank[accessHere()] || 0, cls = document.body.classList;
+  cls.toggle('can-read', a >= 1);
+  cls.toggle('can-edit', a >= 2);
+  cls.toggle('can-manage', a >= 3);
+  cls.toggle('is-owner', me.role === 'owner');
+  cls.toggle('manages-accounts', me.manages_accounts);
+  cls.toggle('can-create', me.granted.length > 0);   // the owner, or a manager
+  // a tab one can't use here: the feed, else accounts, else workspaces
+  const shown = v => document.querySelector(`.nav-btn[data-view="${v}"]`).offsetParent !== null;
+  if (!shown(currentView))
+    showView(['feed', 'users', 'workspaces'].find(shown));
+}
+
+async function start() {
+  me = await fetch('/api/me').then(r => r.json());
+  me.granted = me.workspaces.filter(w => w.access === 'manager');
+  if (!canRead() && me.workspaces.length) workspace = me.workspaces[0].id;
+  fillWorkspaceSelect();
+  applyAccess();
+  if (canRead()) { connectStream(); loadMore(); loadSharedItem(); }
+}
 
 function withWs(url) {
   return url + (url.includes('?') ? '&' : '?') + 'workspace=' + workspace;
@@ -1438,7 +1472,7 @@ function renderDweet(d, prepend) {
       <div class="dweet-actions">
         <div class="meta">${reltime(d.created_at)}</div>
         <button class="share-btn" title="Copy link" onclick="copyShare(this,'dweet',${d.id})">⤢</button>
-        <button class="flag-btn" title="Flag this dweet" onclick="flagDweet(this, ${d.id})">⚑</button>
+        <button class="flag-btn editor-only" title="Flag this dweet" onclick="flagDweet(this, ${d.id})">⚑</button>
       </div>
     </div>
   `;
@@ -1480,7 +1514,7 @@ function renderItem(item, prepend) {
 }
 
 async function loadMore() {
-  if (loading || exhausted) return;
+  if (loading || exhausted || !canRead()) return;
   loading = true;
   try {
     // by cursor, not offset: items published meanwhile don't shift the pages
@@ -1536,7 +1570,7 @@ function onStream(e) {
   const msg = JSON.parse(e.data);
   if (msg.type === 'status') {
     cacheReady = true;
-    if (currentView === 'pipeline') { loadPipeline(); loadLogs(); }
+    if (currentView === 'pipeline') { loadPipeline(); if (me.role === 'owner') loadLogs(); }
     if (currentView === 'stats')    loadStats();
     if (currentView === 'sources')  loadSources();
     return;
@@ -1549,8 +1583,6 @@ function onStream(e) {
   banner.textContent = `${incomingCount} new item${incomingCount !== 1 ? 's' : ''} — click to show`;
   banner.classList.add('visible');
 }
-
-connectStream();
 
 async function flagDweet(btn, id) {
   const comment = window.prompt('Optional correction (leave blank to just flag):');
@@ -1720,7 +1752,7 @@ async function loadStats() {
     document.getElementById('stats-page').innerHTML =
       '<div class="empty"><p>Failed to load stats</p></div>';
   }
-  loadLogs();
+  if (me.role === 'owner') loadLogs();
 }
 
 
@@ -2000,14 +2032,19 @@ function roleOptions(id, roles) {
 // Who is using the panel: their role, and the workspaces they may grant
 // membership of (the ones they manage; all of them for the owner).
 async function loadMe() {
-  const me = await fetch('/api/me').then(r => r.json());
+  me = await fetch('/api/me').then(r => r.json());
   me.granted = me.workspaces.filter(w => w.access === 'manager');
   return me;
 }
 
+function fillWorkspaceSelect() {
+  document.getElementById('ws-select').innerHTML = me.workspaces.map(w =>
+    `<option value="${w.id}"${w.id === workspace ? ' selected' : ''}>${esc(w.name)}</option>`).join('');
+}
+
 async function loadUsers() {
-  let data, me;
-  try { [data, me] = await Promise.all([fetch('/api/users').then(r => r.json()), loadMe()]); } catch { return; }
+  let data;
+  try { [data] = await Promise.all([fetch('/api/users').then(r => r.json()), loadMe()]); } catch { return; }
   document.getElementById('users-list').innerHTML =
     (data.owner_password_account ? `<div class="stat-row"><span class="stat-label">owner</span>
        <span class="src-state">owner · --owner-password</span></div>` : '') +
@@ -2102,29 +2139,35 @@ function copyInvite() {
 
 // The header's choice of workspace, and the Workspaces tab.
 async function loadWorkspaces() {
-  let data, me;
-  try { [data, me] = await Promise.all([fetch('/api/workspaces').then(r => r.json()), loadMe()]); } catch { return; }
-  const granted = new Set(me.granted.map(w => w.id));
-  const live = data.workspaces.filter(w => !w.deleted_at);
-  if (!live.some(w => w.id === workspace)) switchWorkspace(1);   // it was deleted
-  document.getElementById('ws-select').innerHTML = live.map(w =>
-    `<option value="${w.id}"${w.id === workspace ? ' selected' : ''}>${esc(w.name)}</option>`).join('');
+  let data;
+  try { [data] = await Promise.all([fetch('/api/workspaces').then(r => r.json()), loadMe()]); } catch { return; }
+  // one may have lost the workspace shown (deleted, or no longer a member)
+  if (!canRead() && me.workspaces.length) switchWorkspace(me.workspaces[0].id);
+  fillWorkspaceSelect();
+  applyAccess();
   document.getElementById('ws-list').innerHTML = data.workspaces.map(w => {
     const state = w.deleted_at
       ? `deleted · restorable until ${esc(new Date(w.purge_at * 1000).toLocaleDateString())}`
       : `${w.docs} docs`;
-    const actions = w.deleted_at
+    const actions = !w.manageable ? '' : w.deleted_at
       ? `<button class="src-btn" onclick="workspaceAction('restore', ${w.id})">restore</button>`
       : (w.default || w.legal_hold ? '' :
          `<button class="src-btn danger" onclick="deleteWorkspace(${w.id}, ${esc(JSON.stringify(w.name))})">delete</button>`);
-    const hold = w.default ? '' :
+    const hold = w.default || me.role !== 'owner' ? '' :
       `<button class="src-btn" title="A held workspace is neither deleted nor purged"
                onclick="workspaceAction('hold', ${w.id}, ${!w.legal_hold})">${w.legal_hold ? 'release hold' : 'hold'}</button>`;
-    const members = !w.deleted_at && granted.has(w.id)
-      ? `<button class="src-btn" onclick="toggleMembers(${w.id})">members</button>` : '';
+    const live = w.manageable && !w.deleted_at;
+    const members = live ? `<button class="src-btn" onclick="toggleMembers(${w.id})">members</button>` : '';
+    // who reads it besides its members
+    const visibility = live
+      ? `<select class="src-input user-role" title="Who reads it besides its members"
+                 onchange="setVisibility(${w.id}, this.value)">` +
+        [['private', 'members only'], ['internal', 'all users'], ['public', 'anyone']].map(([v, l]) =>
+          `<option value="${v}"${v === w.visibility ? ' selected' : ''}>${l}</option>`).join('') + '</select>'
+      : `<span class="src-state">${esc(w.visibility)}</span>`;
     return `<div class="stat-row">
       <span class="stat-label">${esc(w.name)}${w.legal_hold ? ' · on legal hold' : ''}</span>
-      <span class="user-actions"><span class="src-state">${state}</span>${members}${hold}${actions}</span>
+      <span class="user-actions"><span class="src-state">${state}</span>${visibility}${members}${hold}${actions}</span>
     </div>
     <div id="members-${w.id}" class="members" style="display:none"></div>`;
   }).join('');
@@ -2188,6 +2231,7 @@ function switchWorkspace(id) {
   workspace = Number(id);
   localStorage.setItem('dwitter.workspace', workspace);
   document.getElementById('ws-select').value = workspace;
+  applyAccess();
   // everything shown belonged to the other workspace
   srcCards.clear();
   document.getElementById('sources-list').dataset.names = '';
@@ -2215,6 +2259,14 @@ function deleteWorkspace(id, name) {
     workspaceAction('delete', id);
 }
 
+async function setVisibility(id, visibility) {
+  try {
+    await postJSON('/api/workspaces/visibility', { id, visibility });
+    setMsg('ws-msg', '', '');
+  } catch (err) { setMsg('ws-msg', err.message, 'error'); }
+  loadWorkspaces();
+}
+
 async function workspaceAction(action, id, on) {
   try {
     await postJSON('/api/workspaces/' + action, { id, on });
@@ -2223,7 +2275,7 @@ async function workspaceAction(action, id, on) {
   loadWorkspaces();
 }
 
-loadWorkspaces();
+start();
 
 // ---- Pipeline ----
 
@@ -2642,7 +2694,6 @@ async function loadSharedItem() {
     spot.style.display = '';
   } catch { /* ignore */ }
 }
-loadSharedItem();
 
 async function pickRandom() {
   const spot = document.getElementById('random-spotlight');

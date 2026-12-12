@@ -1153,15 +1153,15 @@ let accounts env = [
     ok (Auth.set_member auth owner ~workspace:one ~user:(id bob) Access.Manager);
     check Alcotest.bool "account manager can't grant" true
       (err (Auth.set_member auth am ~workspace:one ~user:(id am) Access.Reader));
-    check Alcotest.bool "nor see a workspace" true (Auth.workspaces_of auth am = []);
+    check Alcotest.bool "nor see a workspace" true (Auth.workspaces_of auth (Some am) = []);
     check Alcotest.bool "nor be made a member" true
       (err (Auth.set_member auth owner ~workspace:one ~user:(id am) Access.Reader));
     (* a manager grants in its workspace only *)
     ok (Auth.set_member auth bob ~workspace:one ~user:(id cy) Access.Reader);
     check Alcotest.bool "not in another" true (err (Auth.set_member auth bob ~workspace:two ~user:(id cy) Access.Reader));
-    check Alcotest.bool "cy reads one" true (Auth.access auth cy one = Some Access.Reader);
-    check Alcotest.bool "cy not two" true (Auth.access auth cy two = None);
-    check Alcotest.bool "the owner, everywhere" true (Auth.access auth owner two = Some Access.Manager);
+    check Alcotest.bool "cy reads one" true (Auth.access auth (Some cy) one = Some Access.Reader);
+    check Alcotest.bool "cy not two" true (Auth.access auth (Some cy) two = None);
+    check Alcotest.bool "the owner, everywhere" true (Auth.access auth (Some owner) two = Some Access.Manager);
     (* the admin panel: account managers and managers, not readers *)
     check Alcotest.bool "panel: am" true (Auth.may_use_admin auth am);
     check Alcotest.bool "panel: bob" true (Auth.may_use_admin auth bob);
@@ -1169,7 +1169,7 @@ let accounts env = [
     (* invites into a workspace: from its manager or the owner, for a user *)
     let token = ok (Auth.create_invite auth bob ~role:Role.User ~membership:(one, Access.Editor) ()) in
     let dee = ok (Auth.accept_invite auth ~token ~name:"dee" ~password:"password1" ~confirm:"password1") in
-    check Alcotest.bool "dee edits one" true (Auth.access auth dee one = Some Access.Editor);
+    check Alcotest.bool "dee edits one" true (Auth.access auth (Some dee) one = Some Access.Editor);
     check Alcotest.bool "not into another" true
       (err (Auth.create_invite auth bob ~role:Role.User ~membership:(two, Access.Reader) ()));
     check Alcotest.bool "no account managers from a manager" true
@@ -1180,7 +1180,7 @@ let accounts env = [
     check Alcotest.bool "a reader can't create" false (Auth.may_create_workspace auth cy);
     check Alcotest.bool "a manager can" true (Auth.may_create_workspace auth bob);
     Auth.created_by auth bob two;
-    check Alcotest.bool "bob runs two" true (Auth.access auth bob two = Some Access.Manager);
+    check Alcotest.bool "bob runs two" true (Auth.access auth (Some bob) two = Some Access.Manager);
     (* deleting an account takes its memberships *)
     ok (Auth.delete_user auth owner ~id:(id cy));
     check Alcotest.int "cy's membership gone" 0
@@ -1203,6 +1203,86 @@ let accounts env = [
          ~current:"from-the-flag" ~password:"password2" ~confirm:"password2"))));
 ]
 
+(* --- Access: who may reach what, through the router --- *)
+
+let access_tests env ~port = [
+  case "each workspace's content, pipeline and the instance, by access and visibility" (fun () ->
+    with_store (fun st ->
+    let two = WorkspaceId 2 in
+    ignore (workspace_with_post st default_workspace (DocHash "h1"));
+    let doc2 = workspace_with_post st two (DocHash "h2") in
+    let bot_token = String.make 40 'b' in
+    let auth = Auth.create ~store:st ~password:"" ~api_tokens:[(bot_token, (two, Access.Reader))] in
+    let ok = function Ok v -> v | Error e -> Alcotest.fail e in
+    let clock = Eio.Stdenv.clock env in
+    let owner = ok (Auth.setup ~clock auth ~code:(Auth.setup_code auth) ~name:"ann" ~password:"password1" ~confirm:"password1") in
+    let add role name = ok (Auth.add_user auth owner ~name ~role ~password:"password1") in
+    let bob = add Role.User "bob" and amy = add Role.Account_manager "amy" and cy = add Role.User "cy" in
+    ok (Auth.set_member auth owner ~workspace:two ~user:(Option.get bob.account) Access.Reader);
+    ok (Auth.set_member auth owner ~workspace:two ~user:(Option.get cy.account) Access.Manager);
+    let cookie w = [("Cookie", "authId=" ^ Auth.start_session auth w)] in
+    let as_owner = cookie owner and as_bob = cookie bob and as_amy = cookie amy and as_cy = cookie cy in
+    let as_bot = [("Authorization", "Bearer " ^ bot_token)] and anyone = [] in
+    let ctx = Server.{
+      store = st; broker = make_broker (); filter_cache = ref None; status_cache = make_status_cache ();
+      ctl = { paused = ref false; commands = Eio.Stream.create 16; strategy = ref Spread;
+              llm_active_docs = ref []; llm_status = ref []; source_status = ref [] };
+      get_logs = (fun () -> []); post_now = (fun () -> false); serve_mode = true; web_dir = None; auth } in
+    let base_url = Printf.sprintf "http://127.0.0.1:%d" port in
+    let status ?(meth = "GET") headers path =
+      if meth = "GET" then fst (Http_client.get ~env ~base_url ~path ~headers)
+      else match Http_client.post ~env ~base_url ~path ~headers ~body:"" with
+        | _ -> 200
+        | exception Http_client.Http_error (code, _) -> code in
+    let item2 = (List.hd (Store.get_feed st ~workspace:two ~limit:1 ~offset:0 ~item_type:(Some "dweet")
+                            ~tags:[] ~docs:[] ())).fi_id in
+    Eio.Switch.run @@ fun sw ->
+    Eio.Fiber.first
+      (fun () -> Http_server.run ~env ~sw ~port (Server.make_handler ~env ctx))
+      (fun () ->
+        let expect name code headers ?meth path = check Alcotest.int name code (status ?meth headers path) in
+        (* private workspaces: members only *)
+        expect "anyone: Default's feed" 401 anyone "/api/feed";
+        expect "the owner: any feed" 200 as_owner "/api/feed?workspace=2";
+        expect "bob: his workspace" 200 as_bob "/api/feed?workspace=2";
+        expect "bob: not Default" 403 as_bob "/api/feed";
+        expect "bob: not Default's stream" 403 as_bob "/api/stream";
+        expect "amy: no workspace at all" 403 as_amy "/api/feed?workspace=2";
+        (* an item is found only by who may read its workspace *)
+        expect "bob: an item of his" 200 as_bob (Printf.sprintf "/api/item?id=%d" item2);
+        expect "anyone: not found" 404 anyone (Printf.sprintf "/api/item?id=%d" item2);
+        (* a bot's token: its workspace, at its access *)
+        expect "bot: its workspace" 200 as_bot "/api/feed?workspace=2";
+        expect "bot: its own unless named" 200 as_bot "/api/feed";
+        expect "bot: not another" 403 as_bot "/api/feed?workspace=1";
+        expect "bot: a reader, not an editor" 403 as_bot "/api/sources?workspace=2";
+        (* editing and running a workspace *)
+        expect "bob, a reader: no sources" 403 as_bob "/api/sources?workspace=2";
+        expect "cy, a manager: its jobs" 200 as_cy "/api/jobs?workspace=2";
+        expect "cy: not Default's jobs" 403 as_cy "/api/jobs";
+        expect "bob: no flags" 403 as_bob ~meth:"POST" (Printf.sprintf "/api/flag?id=%d" item2);
+        expect "cy: no bump in Default" 403 as_cy ~meth:"POST" "/api/bump?id=1";
+        expect "cy: bump in its own" 409 as_cy ~meth:"POST" (Printf.sprintf "/api/bump?id=%d" doc2);
+        (* the instance is the owner's *)
+        expect "cy: no stats" 403 as_cy "/api/stats";
+        expect "cy: no pausing" 403 as_cy ~meth:"POST" "/api/pause";
+        expect "cy: no retrying everything" 403 as_cy ~meth:"POST" "/api/retry";
+        expect "the owner: stats" 200 as_owner "/api/stats";
+        (* the admin panel: amy (accounts) and cy (runs one), not bob *)
+        expect "amy: the panel" 200 as_amy "/admin";
+        expect "cy: the panel" 200 as_cy "/admin";
+        expect "bob: no panel" 302 as_bob "/admin";
+        (* visibility *)
+        Store.set_visibility st default_workspace Visibility.Public;
+        expect "public: anyone reads" 200 anyone "/api/feed";
+        expect "public: reading only" 403 as_bob "/api/sources";
+        Store.set_visibility st default_workspace Visibility.Internal;
+        expect "internal: not anyone" 401 anyone "/api/feed";
+        expect "internal: any user" 200 as_bob "/api/feed";
+        expect "internal: not an account manager" 403 as_amy "/api/feed";
+        expect "internal: not another workspace's bot" 403 as_bot "/api/feed?workspace=1")));
+]
+
 let () =
   Eio_main.run @@ fun env ->
   let env = (env :> Eio_unix.Stdenv.base) in
@@ -1221,6 +1301,7 @@ let () =
         "html",     html_text;
         "accounts", accounts env;
         "http",     http env ~port:(port + 1);
+        "access",   access_tests env ~port:(port + 2);
         "watcher",  watcher env;
         "store",    store;
         "liveness", liveness;

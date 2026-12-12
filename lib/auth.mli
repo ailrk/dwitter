@@ -9,12 +9,20 @@ open Types
 
 type t
 
-(* [account]: the stored account; None for the built-in owner of
-   --owner-password and for a bot's API token.  [everywhere]: its access to
-   every workspace (an owner's; a bot's for now); None: by membership. *)
-type who = { account : int option; name : string; role : Role.t; everywhere : Access.t option }
+(* Where an account's own access reaches. *)
+type reach =
+  | Everywhere                        (* an owner: manages every workspace *)
+  | Memberships of int                (* a user: its account's memberships *)
+  | Only of (workspace_id * Access.t) (* a bot: its token's workspace *)
+  | Nowhere                           (* an account manager *)
 
-val create : store:Store.t -> password:string -> api_tokens:string list -> t
+(* [account]: the stored account; None for the built-in owner of
+   --owner-password and for a bot's API token. *)
+type who = { account : int option; name : string; role : Role.t; reach : reach }
+
+(* [api_tokens]: each bot token with the workspace it is for, and its access there *)
+val create :
+  store:Store.t -> password:string -> api_tokens:(string * (workspace_id * Access.t)) list -> t
 val has_users : t -> bool
 val setup_code : t -> string   (* printed at startup while there is no owner *)
 val has_builtin_owner : t -> bool   (* --owner-password was given *)
@@ -36,12 +44,15 @@ val change_password :
 val reset_password : t -> who -> id:int -> password:string -> (unit, string) result
 val set_role       : t -> who -> id:int -> role:Role.t -> (unit, string) result
 val delete_user    : t -> who -> id:int -> (unit, string) result
-(* A workspace's access for [who]: everywhere's, or its membership. *)
-val access         : t -> who -> workspace_id -> Access.t option
-val workspaces_of  : t -> who -> (workspace_id * Access.t) list   (* those it may see *)
-val may_use_admin  : t -> who -> bool   (* manages accounts, or a workspace *)
-(* Members: changed by the owner or the workspace's managers only. *)
+(* What a request from [who] (None: not signed in) may do in a workspace:
+   its own access, else reading if the visibility allows. *)
+val access         : t -> who option -> workspace_id -> Access.t option
+val workspaces_of  : t -> who option -> (workspace_id * Access.t) list   (* those it may see, not deleted *)
+val may_use_admin  : t -> who -> bool   (* manages accounts, or edits or manages a workspace *)
+(* Members and visibility: changed by the owner or the workspace's
+   (signed-in) managers only. *)
 val may_grant      : t -> who -> workspace_id -> bool
+val set_visibility : t -> who -> workspace_id -> Visibility.t -> (unit, string) result
 val set_member     : t -> who -> workspace:workspace_id -> user:int -> Access.t -> (unit, string) result
 val remove_member  : t -> who -> workspace:workspace_id -> user:int -> (unit, string) result
 (* Workspaces: created by the owner or anyone running one ([created_by]
