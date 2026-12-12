@@ -236,12 +236,52 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   -webkit-backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--line);
   display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 24px;
+}
+
+.pipeline-row {
+  display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
-  padding: 8px 24px;
-  min-height: 44px;
+  gap: 8px;
 }
+
+.pipeline-ctrl-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--sans);
+  font-size: 12px;
+  color: var(--faint);
+}
+
+.pipeline-ctrl-group select {
+  font-family: var(--sans);
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border: 1px solid var(--line-ctrl);
+  border-radius: 7px;
+  background: var(--paper-elev);
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.pipeline-pause-banner {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 24px;
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border-bottom: 1px solid var(--warn-line);
+  font-family: var(--sans);
+  font-size: 13px;
+}
+.pipeline-pause-banner.visible { display: flex; }
 
 .pipeline-summary {
   flex: 1;
@@ -445,15 +485,10 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 .pipeline-search::placeholder { color: var(--faint); }
 
 @media (max-width: 720px) {
-  .pipeline-header { padding: 8px 16px; }
-  .pipeline-summary { order: 1; flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  #sort-btn         { order: 2; }
-  #removed-btn      { order: 3; }
-  #strategy-btn     { order: 4; }
-  #delivery-btn     { order: 5; }
-  #ws-pause-btn     { order: 6; }
-  #pause-btn        { order: 7; }
-  #pipeline-search  { order: 8; flex: 0 0 100%; width: 100%; transition: border-color 0.15s; font-size: 14px; }
+  .pipeline-header { padding: 10px 16px; }
+  .pipeline-pause-banner { padding: 10px 16px; flex-wrap: wrap; }
+  .pipeline-summary { flex: 1 1 100%; }
+  #pipeline-search { flex: 1 1 100%; width: 100%; font-size: 14px; }
   #pipeline-search:focus { width: 100%; }
 
   .stats-section { padding: 18px 16px; }
@@ -538,13 +573,22 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 .job-card.bump-flash { animation: bump-flash 1.2s ease forwards; }
 
 .job-error {
-  margin-top: 6px;
+  margin-top: 7px;
   font-family: var(--mono);
   font-size: 11.5px;
   color: var(--warn);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 5px;
+  background: var(--warn-bg);
+}
+.job-error.expanded {
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow: visible;
 }
 
 .job-card.running-now {
@@ -783,8 +827,8 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
       <button id="filter-clear" class="filter-clear" style="display:none" onclick="clearFilters()">× clear</button>
       <div class="filter-bar-right">
         <button class="random-btn" onclick="pickRandom()">random</button>
-        <button id="more-btn" class="more-btn manager-only" onclick="forcePost()" title="This workspace's next post, now">more</button>
-        <button id="rewind-btn" class="more-btn danger manager-only" onclick="confirmResetFeed()" title="Queue this workspace's posts again: its feed starts over">rewind</button>
+        <button id="more-btn" class="more-btn manager-only" onclick="forcePost()" title="Publish this workspace's next queued post now">Post next</button>
+        <button id="rewind-btn" class="more-btn danger manager-only" onclick="confirmResetFeed()" title="Queue this workspace's posts again: its feed starts over">Rewind</button>
       </div>
     </div>
     <div id="banner" class="new-banner"></div>
@@ -804,17 +848,38 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 <div id="view-pipeline" style="display:none">
   <div class="admin-page">
     <div class="pipeline-header">
-      <div id="pipeline-summary" class="pipeline-summary">Loading…</div>
-      <input id="pipeline-search" class="pipeline-search" type="search"
-             placeholder="search…" oninput="onPipelineSearch(this.value)">
-      <button id="sort-btn" class="sort-btn" onclick="toggleSort()">↑ priority</button>
-      <button id="removed-btn" class="sort-btn" onclick="toggleRemoved()" style="display:none"
-              title="Documents whose source no longer holds them; their posts stay"></button>
-      <button id="strategy-btn" class="strategy-btn manager-only" onclick="cycleStrategy()" title="Which of this workspace's documents goes next">spread</button>
-      <button id="delivery-btn" class="strategy-btn manager-only" onclick="toggleDelivery()"
-              title="How this workspace's posts reach its feed: one a minute, or a document's all at once when it is done">drip</button>
-      <button id="ws-pause-btn" class="pause-btn running manager-only" onclick="toggleWsPause()" title="This workspace's tasks wait; other workspaces go on">Pause workspace</button>
-      <button id="pause-btn" class="pause-btn running owner-only" onclick="togglePause()" title="Every workspace's tasks wait">Pause all</button>
+      <div class="pipeline-row">
+        <div id="pipeline-summary" class="pipeline-summary">Loading…</div>
+        <input id="pipeline-search" class="pipeline-search" type="search"
+               placeholder="filter documents…" oninput="onPipelineSearch(this.value)">
+        <button id="sort-btn" class="sort-btn" onclick="toggleSort()">↑ priority</button>
+        <button id="removed-btn" class="sort-btn" onclick="toggleRemoved()" style="display:none"
+                title="Documents whose source no longer holds them; their posts stay"></button>
+      </div>
+      <div id="pipeline-controls" class="pipeline-row manager-only">
+        <label class="pipeline-ctrl-group" title="Which of this workspace's documents goes next">
+          Strategy
+          <select id="strategy-select" onchange="setStrategy(this.value)">
+            <option value="spread">Spread (turn by turn)</option>
+            <option value="synthesis">Synthesis first</option>
+            <option value="random">Random</option>
+          </select>
+        </label>
+        <label class="pipeline-ctrl-group" title="How this workspace's posts reach its feed">
+          Delivery
+          <select id="delivery-select" onchange="setDelivery(this.value)">
+            <option value="drip">Drip (1 / min)</option>
+            <option value="at_once">All at once</option>
+          </select>
+        </label>
+        <div style="margin-left:auto; display:flex; gap:6px; flex-wrap:wrap">
+          <button id="ws-pause-btn" class="pause-btn running manager-only" onclick="toggleWsPause()" title="This workspace's tasks wait; other workspaces go on">Pause workspace</button>
+          <button id="pause-btn" class="pause-btn running owner-only" onclick="togglePause()" title="Every workspace's tasks wait">Pause all</button>
+        </div>
+      </div>
+    </div>
+    <div id="pipeline-pause-banner" class="pipeline-pause-banner">
+      <span id="pipeline-pause-text"></span>
     </div>
     <div id="pipeline-list"></div>
   </div>
@@ -1983,28 +2048,34 @@ function sourceLabel(src) {
   return kind ? kind + ' ' + short : short;
 }
 
+const expandedErrors = new Set();
+
+function toggleJobError(el, docId) {
+  if (expandedErrors.has(docId)) expandedErrors.delete(docId);
+  else expandedErrors.add(docId);
+  el.classList.toggle('expanded', expandedErrors.has(docId));
+}
+
 function renderJobCard(j, rank) {
   const style   = cardStyle(j);
   const label   = j.doc_status === 'processing' ? kindLabel(j.active_kind) : j.doc_status;
   const name    = j.file_name.replace(/\.[^.]+$/, '');
   const canBump  = j.doc_status === 'processing' || j.doc_status === 'pending';
   const rankStr  = rank != null ? `<span class="queue-rank">#${rank}</span>` : '';
-  const prioStr  = canBump && j.queue_priority < 999
-    ? `<span class="priority-num">p${j.queue_priority}</span>` : '';
   const boostStr = j.boost === 'up'   ? `<span class="boost-badge up">↑ boosted</span>`
                  : j.boost === 'down' ? `<span class="boost-badge down">↓ deprioritized</span>`
                  : '';
   const llmStr   = j.llm_active ? `<span class="llm-badge">LLM</span>` : '';
   const runningNow = j.doc_status === 'processing' && j.running > 0;
+  const errExpanded = expandedErrors.has(j.doc_id);
 
   return `
     <div class="job-card${runningNow ? ' running-now' : ''}" data-doc-id="${j.doc_id}">
       <div class="job-top">
         <div class="job-dot ${dotClass(j)}"></div>
-        <div class="job-name" title="${esc(name)}">${esc(name)}</div>
+        <div class="job-name" title="${esc(j.file_name)}">${esc(name)}</div>
         ${j.source ? `<span class="source-badge" title="${esc(j.source)}">${esc(sourceLabel(j.source))}</span>` : ''}
         ${rankStr}
-        ${prioStr}
         ${boostStr}
         ${llmStr}
         <span class="stage-badge s-${style}">${esc(label)}</span>
@@ -2018,9 +2089,9 @@ function renderJobCard(j, rank) {
       <div class="job-bottom">
         <span class="job-detail">${stageDetail(j)}</span>
         <span class="job-counts">${countsText(j)}</span>
-        <span class="job-time">${reltime(j.updated_at)}</span>
+        <span class="job-time" title="${esc(new Date(j.updated_at * 1000).toLocaleString())}">${reltime(j.updated_at)}</span>
       </div>
-      ${j.error ? `<div class="job-error">${esc(j.error.slice(0, 120))}</div>` : ''}
+      ${j.error ? `<div class="job-error${errExpanded ? ' expanded' : ''}" title="Click to expand" onclick="toggleJobError(this,${j.doc_id})">${esc(j.error)}</div>` : ''}
     </div>`;
 }
 
@@ -2073,7 +2144,8 @@ async function bumpDoc(btn, docId) {
       card.classList.add('bump-flash');
       card.querySelector('.drop-btn')?.classList.remove('dropped');
     }
-  } catch { /* ignore */ }
+    lastPipelineKey = '';
+  } catch { toast('Failed to update document priority', 'error'); }
   btn.disabled = false;
 }
 
@@ -2081,9 +2153,15 @@ async function retryDoc(btn, docId) {
   btn.disabled = true;
   try {
     const res = await fetch(docId != null ? `/api/retry?id=${docId}` : '/api/retry', { method: 'POST' });
-    if (res.ok) btn.textContent = '↻ queued';
-    else btn.disabled = false;
-  } catch { btn.disabled = false; }
+    if (res.ok) {
+      btn.textContent = '↻ queued';
+      lastPipelineKey = '';
+      toast('Failed tasks requeued', 'ok');
+    } else {
+      btn.disabled = false;
+      toast('Could not requeue tasks', 'error');
+    }
+  } catch { btn.disabled = false; toast('Connection lost', 'error'); }
 }
 
 async function dropDoc(btn, docId) {
@@ -2098,19 +2176,41 @@ async function dropDoc(btn, docId) {
       btn.classList.add('dropped');
       const card = btn.closest('.job-card');
       document.getElementById('pipeline-list').append(card);
-      // also clear any bump highlight on sibling
       card.querySelector('.bump-btn')?.classList.remove('bumped');
     }
-  } catch { /* ignore */ }
+    lastPipelineKey = '';
+  } catch { toast('Failed to update document priority', 'error'); }
   btn.disabled = false;
+}
+
+let allPausedState = false;
+let wsPausedState = false;
+
+function updatePauseBanner() {
+  const banner = document.getElementById('pipeline-pause-banner');
+  const text = document.getElementById('pipeline-pause-text');
+  if (!banner || !text) return;
+  if (serveMode) { banner.classList.remove('visible'); return; }
+  if (allPausedState) {
+    text.textContent = 'Global pipeline is paused — no tasks or source polls are running across any workspace.';
+    banner.classList.add('visible');
+  } else if (wsPausedState) {
+    text.textContent = 'This workspace is paused — its queued tasks wait while other workspaces continue.';
+    banner.classList.add('visible');
+  } else {
+    banner.classList.remove('visible');
+  }
 }
 
 async function toggleWsPause() {
   const paused = document.getElementById('ws-pause-btn').classList.contains('paused');
   try {
     await postJSON('/api/workspaces/pause', { id: workspace, on: !paused });
-    setPauseBtn(!paused, 'ws-pause-btn');
-  } catch { /* ignore */ }
+    wsPausedState = !paused;
+    setPauseBtn(wsPausedState, 'ws-pause-btn');
+    updatePauseBanner();
+    toast(wsPausedState ? 'Workspace paused' : 'Workspace resumed', 'ok');
+  } catch (e) { toast(e.message || 'Failed to toggle workspace pause', 'error'); }
 }
 
 async function togglePause() {
@@ -2119,23 +2219,29 @@ async function togglePause() {
   try {
     const res  = await fetch(paused ? '/api/resume' : '/api/pause', { method: 'POST' });
     const data = await res.json();
-    setPauseBtn(data.paused);
-  } catch { /* ignore */ }
+    allPausedState = !!data.paused;
+    setPauseBtn(allPausedState);
+    updatePauseBanner();
+    toast(allPausedState ? 'All workspaces paused' : 'Pipeline resumed', 'ok');
+  } catch { toast('Failed to update pause state', 'error'); }
 }
 
 let pipelineSortAsc = true;
 let pipelineSearch  = '';
 let lastJobs = null;
+let lastPipelineKey = '';
 
 function toggleSort() {
   pipelineSortAsc = !pipelineSortAsc;
   document.getElementById('sort-btn').textContent =
     pipelineSortAsc ? '↑ priority' : '↓ priority';
+  lastPipelineKey = '';
   if (lastJobs) renderPipelineJobs(lastJobs);
 }
 
 function onPipelineSearch(val) {
   pipelineSearch = val.trim().toLowerCase();
+  lastPipelineKey = '';
   if (lastJobs) renderPipelineJobs(lastJobs);
 }
 
@@ -2164,7 +2270,7 @@ const SECTION_LABELS = { 0: 'Running', 1: 'Queued', 2: 'Completed' };
 let serveMode = false;
 
 function setPipelineMode(isServe) {
-  ['sort-btn', 'strategy-btn', 'delivery-btn', 'ws-pause-btn', 'pause-btn', 'pipeline-search'].forEach(id => {
+  ['sort-btn', 'pipeline-controls', 'pipeline-search'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.style.display = isServe ? 'none' : '';
   });
@@ -2172,6 +2278,7 @@ function setPipelineMode(isServe) {
 
 function renderServeMode() {
   document.getElementById('pipeline-summary').textContent = '';
+  document.getElementById('pipeline-pause-banner').classList.remove('visible');
   document.getElementById('pipeline-list').innerHTML = `
     <div class="serve-mode-banner">
       <div class="serve-icon"></div>
@@ -2185,10 +2292,15 @@ let showRemoved = false;
 
 function toggleRemoved() {
   showRemoved = !showRemoved;
+  lastPipelineKey = '';
   if (lastJobs) renderPipelineJobs(lastJobs);
 }
 
 function renderPipelineJobs(jobs) {
+  const key = JSON.stringify([workspace, pipelineSortAsc, pipelineSearch, showRemoved, jobs]);
+  if (key === lastPipelineKey) return;
+  lastPipelineKey = key;
+
   const removed = jobs.filter(j => j.doc_status === 'removed').length;
   const btn = document.getElementById('removed-btn');
   btn.style.display = removed ? '' : 'none';
@@ -2212,18 +2324,14 @@ function renderPipelineJobs(jobs) {
     const active = g <= 1;
     html += renderJobCard(j, active ? rank++ : null);
   });
-  document.getElementById('pipeline-list').innerHTML = html;
+  document.getElementById('pipeline-list').innerHTML = html ||
+    `<div class="empty"><h2>No documents</h2><p>${pipelineSearch ? 'No documents match your filter.' : 'Upload files or add a source in Sources.'}</p></div>`;
   document.getElementById('pipeline-summary').textContent = pipelineSearch
     ? `${filtered.length} of ${jobs.length} docs — ${summarize(filtered)}`
     : `${jobs.length} docs — ${summarize(jobs)}`;
 }
 
 async function loadPipeline() {
-  if (!cacheReady) {
-    document.getElementById('pipeline-list').innerHTML = '<div class="empty"><p>Loading…</p></div>';
-    document.getElementById('pipeline-summary').textContent = '';
-    return;
-  }
   try {
     const [resp, state, { workspaces }] = await Promise.all([
       fetch(withWs('/api/jobs')).then(r => r.json()),
@@ -2235,13 +2343,19 @@ async function loadPipeline() {
     setPipelineMode(serveMode);
     if (serveMode) {
       lastJobs = [];
+      lastPipelineKey = '';
       renderServeMode();
     } else {
       lastJobs = resp.jobs;
-      setPauseBtn(state.paused);
-      setPauseBtn(!!ws.paused, 'ws-pause-btn');
-      setStrategyBtn(ws.strategy || 'spread');
-      setDeliveryBtn(ws.delivery || 'drip');
+      allPausedState = !!state.paused;
+      wsPausedState = !!ws.paused;
+      setPauseBtn(allPausedState);
+      setPauseBtn(wsPausedState, 'ws-pause-btn');
+      updatePauseBanner();
+      const stratSel = document.getElementById('strategy-select');
+      if (stratSel) stratSel.value = stratSel.dataset.prev = ws.strategy || 'spread';
+      const delSel = document.getElementById('delivery-select');
+      if (delSel) delSel.value = delSel.dataset.prev = ws.delivery || 'drip';
       renderPipelineJobs(lastJobs);
     }
   } catch {
@@ -2249,37 +2363,30 @@ async function loadPipeline() {
   }
 }
 
-// how this workspace's posts reach its feed
-function setDeliveryBtn(d) {
-  const btn = document.getElementById('delivery-btn');
-  btn.dataset.delivery = d;
-  btn.textContent = d === 'at_once' ? 'all at once' : 'drip';
+async function setDelivery(next) {
+  const sel = document.getElementById('delivery-select');
+  const prev = sel.dataset.prev || sel.value;
+  try {
+    await postJSON('/api/workspaces/delivery', { id: workspace, delivery: next });
+    sel.dataset.prev = next;
+    toast(`Delivery set to ${next === 'at_once' ? 'all at once' : 'drip'}`, 'ok');
+  } catch (e) {
+    sel.value = prev;
+    toast(e.message || 'Failed to update delivery', 'error');
+  }
 }
 
-async function toggleDelivery() {
-  const cur = document.getElementById('delivery-btn').dataset.delivery;
-  const next = cur === 'at_once' ? 'drip' : 'at_once';
-  setDeliveryBtn(next);
-  try { await postJSON('/api/workspaces/delivery', { id: workspace, delivery: next }); }
-  catch { setDeliveryBtn(cur); }
-}
-
-const strategies = ['spread', 'random', 'synthesis'];
-
-function setStrategyBtn(name) {
-  const btn = document.getElementById('strategy-btn');
-  if (btn) btn.textContent = name;
-}
-
-async function cycleStrategy() {
-  const btn = document.getElementById('strategy-btn');
-  if (!btn) return;
-  const cur  = btn.textContent;
-  const idx  = strategies.indexOf(cur);
-  const next = strategies[(idx + 1) % strategies.length];
-  setStrategyBtn(next);
-  try { await postJSON('/api/workspaces/strategy', { id: workspace, strategy: next }); }
-  catch { setStrategyBtn(cur); }
+async function setStrategy(next) {
+  const sel = document.getElementById('strategy-select');
+  const prev = sel.dataset.prev || sel.value;
+  try {
+    await postJSON('/api/workspaces/strategy', { id: workspace, strategy: next });
+    sel.dataset.prev = next;
+    toast(`Strategy set to ${next}`, 'ok');
+  } catch (e) {
+    sel.value = prev;
+    toast(e.message || 'Failed to update strategy', 'error');
+  }
 }
 
 async function loadLogs() {
@@ -2325,12 +2432,14 @@ async function forcePost() {
   try {
     const res  = await fetch(withWs('/api/post'), { method: 'POST' });
     const data = await res.json();
-    if (!data.ok) {
+    if (data.ok) {
+      toast('Posted next item', 'ok');
+    } else {
       btn.classList.add('empty');
-      btn.textContent = 'empty';
-      setTimeout(() => { btn.textContent = 'more'; btn.classList.remove('empty'); }, 2000);
+      btn.textContent = 'Nothing queued';
+      setTimeout(() => { btn.textContent = 'Post next'; btn.classList.remove('empty'); }, 2000);
     }
-  } catch { /* ignore */ }
+  } catch { toast('Failed to post', 'error'); }
   setTimeout(() => { btn.disabled = false; }, 1500);
 }
 </script>
