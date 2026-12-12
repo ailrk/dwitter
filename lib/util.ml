@@ -177,3 +177,9 @@ let truncate_display s max_w suffix =
     String.sub s 0 !cut ^ suffix
   end
 
+
+(* "2026-12-12T10:23:34Z": a time as UTC, to the second *)
+let iso8601 t =
+  let g = Unix.gmtime t in
+  Printf.sprintf "%04d-%02d-%02dT%02d:%02d:%02dZ"
+    (g.tm_year + 1900) (g.tm_mon + 1) g.tm_mday g.tm_hour g.tm_min g.tm_sec

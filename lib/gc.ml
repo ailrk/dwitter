@@ -21,9 +21,10 @@ type stats = {
   mutable db_bytes : int;  (* returned to the disk from the database file *)
   mutable evicted : int;   (* removed docs deleted for good *)
   mutable purged  : int;   (* deleted workspaces purged *)
+  mutable forgotten : int; (* audit entries past a year *)
 }
 
-let zero () = { tasks = 0; files = 0; bytes = 0; pages = 0; db_bytes = 0; evicted = 0; purged = 0 }
+let zero () = { tasks = 0; files = 0; bytes = 0; pages = 0; db_bytes = 0; evicted = 0; purged = 0; forgotten = 0 }
 
 type t = {
   store       : Store.t;
@@ -91,6 +92,7 @@ let sweep t ~grace =
      first, so what they held is collected below *)
   st.evicted <- Store.evict_removed_docs t.store
                   ~before:(Unix.gettimeofday () -. removed_doc_grace);
+  st.forgotten <- Store.forget_old_audit t.store;
   let live = Liveness.trace_all t.store in
   let ls dir = try Array.to_list (Sys.readdir dir) with Sys_error _ -> [] in
   let now = Unix.gettimeofday () in

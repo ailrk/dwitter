@@ -354,6 +354,14 @@ header h1 {
 body:not(.is-owner) .owner-only, body:not(.can-manage) .manager-only,
 body:not(.can-edit) .editor-only, body:not(.can-read) .reader-only,
 body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only { display: none !important; }
+.audit-all { font-size: 13px; color: #666; display: flex; align-items: center; gap: 6px; margin-right: auto; }
+.audit-row { display: grid; grid-template-columns: 9em 7em 1fr; gap: 4px 12px; padding: 7px 0;
+             border-bottom: 1px solid #ece8e1; font-size: 13px; }
+.audit-row .when, .audit-row .who { color: #888; }
+.audit-row .what { overflow-wrap: anywhere; }
+.audit-row .why { grid-column: 3; color: #bf3a3a; }
+.audit-row.refused .what::before { content: "refused · "; color: #bf3a3a; }
+.audit-row.failed  .what::before { content: "failed · ";  color: #bf3a3a; }
 .members { margin: 0 0 8px 18px; padding-left: 12px; border-left: 2px solid #ece8e1; }
 .src-head { display: flex; align-items: center; gap: 10px; }
 .src-head .stat-label { font-weight: 600; color: #1a1a1a; }
@@ -996,6 +1004,7 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
       <button class="nav-btn editor-only" data-view="sources" onclick="showView('sources')">Sources</button>
       <button class="nav-btn" data-view="workspaces" onclick="showView('workspaces')">Workspaces</button>
       <button class="nav-btn accounts-only" data-view="users" onclick="showView('users')">Users</button>
+      <button class="nav-btn manager-only" data-view="audit" onclick="showView('audit')">Audit</button>
       <button class="nav-btn" onclick="location.href='/profile'">Profile</button>
       <button class="nav-btn" onclick="adminLogout()" style="margin-left:8px;border-color:#e0b0b0;color:#bf3a3a">Logout</button>
     </nav>
@@ -1047,6 +1056,19 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
       <button id="pause-btn" class="pause-btn running owner-only" onclick="togglePause()">Pause</button>
     </div>
     <div id="pipeline-list"></div>
+  </div>
+</div>
+
+<div id="view-audit" style="display:none">
+  <div class="page">
+    <div class="stats-section">
+      <div class="src-add-row" style="margin-bottom:8px">
+        <label class="owner-only audit-all"><input type="checkbox" id="audit-all" onchange="loadAudit()"> everyone's, not just this workspace</label>
+        <a id="audit-export" class="src-btn" href="#" onclick="exportAudit(event)">Export CSV</a>
+      </div>
+      <div id="audit-list"></div>
+      <button id="audit-older" class="src-btn" style="display:none; margin-top:8px" onclick="loadAudit(true)">older</button>
+    </div>
   </div>
 </div>
 
@@ -1217,6 +1239,7 @@ function showView(view) {
   document.getElementById('view-sources').style.display  = view === 'sources'  ? '' : 'none';
   document.getElementById('view-users').style.display    = view === 'users'    ? '' : 'none';
   document.getElementById('view-workspaces').style.display = view === 'workspaces' ? '' : 'none';
+  document.getElementById('view-audit').style.display = view === 'audit' ? '' : 'none';
   document.querySelectorAll('.nav-btn').forEach(b =>
     b.classList.toggle('active', b.dataset.view === view));
   window.scrollTo(0, scrollPositions[view] || 0);
@@ -1225,6 +1248,7 @@ function showView(view) {
   if (view === 'sources')  loadSources();
   if (view === 'users')    loadUsers();
   if (view === 'workspaces') loadWorkspaces();
+  if (view === 'audit')    loadAudit();
   if (view === 'feed')     dismissRandom();
 }
 
@@ -2227,6 +2251,45 @@ async function memberAction(action, id, user, access) {
   loadMembers(id);
 }
 
+// ---- Audit ----
+
+// The log of the workspace shown (the owner: everyone's, if chosen),
+// newest first, fifty at a time.
+let auditOldest = null;
+const auditScope = () => document.getElementById('audit-all').checked ? 'all' : workspace;
+
+async function loadAudit(older = false) {
+  if (!older) auditOldest = null;
+  const before = auditOldest ? '&before=' + auditOldest : '';
+  let entries;
+  try {
+    const res = await fetch(`/api/audit?workspace=${auditScope()}&limit=50${before}`);
+    entries = await res.json();
+    if (!res.ok) throw new Error(entries.error);
+  } catch (err) {
+    document.getElementById('audit-list').innerHTML = `<div class="empty"><p>${esc(err.message)}</p></div>`;
+    return;
+  }
+  const html = entries.map(e => `
+    <div class="audit-row ${esc(e.outcome)}">
+      <span class="when" title="${esc(new Date(e.at * 1000).toLocaleString())}">${reltime(e.at)}</span>
+      <span class="who">${esc(e.actor || 'not signed in')}</span>
+      <span class="what">${esc(e.action)}${e.target ? ' · ' + esc(e.target) : ''}${
+        auditScope() === 'all' && e.workspace_name ? ' · in ' + esc(e.workspace_name) : ''}</span>
+      ${e.detail ? `<span class="why">${esc(e.detail)}</span>` : ''}
+    </div>`).join('');
+  const list = document.getElementById('audit-list');
+  if (older) list.insertAdjacentHTML('beforeend', html);
+  else list.innerHTML = html || '<div class="empty"><p>Nothing yet</p></div>';
+  if (entries.length) auditOldest = entries[entries.length - 1].id;
+  document.getElementById('audit-older').style.display = entries.length === 50 ? '' : 'none';
+}
+
+function exportAudit(e) {
+  e.preventDefault();
+  location.href = `/api/audit?workspace=${auditScope()}&format=csv`;
+}
+
 function switchWorkspace(id) {
   workspace = Number(id);
   localStorage.setItem('dwitter.workspace', workspace);
@@ -2239,6 +2302,7 @@ function switchWorkspace(id) {
   clearFilters();   // also reloads the feed
   if (currentView === 'pipeline') loadPipeline();
   if (currentView === 'sources')  loadSources();
+  if (currentView === 'audit')    loadAudit();
 }
 
 async function createWorkspace(e) {

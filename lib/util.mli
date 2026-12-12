@@ -18,3 +18,4 @@ val fmt_size         : int -> string
 val utf8_decode      : string -> int -> int * int
 val display_width    : string -> int
 val truncate_display : string -> int -> string -> string
+val iso8601          : float -> string   (* "2026-12-12T10:23:34Z", UTC *)

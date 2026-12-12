@@ -126,6 +126,27 @@ let schema = {|
     created_at   REAL    NOT NULL,
     expires_at   REAL    NOT NULL
   );
+  -- Who did what, when, where, and how it went.  Append-only (the triggers
+  -- refuse changes, and deletes before a year); it outlives its workspace,
+  -- so the workspace's name is kept with each entry.
+  CREATE TABLE IF NOT EXISTS audit (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    at             REAL    NOT NULL,
+    actor          TEXT    NOT NULL,              -- account name, "bot <token id>", or "" (not signed in)
+    actor_id       INTEGER,                       -- the account
+    workspace_id   INTEGER,                       -- NULL: the instance
+    workspace_name TEXT,
+    action         TEXT    NOT NULL,              -- "POST /api/...", "sign in", ...
+    target         TEXT    NOT NULL DEFAULT '',   -- what it was about
+    outcome        TEXT    NOT NULL CHECK (outcome IN ('ok', 'refused', 'failed')),
+    detail         TEXT    NOT NULL DEFAULT ''    -- why, when not ok
+  );
+  CREATE INDEX IF NOT EXISTS audit_by_workspace ON audit (workspace_id, id);
+  CREATE TRIGGER IF NOT EXISTS audit_append_only BEFORE UPDATE ON audit
+    BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
+  CREATE TRIGGER IF NOT EXISTS audit_kept_a_year BEFORE DELETE ON audit
+    WHEN old.at > unixepoch() - 365 * 86400
+    BEGIN SELECT RAISE(ABORT, 'audit entries are kept a year'); END;
   -- Sources added from the admin UI (feeds), watched besides the
   -- configured ones.
   CREATE TABLE IF NOT EXISTS sources (
@@ -608,6 +629,53 @@ let delete_user store id =
   with_transaction store (fun () ->
     exec store "DELETE FROM memberships WHERE user_id = ?" ~args:[Int id];
     exec store "DELETE FROM users WHERE id = ?" ~args:[Int id])
+
+(* --- Audit log --- *)
+
+type audit_entry = {
+  au_id        : int;
+  au_at        : float;
+  au_actor     : string;
+  au_actor_id  : int option;
+  au_workspace : (workspace_id * string) option;   (* None: the instance *)
+  au_action    : string;
+  au_target    : string;
+  au_outcome   : string;   (* ok, refused, failed *)
+  au_detail    : string;
+}
+
+let add_audit store (e : audit_entry) =
+  exec store
+    {|INSERT INTO audit (at, actor, actor_id, workspace_id, workspace_name, action, target, outcome, detail)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)|}
+    ~args:[Float e.au_at; Text e.au_actor;
+           (match e.au_actor_id with Some i -> Int i | None -> Null);
+           (match e.au_workspace with Some (w, _) -> ws w | None -> Null);
+           (match e.au_workspace with Some (_, n) -> Text n | None -> Null);
+           Text e.au_action; Text e.au_target; Text e.au_outcome; Text e.au_detail]
+
+(* Newest first, older than entry [before]: a workspace's ([`Workspace]),
+   or everything ([`All]). *)
+let audit_entries store ~scope ?before ~limit () =
+  let where, args = match scope with
+    | `All -> "1", []
+    | `Workspace w -> "workspace_id = ?", [ws w] in
+  let where, args = match before with
+    | Some id -> where ^ " AND id < ?", args @ [Int id]
+    | None -> where, args in
+  query store
+    ("SELECT id, at, actor, actor_id, workspace_id, workspace_name, action, target, outcome, detail FROM audit WHERE "
+     ^ where ^ " ORDER BY id DESC LIMIT ?") ~args:(args @ [Int limit])
+    (fun s ->
+      let int_opt i = match Sqlite3.column s i with Sqlite3.Data.INT n -> Some (Int64.to_int n) | _ -> None in
+      { au_id = int_col s 0; au_at = float_col s 1; au_actor = text_col s 2; au_actor_id = int_opt 3;
+        au_workspace = Option.map (fun w -> (WorkspaceId w, text_col s 5)) (int_opt 4);
+        au_action = text_col s 6; au_target = text_col s 7; au_outcome = text_col s 8; au_detail = text_col s 9 })
+
+(* Entries older than a year, which nobody keeps: -> how many. *)
+let forget_old_audit store =
+  exec store "DELETE FROM audit WHERE at <= unixepoch() - 365 * 86400";
+  changes store
 
 (* --- Memberships --- *)
 

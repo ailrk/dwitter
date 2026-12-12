@@ -13,6 +13,7 @@ type stats = {
   mutable db_bytes : int;  (* returned to the disk from the database file *)
   mutable evicted : int;   (* removed docs deleted for good *)
   mutable purged  : int;   (* deleted workspaces purged *)
+  mutable forgotten : int; (* audit entries past a year *)
 }
 
 (* How long a removed doc that nothing refers to is kept (then evicted). *)

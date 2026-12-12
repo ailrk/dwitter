@@ -136,6 +136,20 @@ type ctx = {
   auth         : Auth.t;
 }
 
+(* --- Audit log --- *)
+
+(* An entry: by [who] (or, not signed in, the name someone gave), about
+   [workspace] (None: the instance). *)
+let record (c : ctx) ?(who : Auth.who option) ?(actor = "") ?workspace ~action ?(target = "") ?(detail = "")
+    outcome =
+  Store.add_audit c.store {
+    au_id = 0; au_at = Unix.gettimeofday ();
+    au_actor = (match who with Some w -> w.name | None -> actor);
+    au_actor_id = Option.bind who (fun w -> w.account);
+    au_workspace = Option.map (fun w ->
+      (w, match Store.get_workspace c.store w with Some ws -> ws.ws_name | None -> "")) workspace;
+    au_action = action; au_target = target; au_outcome = outcome; au_detail = detail }
+
 let form_fields (req : Http_server.request) =
   String.split_on_char '&' (req.body ())
   |> List.filter_map (fun s ->
@@ -159,29 +173,38 @@ let redirect_error flow page msg =
   Http_server.write_redirect flow (page ^ (if String.contains page '?' then "&" else "?")
                                    ^ "error=" ^ Util.url_encode msg)
 
-let handle_login ~env (auth : Auth.t) flow (req : Http_server.request) =
+(* Signing in, setting up and accepting an invite answer with a redirect
+   either way, so they record their own outcome; a failure names whoever
+   was tried. *)
+let handle_login ~env (c : ctx) flow (req : Http_server.request) =
   let f = form_fields req in
-  match Auth.login ~clock:(Eio.Stdenv.clock env) auth
-          ~name:(String.trim (field f "name")) ~password:(field f "password") with
-  | Ok w             -> with_session auth flow req w
+  let name = String.trim (field f "name") in
+  match Auth.login ~clock:(Eio.Stdenv.clock env) c.auth ~name ~password:(field f "password") with
+  | Ok w             -> record c ~who:w ~action:"sign in" "ok"; with_session c.auth flow req w
   | Error `No_users  -> Http_server.write_redirect flow "/setup"
-  | Error `Wrong     -> redirect_error flow "/login" "Wrong name or password."
+  | Error `Wrong     ->
+    record c ~actor:name ~action:"sign in" ~detail:"wrong name or password" "refused";
+    redirect_error flow "/login" "Wrong name or password."
 
-let handle_setup ~env (auth : Auth.t) flow (req : Http_server.request) =
+let handle_setup ~env (c : ctx) flow (req : Http_server.request) =
   let f = form_fields req in
-  match Auth.setup ~clock:(Eio.Stdenv.clock env) auth ~code:(String.trim (field f "code"))
-          ~name:(String.trim (field f "name")) ~password:(field f "password") ~confirm:(field f "confirm") with
-  | Ok w    -> with_session auth flow req w
-  | Error e -> redirect_error flow "/setup" e
+  let name = String.trim (field f "name") in
+  match Auth.setup ~clock:(Eio.Stdenv.clock env) c.auth ~code:(String.trim (field f "code"))
+          ~name ~password:(field f "password") ~confirm:(field f "confirm") with
+  | Ok w    -> record c ~who:w ~action:"set up the instance" "ok"; with_session c.auth flow req w
+  | Error e ->
+    record c ~actor:name ~action:"set up the instance" ~detail:e "refused";
+    redirect_error flow "/setup" e
 
 (* POST /api/invite: an invite link's form creates the account. *)
-let handle_accept_invite (auth : Auth.t) flow (req : Http_server.request) =
+let handle_accept_invite (c : ctx) flow (req : Http_server.request) =
   let f = form_fields req in
-  let token = field f "token" in
-  match Auth.accept_invite auth ~token ~name:(String.trim (field f "name"))
-          ~password:(field f "password") ~confirm:(field f "confirm") with
-  | Ok w    -> with_session auth flow req w
-  | Error e -> redirect_error flow ("/invite?token=" ^ Util.url_encode token) e
+  let token = field f "token" and name = String.trim (field f "name") in
+  match Auth.accept_invite c.auth ~token ~name ~password:(field f "password") ~confirm:(field f "confirm") with
+  | Ok w    -> record c ~who:w ~action:"accept an invite" "ok"; with_session c.auth flow req w
+  | Error e ->
+    record c ~actor:name ~action:"accept an invite" ~detail:e "refused";
+    redirect_error flow ("/invite?token=" ^ Util.url_encode token) e
 
 let handle_logout (auth : Auth.t) flow (req : Http_server.request) =
   Option.iter (Auth.end_session auth) (get_cookie req "authId");
@@ -886,6 +909,52 @@ let handle_static ~env ~web_dir flow path =
     | content       -> found content safe
     | exception _   -> not_found ()
 
+(* GET /api/audit?workspace=<id>|all[&before=<entry id>][&limit=][&format=csv]:
+   a workspace's entries, for the owner and its managers, or everyone's, for
+   the owner; newest first.  As CSV it is an export, and recorded as one. *)
+let handle_audit (c : ctx) flow (req : Http_server.request) (actor : Auth.who) =
+  let q k = List.assoc_opt k req.query in
+  let int_q k = Option.bind (q k) int_of_string_opt in
+  let csv = q "format" = Some "csv" in
+  let scope = match q "workspace" with
+    | Some "all" when actor.role = Role.Owner -> Ok `All
+    | Some "all" -> Error (403, "only the owner reads the whole log")
+    | Some w -> (match int_of_string_opt w with
+        | Some n when Auth.may_grant c.auth actor (WorkspaceId n) -> Ok (`Workspace (WorkspaceId n))
+        | Some _ -> Error (403, "only the owner or a manager of this workspace reads its log")
+        | None -> Error (400, "workspace must be an id or all"))
+    | None -> Error (400, "missing workspace") in
+  match scope with
+  | Error (code, e) -> json_error flow code e
+  | Ok scope ->
+    let limit = if csv then max_int else min 200 (Option.value ~default:50 (int_q "limit")) in
+    let entries = Store.audit_entries c.store ~scope ?before:(int_q "before") ~limit () in
+    let where (e : Store.audit_entry) = Option.map (fun (WorkspaceId n, name) -> (n, name)) e.au_workspace in
+    if csv then begin
+      (* quoted; a cell a spreadsheet would run as a formula starts with ' *)
+      let cell v =
+        let v = if v <> "" && String.contains "=+-@" v.[0] then "'" ^ v else v in
+        "\"" ^ String.concat "\"\"" (String.split_on_char '"' v) ^ "\"" in
+      let row l = String.concat "," (List.map cell l) ^ "\r\n" in
+      let body = row ["id"; "at"; "actor"; "workspace"; "action"; "target"; "outcome"; "detail"]
+        ^ String.concat "" (List.map (fun (e : Store.audit_entry) ->
+            row [string_of_int e.au_id; Util.iso8601 e.au_at; e.au_actor;
+                 (match where e with Some (n, name) -> Printf.sprintf "%d %s" n name | None -> "");
+                 e.au_action; e.au_target; e.au_outcome; e.au_detail]) entries) in
+      record c ~who:actor ?workspace:(match scope with `Workspace w -> Some w | `All -> None)
+        ~action:"export the audit log" ~target:(Printf.sprintf "%d entries" (List.length entries)) "ok";
+      Http_server.write_response flow 200 body
+        ~headers:["Content-Type", "text/csv; charset=utf-8";
+                  "Content-Disposition", "attachment; filename=\"dwitter-audit.csv\""]
+    end else
+      Http_server.write_json flow 200 (Yojson.Basic.to_string (`List (List.map (fun (e : Store.audit_entry) ->
+        `Assoc ([("id", `Int e.au_id); ("at", `Float e.au_at); ("actor", `String e.au_actor);
+                 ("action", `String e.au_action); ("target", `String e.au_target);
+                 ("outcome", `String e.au_outcome); ("detail", `String e.au_detail)]
+                @ match where e with
+                  | Some (n, name) -> [("workspace", `Int n); ("workspace_name", `String name)]
+                  | None -> [])) entries)))
+
 (* Who may do what:
    - a workspace's feed (its page and read APIs): who may read it — its
      members, and others as its visibility allows (Auth.access);
@@ -949,8 +1018,45 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
       | _, _, Some _ ->
         Http_server.write_response flow 403
           "You can't read this workspace. Ask its manager to add you, or sign in as someone else (/logout)." in
+  (* Every change — any request but a GET — goes in the audit log with how
+     it went; signing in, setting up and accepting an invite record their
+     own.  What it was about: the query and the body's fields that name
+     things (never a password), or the text a flag or a feed sends. *)
+  let audited = req.meth <> "GET"
+                && not (List.mem req.path ["/api/login"; "/api/setup"; "/api/invite"]) in
+  let audit_request answer =
+    let fields = if req.meth = "POST" then json_fields req else [] in
+    let int_field k = Option.map (fun n -> WorkspaceId n) (Option.bind (List.assoc_opt k fields) int_of_string_opt) in
+    let json_string k body = match Yojson.Basic.from_string body with
+      | `Assoc kv -> List.assoc_opt k kv
+      | _ -> None
+      | exception Yojson.Json_error _ -> None in
+    let workspace = match Option.bind (List.assoc_opt "workspace" req.query) int_of_string_opt, req.path, answer with
+      | Some n, _, _ -> Some (WorkspaceId n)
+      | None, "/api/workspaces/add", Some (200, body) ->
+        (match json_string "id" body with Some (`Int n) -> Some (WorkspaceId n) | _ -> None)
+      | None, p, _ when String.starts_with ~prefix:"/api/workspaces/" p -> int_field "id"
+      | None, "/api/invites", _ -> int_field "workspace"
+      | None, ("/api/bump" | "/api/drop" | "/api/reset-boost" | "/api/retry"), _ ->
+        Option.bind (doc_id_param req) (Store.doc_workspace c.store)
+      | None, "/api/flag", _ -> Option.map (fun (fi : Store.feed_item) -> fi.fi_workspace) (item_param c.store req)
+      | None, p, _ when String.starts_with ~prefix:"/api/sources/" p -> Some (workspace_of req)
+      | None, _, _ -> None in
+    let naming = ["name"; "role"; "id"; "user"; "access"; "workspace"; "on"; "visibility"] in
+    let target = String.concat " " (List.map (fun (k, v) -> k ^ "=" ^ v)
+        (List.filter (fun (k, _) -> k <> "workspace") req.query
+         @ List.filter (fun (k, _) -> List.mem k naming) fields)
+      @ (if List.mem req.path ["/api/flag"; "/api/sources/feed"] then [String.trim (req.body ())] else [])) in
+    let outcome, detail = match answer with
+      | Some (status, _) when status < 400 -> "ok", ""
+      | Some (status, body) ->
+        (if status = 401 || status = 403 then "refused" else "failed"),
+        (match json_string "error" body with Some (`String e) -> e | _ -> Util.utf8_prefix body 300)
+      | None -> "failed", "no answer (an internal error)" in
+    record c ?who ?workspace ~action:(req.meth ^ " " ^ req.path)
+      ~target:(Util.utf8_prefix target 500) ~detail outcome in
   let open Access in
-  match req.meth, req.path with
+  let dispatch () = match req.meth, req.path with
   (* A workspace's feed: for whoever may read it *)
   | "GET",  ("/" | "/index.html") -> feed_page ()
   | "GET",  "/api/feed"          -> in_workspace Reader (fun () -> handle_feed          ~store:c.store flow req)
@@ -964,9 +1070,9 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "GET",  "/setup" when has_users -> Http_server.write_redirect flow "/login"
   | "GET",  "/setup"            -> page "/setup.html"
   | "GET",  "/invite"           -> page "/invite.html"
-  | "POST", "/api/login"        -> handle_login        ~env c.auth flow req
-  | "POST", "/api/setup"        -> handle_setup        ~env c.auth flow req
-  | "POST", "/api/invite"       -> handle_accept_invite c.auth flow req
+  | "POST", "/api/login"        -> handle_login        ~env c flow req
+  | "POST", "/api/setup"        -> handle_setup        ~env c flow req
+  | "POST", "/api/invite"       -> handle_accept_invite c flow req
   | "POST", "/api/logout"       -> handle_logout       c.auth flow req
   (* One's own account *)
   | "GET",  "/profile"          -> signed_in_page (fun () -> page "/profile.html")
@@ -989,6 +1095,7 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "POST", "/api/workspaces/members/remove" -> admin_api (fun w -> handle_member_action c flow req w `Remove)
   | "POST", "/api/invites"      -> admin_api (fun w -> handle_user_action c flow req w `Invite)
   | "POST", "/api/invites/delete" -> admin_api (fun w -> handle_user_action c flow req w `Delete_invite)
+  | "GET",  "/api/audit"        -> admin_api (handle_audit c flow req)
   (* Admin page *)
   | "GET",  "/admin"            -> guard_page (fun () -> handle_static ~env ~web_dir:c.web_dir flow "/admin.html")
   | "GET",  "/admin.html"       -> guard_page (fun () -> handle_static ~env ~web_dir:c.web_dir flow "/admin.html")
@@ -1026,6 +1133,15 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
     Http_server.write_json flow 405 {|{"error":"method not allowed"}|}
   | "GET",  path                -> handle_static       ~env ~web_dir:c.web_dir flow path
   | _,      _                   -> Http_server.write_response flow 405 "Method Not Allowed"
+  in
+  if not audited then dispatch ()
+  else begin
+    let answer = ref None in
+    Fun.protect (fun () -> answer := Http_server.answered dispatch)
+      ~finally:(fun () ->
+        try audit_request !answer
+        with e -> Printf.eprintf "audit: %s %s not recorded: %s\n%!" req.meth req.path (Printexc.to_string e))
+  end
 
 (* A failing handler answers 500 with a JSON error instead of dropping the
    connection, so API clients can tell a server error from a network one.

@@ -47,7 +47,17 @@ let content_type path =
   | ".svg"   -> "image/svg+xml"
   | _        -> "application/octet-stream"
 
+(* What a request was answered with (status, body), for whoever runs its
+   handler under [answered]: fiber-local, so each request sees its own. *)
+let answer_key : (int * string) option ref Eio.Fiber.key = Eio.Fiber.create_key ()
+
+let answered f =
+  let answer = ref None in
+  Eio.Fiber.with_binding answer_key answer f;
+  !answer
+
 let write_response ?(headers = []) flow status body =
+  Option.iter (fun a -> if !a = None then a := Some (status, body)) (Eio.Fiber.get answer_key);
   let reason = match status with
     | 200 -> "OK" | 201 -> "Created" | 204 -> "No Content"
     | 302 -> "Found"

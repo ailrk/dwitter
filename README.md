@@ -322,6 +322,24 @@ how work is scheduled:
 Bump a document to work on it first, or drop it to work on it last, until its
 current work is done.
 
+### Audit log
+
+Every change is recorded: who made it, when, in which workspace, what it was
+about, and how it went. Each one is marked ok, refused or failed, with the
+reason. Sign-ins are recorded too, failed ones under the name that was tried,
+and so are setting up the instance, accepting an invite and exporting the log.
+Passwords never appear in it. A bot shows as `bot` followed by the start of
+its token's SHA-256, so bots can be told apart without the log holding their
+tokens.
+
+The log is append-only: the database itself refuses to change an entry, or to
+delete one younger than a year. Older entries are dropped by the cleanup
+sweep. An entry outlives its workspace and keeps the workspace's name.
+
+The **Audit** tab shows the log of the workspace chosen at the top. A
+workspace's managers read and export its log; the owner can read and export
+everyone's, including entries about the instance itself.
+
 ## API
 
 The web UI and bots use the same JSON API. Errors are JSON too:
@@ -386,6 +404,7 @@ scheme (`rss example.org/feed`). The `cursor` marks the item's place in publishi
 | `POST /api/invites`, `/api/invites/delete` | Create (`role`, optionally `workspace` and `access`) or revoke (`id`) an invite link |
 | `GET /api/workspaces`; `POST /api/workspaces/add`, `/delete`, `/restore`, `/hold`, `/visibility` | The workspaces you may see; JSON bodies (`name`, `id`, `on`, `visibility`) |
 | `GET /api/workspaces/members?id=`; `POST /api/workspaces/members/set`, `/remove` | A workspace's members; JSON bodies (`id`, `user`, `access`) |
+| `GET /api/audit?workspace=<id>\|all` | The audit log, newest first: 50 at a time (up to 200 with `limit`), `before=<entry id>` for older ones; `format=csv` exports all of it |
 
 | Signed in | |
 |---|---|

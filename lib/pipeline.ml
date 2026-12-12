@@ -933,6 +933,8 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
        else Some (Printf.sprintf "%d removed docs deleted" swept.evicted));
       (if swept.purged = 0 then None
        else Some (Printf.sprintf "%d deleted workspaces purged" swept.purged));
+      (if swept.forgotten = 0 then None
+       else Some (Printf.sprintf "%d audit entries past a year forgotten" swept.forgotten));
       (if swept.db_bytes = 0 then None
        else Some ("database file " ^ fmt_size swept.db_bytes ^ " smaller"));
     ] in

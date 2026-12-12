@@ -74,7 +74,11 @@ let reach_of id = function
   | Role.Account_manager -> Nowhere
 
 let builtin_owner = { account = None; name = "owner"; role = Role.Owner; reach = Everywhere }
-let bot scope     = { account = None; name = "bot"; role = Role.User; reach = Only scope }
+(* A bot is named by its token's hash, so the audit log tells bots apart
+   without keeping the token. *)
+let bot token scope =
+  { account = None; name = "bot " ^ String.sub Digestif.SHA256.(to_hex (digest_string token)) 0 8;
+    role = Role.User; reach = Only scope }
 
 let create ~store ~password ~api_tokens =
   { store; api_tokens;
@@ -119,7 +123,7 @@ let who t ~session ~bearer =
   match from_session, bearer with
   | Some w, _ -> Some w
   | None, Some token ->
-    List.find_map (fun (t', scope) -> if ct_equal token t' then Some (bot scope) else None) t.api_tokens
+    List.find_map (fun (t', scope) -> if ct_equal token t' then Some (bot token scope) else None) t.api_tokens
   | None, None -> None
 
 (* Hashing runs in a system thread, so other requests are served meanwhile.

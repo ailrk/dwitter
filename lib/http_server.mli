@@ -18,6 +18,10 @@ type request = {
 
 (* MIME type from a path's extension. *)
 val content_type   : string -> string
+(* [answered f]: run [f] (a handler), and say what it answered with —
+   (status, body), or None if it wrote nothing through these functions.
+   Exceptions from [f] pass through. *)
+val answered       : (unit -> unit) -> (int * string) option
 val write_response : ?headers:(string * string) list -> [> Eio.Flow.sink_ty ] Eio.Resource.t -> int -> string -> unit
 val write_json     : [> Eio.Flow.sink_ty ] Eio.Resource.t -> int -> string -> unit
 val write_redirect : [> Eio.Flow.sink_ty ] Eio.Resource.t -> string -> unit

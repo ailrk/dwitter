@@ -82,6 +82,25 @@ val set_user_role      : t -> int -> Role.t -> unit
 val set_user_password  : t -> int -> string -> unit
 val delete_user        : t -> int -> unit
 
+(* --- Audit log: who did what, when, where, how it went; append-only, kept
+   a year (the database refuses otherwise), outliving its workspace --- *)
+type audit_entry = {
+  au_id        : int;
+  au_at        : float;
+  au_actor     : string;              (* account name, "bot <token id>", "" not signed in *)
+  au_actor_id  : int option;          (* the account *)
+  au_workspace : (workspace_id * string) option;   (* with its name then; None: the instance *)
+  au_action    : string;
+  au_target    : string;
+  au_outcome   : string;              (* ok, refused, failed *)
+  au_detail    : string;              (* why, when not ok *)
+}
+val add_audit        : t -> audit_entry -> unit   (* au_id is ignored *)
+val audit_entries    :
+  t -> scope:[ `All | `Workspace of workspace_id ] -> ?before:int -> limit:int -> unit -> audit_entry list
+  (* newest first; [before]: older than that entry *)
+val forget_old_audit : t -> int   (* entries past a year: -> how many *)
+
 (* --- Memberships: what a user may do in a workspace --- *)
 val membership        : t -> workspace:workspace_id -> user:int -> Access.t option
 val set_membership    : t -> workspace:workspace_id -> user:int -> Access.t -> unit

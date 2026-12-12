@@ -1205,8 +1205,18 @@ let accounts env = [
 
 (* --- Access: who may reach what, through the router --- *)
 
-let access_tests env ~port = [
-  case "each workspace's content, pipeline and the instance, by access and visibility" (fun () ->
+(* A store with Default and workspace 2 (a post in each); the owner ann,
+   amy (account manager), bob (reader of 2), cy (manager of 2), and a bot
+   reading 2; the router serving it on [port] while [f] runs. *)
+type router = {
+  st : Store.t; doc2 : int; item2 : int;
+  as_owner : (string * string) list; as_amy : (string * string) list; as_bob : (string * string) list;
+  as_cy : (string * string) list; as_bot : (string * string) list; anyone : (string * string) list;
+  status : ?meth:string -> ?body:string -> (string * string) list -> string -> int;
+  get : (string * string) list -> string -> string;
+}
+
+let with_router env ~port f =
     with_store (fun st ->
     let two = WorkspaceId 2 in
     ignore (workspace_with_post st default_workspace (DocHash "h1"));
@@ -1229,17 +1239,22 @@ let access_tests env ~port = [
               llm_active_docs = ref []; llm_status = ref []; source_status = ref [] };
       get_logs = (fun () -> []); post_now = (fun () -> false); serve_mode = true; web_dir = None; auth } in
     let base_url = Printf.sprintf "http://127.0.0.1:%d" port in
-    let status ?(meth = "GET") headers path =
-      if meth = "GET" then fst (Http_client.get ~env ~base_url ~path ~headers)
-      else match Http_client.post ~env ~base_url ~path ~headers ~body:"" with
-        | _ -> 200
-        | exception Http_client.Http_error (code, _) -> code in
     let item2 = (List.hd (Store.get_feed st ~workspace:two ~limit:1 ~offset:0 ~item_type:(Some "dweet")
                             ~tags:[] ~docs:[] ())).fi_id in
+    let get headers path = snd (Http_client.get ~env ~base_url ~path ~headers) in
+    let status ?(meth = "GET") ?(body = "") headers path =
+      if meth = "GET" then fst (Http_client.get ~env ~base_url ~path ~headers)
+      else match Http_client.post ~env ~base_url ~path ~headers ~body with
+        | _ -> 200
+        | exception Http_client.Http_error (code, _) -> code in
     Eio.Switch.run @@ fun sw ->
     Eio.Fiber.first
       (fun () -> Http_server.run ~env ~sw ~port (Server.make_handler ~env ctx))
-      (fun () ->
+      (fun () -> f { st; doc2; item2; as_owner; as_amy; as_bob; as_cy; as_bot; anyone; status; get }))
+
+let access_tests env ~port = [
+  case "each workspace's content, pipeline and the instance, by access and visibility" (fun () ->
+    with_router env ~port (fun { st; doc2; item2; as_owner; as_amy; as_bob; as_cy; as_bot; anyone; status; _ } ->
         let expect name code headers ?meth path = check Alcotest.int name code (status ?meth headers path) in
         (* private workspaces: members only *)
         expect "anyone: Default's feed" 401 anyone "/api/feed";
@@ -1280,7 +1295,54 @@ let access_tests env ~port = [
         expect "internal: not anyone" 401 anyone "/api/feed";
         expect "internal: any user" 200 as_bob "/api/feed";
         expect "internal: not an account manager" 403 as_amy "/api/feed";
-        expect "internal: not another workspace's bot" 403 as_bot "/api/feed?workspace=1")));
+        expect "internal: not another workspace's bot" 403 as_bot "/api/feed?workspace=1"));
+
+  case "the audit log: every change and sign-in, how it went, no passwords; who reads it" (fun () ->
+    with_router env ~port (fun { st; item2; as_owner; as_amy; as_bob; as_cy; anyone; status; get; _ } ->
+      let two = WorkspaceId 2 in
+      ignore (status ~meth:"POST" ~body:"name=bob&password=nope" anyone "/api/login");
+      ignore (status ~meth:"POST" ~body:{|{"name":"dee","role":"user","password":"secret-pass-1"}|} as_owner "/api/users/add");
+      ignore (status ~meth:"POST" ~body:"wrong" as_bob (Printf.sprintf "/api/flag?id=%d" item2));
+      ignore (status ~meth:"POST" ~body:{|{"id":2,"visibility":"internal"}|} as_cy "/api/workspaces/visibility");
+      ignore (status ~meth:"POST" anyone "/api/pause");
+      (* an entry is written once its answer is sent: one more round trip, so
+         the last one is in *)
+      ignore (status anyone "/api/me");
+      let entries scope = Store.audit_entries st ~scope ~limit:50 () in
+      let find action = List.filter (fun (e : Store.audit_entry) -> e.au_action = action) (entries `All) in
+      let one action = match find action with [e] -> e | l -> Alcotest.failf "%s: %d entries" action (List.length l) in
+      let e = one "sign in" in
+      check Alcotest.(pair string string) "a failed sign-in, by the name tried" ("bob", "refused") (e.au_actor, e.au_outcome);
+      let e = one "POST /api/users/add" in
+      check Alcotest.string "an account added: named, not its password" "name=dee role=user" e.au_target;
+      check Alcotest.bool "no password anywhere" false
+        (List.exists (fun (e : Store.audit_entry) ->
+           let has s = Util.contains s "secret-pass" in has e.au_target || has e.au_detail) (entries `All));
+      let e = one "POST /api/flag" in
+      check Alcotest.(triple string string bool) "a refused flag: who, how, where" ("bob", "refused", true)
+        (e.au_actor, e.au_outcome, Option.map fst e.au_workspace = Some two);
+      let e = one "POST /api/workspaces/visibility" in
+      check Alcotest.(pair string string) "visibility changed in 2" ("ok", "id=2 visibility=internal") (e.au_outcome, e.au_target);
+      check Alcotest.(option string) "with the workspace's name" (Some "w2") (Option.map snd e.au_workspace);
+      check Alcotest.string "pausing, not signed in" "refused" (one "POST /api/pause").au_outcome;
+      (* who reads it: a workspace's managers its own, the owner all *)
+      check Alcotest.int "cy reads 2's" 200 (status as_cy "/api/audit?workspace=2");
+      check Alcotest.int "not Default's" 403 (status as_cy "/api/audit?workspace=1");
+      check Alcotest.int "nor all" 403 (status as_cy "/api/audit?workspace=all");
+      check Alcotest.int "bob, a reader: no" 403 (status as_bob "/api/audit?workspace=2");
+      check Alcotest.int "amy: no" 403 (status as_amy "/api/audit?workspace=2");
+      check Alcotest.int "the owner: all" 200 (status as_owner "/api/audit?workspace=all");
+      let csv = get as_cy "/api/audit?workspace=2&format=csv" in
+      check Alcotest.bool "the export holds the flag" true (Util.contains csv "POST /api/flag");
+      check Alcotest.int "and is recorded" 1 (List.length (find "export the audit log"));
+      (* append-only, kept a year, outliving its workspace *)
+      let sql q = Sqlite3.exec st.db q in
+      check Alcotest.bool "no edits" true (sql "UPDATE audit SET outcome = 'ok'" <> Sqlite3.Rc.OK);
+      check Alcotest.bool "no deletes within a year" true (sql "DELETE FROM audit" <> Sqlite3.Rc.OK);
+      ignore (sql "INSERT INTO audit (at, actor, action, outcome) VALUES (unixepoch() - 400 * 86400, 'x', 'old', 'ok')");
+      check Alcotest.int "past a year: forgotten" 1 (Store.forget_old_audit st);
+      Store.purge_workspace st two;
+      check Alcotest.bool "2 purged, its entries kept" true (entries (`Workspace two) <> [])));
 ]
 
 let () =
