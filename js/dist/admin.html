@@ -8,22 +8,82 @@
 <link rel="stylesheet" href="/katex/katex.min.css">
 <link rel="stylesheet" href="/theme.css">
 <style>
+.header-inner { max-width: 980px; }
+.admin-page {
+  max-width: 980px;
+  margin: 0 auto;
+  padding: 0 0 80px;
+}
+
 .ws-select {
   font-family: var(--sans);
   font-size: 13px; padding: 4px 10px; border: 1px solid var(--line-ctrl); border-radius: 6px;
   background: var(--paper-2); color: var(--ink-2); max-width: 14em; cursor: pointer;
 }
+.ws-access-pill {
+  font-family: var(--sans);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--paper-tint);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 2px 7px;
+  text-transform: capitalize;
+}
 
-.nav { display: flex; flex-wrap: wrap; gap: 4px; }
+.nav { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-family: var(--sans);
+  font-size: 12.5px;
+  margin-left: auto;
+}
+.header-link {
+  color: var(--muted);
+  text-decoration: none;
+  background: none;
+  border: none;
+  font: inherit;
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 5px;
+  transition: color 0.15s, background 0.15s;
+}
+.header-link:hover { color: var(--ink); background: var(--paper-2); }
+.header-link.danger { color: var(--warn); }
+.header-link.danger:hover { background: var(--warn-bg); }
 
-/* ---- Shared control base (admin toolbar buttons + search inputs) ---- */
-.nav-btn, .sort-btn, .strategy-btn, .pause-btn,
+/* ---- Shared control base (admin toolbar buttons + inputs) ---- */
+.nav-btn {
+  font-family: var(--sans);
+  font-size: 13px;
+  font-weight: 500;
+  padding: 6px 11px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  outline: none;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+.nav-btn:hover { background: var(--paper-2); color: var(--ink); }
+.nav-btn.active {
+  background: var(--ink);
+  color: var(--paper);
+  border-color: var(--ink);
+}
+
+.sort-btn, .strategy-btn, .pause-btn,
 .src-btn, .pipeline-search, .src-input {
   font-family: var(--sans);
   font-size: 13px;
-  padding: 5px 14px;
+  padding: 5px 12px;
   border: 1px solid var(--line-ctrl);
-  border-radius: 20px;
+  border-radius: 7px;
   background: transparent;
   color: var(--muted);
   cursor: pointer;
@@ -31,51 +91,50 @@
   transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
 
-.nav-btn:hover { background: var(--paper-2); color: var(--ink); }
-.nav-btn.active { background: var(--ink); color: var(--paper); border-color: var(--ink); }
-
 /* ---- Stats ---- */
 
 .stats-section {
   padding: 22px 24px 18px;
-  border-bottom: 1px solid #ddd8d0;
+  border-bottom: 1px solid var(--line);
 }
 
 .stats-heading {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--sans);
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 1px;
   text-transform: uppercase;
-  color: #aaa;
+  color: var(--faint);
   margin-bottom: 14px;
 }
 
 .stat-row {
   display: flex;
   justify-content: space-between;
-  align-items: baseline;
-  padding: 5px 0;
-  border-bottom: 1px solid #f0ece6;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line-soft);
 }
 .stat-row:last-child { border-bottom: none; }
 
 .stat-label {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--sans);
   font-size: 14px;
-  color: #555;
+  color: var(--ink-2);
 }
 
 .stat-value {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--sans);
   font-size: 14px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: #1a1a1a;
+  color: var(--ink);
   min-width: 48px;
   text-align: right;
+  white-space: nowrap;
 }
-.stat-value.zero { color: #ccc; font-weight: 400; }
+.stat-value.zero { color: var(--faint); font-weight: 400; opacity: 0.65; }
 .stat-label.source-name {
   min-width: 0;
   overflow: hidden;
@@ -83,87 +142,88 @@
   white-space: nowrap;
   margin-right: 12px;
 }
-.stat-value { white-space: nowrap; }
-.stat-value.warn { color: #bf3a3a; }
-.stat-value.active { color: #2a7abf; }
+.stat-value.warn { color: var(--warn); }
+.stat-value.active { color: var(--info); }
 
-/* ---- Sources ----
-   Cards and the feed form are .stats-section, file rows .stat-row, the
-   kind .source-badge; buttons and inputs share the control base above. */
+/* ---- Sources ---- */
 
-.src-add-row { display: flex; gap: 6px; }
-.src-input { flex: 1; min-width: 0; color: #333; cursor: text; }
-.src-input:focus { border-color: #aaa; }
-.src-btn:hover:not(:disabled) { background: #ede9e1; color: #333; }
+.src-add-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.src-input { flex: 1; min-width: 0; color: var(--ink); background: var(--paper-elev); cursor: text; }
+.src-input:focus { border-color: var(--muted); }
+select.src-input, input[type=number].src-input { cursor: pointer; }
+.src-btn:hover:not(:disabled) { background: var(--paper-2); color: var(--ink); }
 .src-btn:disabled { opacity: 0.5; cursor: default; }
-.src-btn.primary { background: #1a1a1a; color: #f7f4ef; border-color: #1a1a1a; }
-.src-btn.danger { margin-left: auto; color: #bf3a3a; border-color: #e0b0b0; }
-.src-btn.danger:hover:not(:disabled) { background: #fbeaea; }
+.src-btn.primary { background: var(--ink); color: var(--paper); border-color: var(--ink); font-weight: 600; }
+.src-btn.primary:hover:not(:disabled) { opacity: 0.85; background: var(--ink); color: var(--paper); }
+.src-btn.danger { margin-left: auto; color: var(--warn); border-color: var(--warn-line); }
+.src-btn.danger:hover:not(:disabled) { background: var(--warn-bg); color: var(--warn); }
 .src-msg, .src-state, .files-toggle, .files-more, .src-head .source-badge, .file-status {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--sans);
   font-size: 13px;
-  color: #888;
+  color: var(--faint);
 }
 .src-head .source-badge { font-size: 11px; }
 .src-msg { margin-top: 8px; min-height: 1em; }
 .src-state { margin-top: 6px; }
 .stat-row .src-state { margin-top: 0; white-space: nowrap; }
 .uploads .stat-row .src-state { overflow: hidden; text-overflow: ellipsis; max-width: 65%; }
-.src-msg.error, .src-state.error { color: #bf3a3a; }
-.src-msg.ok { color: #4a7a4a; }
+.src-msg.error, .src-state.error { color: var(--warn); }
+.src-msg.ok { color: var(--accent); }
 .user-role { flex: 0 0 auto; width: auto; }
-.user-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.user-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; flex-shrink: 0; }
 /* what one may do (body classes, set from /api/me and the workspace shown) */
 body:not(.is-owner) .owner-only, body:not(.can-manage) .manager-only,
 body:not(.can-edit) .editor-only, body:not(.can-read) .reader-only,
 body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only { display: none !important; }
 .ws-weight { width: 4.5em; }
-.audit-all { font-size: 13px; color: #666; display: flex; align-items: center; gap: 6px; margin-right: auto; }
-.audit-row { display: grid; grid-template-columns: 9em 7em 1fr; gap: 4px 12px; padding: 7px 0;
-             border-bottom: 1px solid #ece8e1; font-size: 13px; }
-.audit-row .when, .audit-row .who { color: #888; }
-.audit-row .what { overflow-wrap: anywhere; }
-.audit-row .why { grid-column: 3; color: #bf3a3a; }
-.audit-row.refused .what::before { content: "refused · "; color: #bf3a3a; }
-.audit-row.failed  .what::before { content: "failed · ";  color: #bf3a3a; }
-.members { margin: 0 0 8px 18px; padding-left: 12px; border-left: 2px solid #ece8e1; }
+.audit-all { font-family: var(--sans); font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 6px; margin-right: auto; }
+.audit-row { display: grid; grid-template-columns: 9em 8em 1fr; gap: 4px 12px; padding: 8px 0;
+             border-bottom: 1px solid var(--line-soft); font-family: var(--sans); font-size: 13px; }
+.audit-row .when, .audit-row .who { color: var(--faint); }
+.audit-row .what { overflow-wrap: anywhere; color: var(--ink-2); }
+.audit-row .why { grid-column: 3; color: var(--warn); }
+.audit-row.refused .what::before { content: "refused · "; color: var(--warn); font-weight: 600; }
+.audit-row.failed  .what::before { content: "failed · ";  color: var(--warn); font-weight: 600; }
+.members { margin: 4px 0 10px 18px; padding-left: 14px; border-left: 2px solid var(--line); }
 .src-head { display: flex; align-items: center; gap: 10px; }
-.src-head .stat-label { font-weight: 600; color: #1a1a1a; }
+.src-head .stat-label { font-weight: 600; color: var(--ink); }
 
 .dropzone {
   margin-top: 14px;
-  border: 1.5px dashed #ccc8c0;
+  border: 1.5px dashed var(--line-ctrl);
   border-radius: 10px;
   padding: 18px;
   text-align: center;
-  font: 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  color: #888;
+  font: 14px var(--sans);
+  color: var(--muted);
   cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
 }
-.dropzone:hover { border-color: #aaa; color: #555; }
-.dropzone.over { background: #eef2ee; border-color: #5a7a5a; color: #4a7a4a; }
-.dropzone .hint { display: block; font-size: 12px; color: #aaa; margin-top: 4px; }
-.upload-bar { height: 3px; background: #ede9e1; border-radius: 2px; overflow: hidden; }
-.upload-bar div { height: 100%; background: #2a7abf; width: 0; transition: width 0.2s; }
+.dropzone:hover { border-color: var(--muted); color: var(--ink); }
+.dropzone.over { background: var(--accent-bg); border-color: var(--accent); color: var(--accent); }
+.dropzone .hint { display: block; font-size: 12px; color: var(--faint); margin-top: 4px; }
+.upload-bar { height: 3px; background: var(--paper-tint); border-radius: 2px; overflow: hidden; }
+.upload-bar div { height: 100%; background: var(--info); width: 0; transition: width 0.2s; }
 
 .files-toggle { margin-top: 12px; background: none; border: none; padding: 0; cursor: pointer; }
-.files-toggle:hover { color: #333; }
+.files-toggle:hover { color: var(--ink); }
 .files-filter { margin-top: 10px; width: 100%; }
 .files {
   margin-top: 8px;
   max-height: 320px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  border: 1px solid #ece8e1;
+  border: 1px solid var(--line);
   border-radius: 8px;
   padding: 0 12px;
+  background: var(--paper-elev);
 }
 .files .stat-label, .uploads .stat-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 12px; }
-.files-more { padding: 6px 0; font-size: 12px; color: #aaa; }
-.file-status { font-size: 11px; border-radius: 10px; padding: 1px 8px; white-space: nowrap; background: #f0ece6; color: #888; }
-.file-status.done       { background: #e8f0e8; color: #4a7a4a; }
-.file-status.processing { background: #e6eef6; color: #2a7abf; }
-.file-status.failed     { background: #fbeaea; color: #bf3a3a; }
+.files-more { padding: 6px 0; font-size: 12px; color: var(--faint); }
+.file-status { font-size: 11px; border-radius: 6px; padding: 2px 8px; white-space: nowrap; background: var(--paper-2); color: var(--muted); }
+.file-status.done       { background: var(--accent-bg); color: var(--accent); }
+.file-status.processing { background: var(--info-bg); color: var(--info); }
+.file-status.failed     { background: var(--warn-bg); color: var(--warn); }
 
 /* ---- Pipeline ---- */
 
@@ -171,30 +231,30 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   position: sticky;
   top: var(--header-h, 56px);
   z-index: 9;
-  background: rgba(247, 244, 239, 0.94);
+  background: var(--header-bg);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
-  border-bottom: 1px solid #ddd8d0;
+  border-bottom: 1px solid var(--line);
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 7px 24px;
-  min-height: 36px;
+  padding: 8px 24px;
+  min-height: 44px;
 }
 
 .pipeline-summary {
   flex: 1;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--sans);
   font-size: 12px;
-  color: #aaa;
-  letter-spacing: 0.3px;
+  color: var(--faint);
+  letter-spacing: 0.2px;
 }
 
-.pause-btn { font-weight: 600; border: none; flex-shrink: 0; }
-.pause-btn:hover { opacity: 0.8; }
-.pause-btn.running  { color: #7a1818; background: #f5d5d5; }
-.pause-btn.paused   { color: #1a5a1a; background: #d5f0d5; }
+.pause-btn { font-weight: 600; border: 1px solid transparent; flex-shrink: 0; }
+.pause-btn:hover { opacity: 0.85; }
+.pause-btn.running  { color: var(--warn-ink); background: var(--warn-bg); border-color: var(--warn-line); }
+.pause-btn.paused   { color: var(--accent); background: var(--accent-bg); border-color: var(--accent-line); }
 
 .serve-mode-banner {
   padding: 100px 24px 80px;
@@ -204,7 +264,7 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   width: 56px;
   height: 56px;
   border-radius: 50%;
-  border: 2px solid #c8b8a0;
+  border: 2px solid var(--gold-line);
   margin: 0 auto 24px;
   display: flex;
   align-items: center;
@@ -215,18 +275,18 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   width: 10px;
   height: 10px;
   border-radius: 50%;
-  background: #c8b8a0;
+  background: var(--gold-line);
 }
 .serve-mode-banner h2 {
   font-size: 22px;
   font-weight: 700;
-  color: #1a1a1a;
+  color: var(--ink);
   letter-spacing: -0.3px;
   margin-bottom: 10px;
 }
 .serve-mode-banner p {
-  color: #999;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: var(--faint);
+  font-family: var(--sans);
   font-size: 15px;
   line-height: 1.6;
   max-width: 320px;
@@ -234,12 +294,11 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 }
 
 .job-card {
-  padding: 18px 24px 16px;
-  border-bottom: 1px solid #ddd8d0;
+  padding: 16px 24px 14px;
+  border-bottom: 1px solid var(--line);
   transition: background 0.12s;
 }
-
-.job-card:hover { background: #f1ede7; }
+.job-card:hover { background: var(--paper-2); }
 
 .job-top {
   display: flex;
@@ -256,11 +315,11 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   flex-shrink: 0;
 }
 
-.dot-active   { background: #2a7abf; animation: blink 1.4s ease infinite; }
-.dot-ready    { background: #c8c0b4; }
-.dot-done     { background: #3a8a3a; }
-.dot-failed   { background: #bf3a3a; }
-.dot-removed  { background: transparent; border: 1px solid #c8c0b4; }
+.dot-active   { background: var(--info); animation: blink 1.4s ease infinite; }
+.dot-ready    { background: var(--line-ctrl); }
+.dot-done     { background: var(--accent); }
+.dot-failed   { background: var(--warn); }
+.dot-removed  { background: transparent; border: 1px solid var(--line-ctrl); }
 
 @keyframes blink {
   0%, 100% { opacity: 1; }
@@ -268,20 +327,21 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 }
 
 .source-badge {
+  font-family: var(--sans);
   font-size: 11px;
-  color: #888;
-  border: 1px solid #ddd6cc;
-  border-radius: 8px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 6px;
   padding: 1px 7px;
   flex-shrink: 0;
-  max-width: 14em;
+  max-width: 16em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .job-name {
-  flex: 1 1 calc(100% - 24px);
+  flex: 1 1 220px;
   font-size: 15px;
   font-weight: 600;
   overflow: hidden;
@@ -291,29 +351,29 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 }
 
 .stage-badge {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--sans);
   font-size: 11px;
   font-weight: 600;
-  padding: 2px 9px;
-  border-radius: 10px;
+  padding: 2px 8px;
+  border-radius: 6px;
   flex-shrink: 0;
 }
 
-.s-ready      { color: #888;    background: #ebe6e0; }
-.s-extract    { color: #888;    background: #ebe6e0; }
-.s-rendering  { color: #7a5500; background: #f2e8c0; }
-.s-ocring     { color: #7a5500; background: #f2e8c0; }
-.s-compiling  { color: #1a4a8a; background: #d5e6f5; }
-.s-generating   { color: #4a1a8a; background: #e5d5f5; }
-.s-synthesizing { color: #6a4a9a; background: #ead5f5; }
-.s-done       { color: #1a5a1a; background: #d5f0d5; }
-.s-failed     { color: #7a1818; background: #f5d5d5; }
-.s-removed    { color: #888; background: #ede9e1; text-decoration: line-through; }
+.s-ready      { color: var(--muted); background: var(--paper-tint); }
+.s-extract    { color: var(--muted); background: var(--paper-tint); }
+.s-rendering  { color: var(--gold); background: var(--gold-chip); }
+.s-ocring     { color: var(--gold); background: var(--gold-chip); }
+.s-compiling  { color: var(--info); background: var(--info-bg); }
+.s-generating   { color: var(--synth); background: var(--synth-bg); }
+.s-synthesizing { color: var(--synth); background: var(--synth-bg); }
+.s-done       { color: var(--accent); background: var(--accent-bg); }
+.s-failed     { color: var(--warn); background: var(--warn-bg); }
+.s-removed    { color: var(--faint); background: var(--paper-2); text-decoration: line-through; }
 
 .progress-track {
   display: flex;
   height: 3px;
-  background: #e5e0d8;
+  background: var(--line);
   border-radius: 2px;
   overflow: hidden;
   margin-bottom: 9px;
@@ -325,15 +385,15 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   transition: width 0.4s ease;
 }
 
-.p-ready      { background: #c8c0b4; }
-.p-extract    { background: #c8c0b4; }
-.p-rendering  { background: #c09010; animation: shimmer 1.4s ease infinite; }
-.p-ocring     { background: #c09010; animation: shimmer 1.4s ease infinite; }
-.p-compiling  { background: #2a7abf; }
-.p-generating   { background: #7a2abf; }
-.p-synthesizing { background: #6a2abf; animation: shimmer 1.4s ease infinite; }
-.p-done       { background: #3a8a3a; }
-.p-failed     { background: #bf3a3a; }
+.p-ready      { background: var(--line-ctrl); }
+.p-extract    { background: var(--line-ctrl); }
+.p-rendering  { background: var(--gold); animation: shimmer 1.4s ease infinite; }
+.p-ocring     { background: var(--gold); animation: shimmer 1.4s ease infinite; }
+.p-compiling  { background: var(--info); }
+.p-generating   { background: var(--synth); }
+.p-synthesizing { background: var(--synth); animation: shimmer 1.4s ease infinite; }
+.p-done       { background: var(--accent); }
+.p-failed     { background: var(--warn); }
 
 @keyframes shimmer {
   0%, 100% { opacity: 1; }
@@ -344,24 +404,22 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   display: flex;
   align-items: center;
   gap: 14px;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--sans);
   font-size: 12px;
-  color: #999;
+  color: var(--faint);
 }
 
 .job-detail { flex: 1; }
-
-.job-counts { color: #bbb; }
-
+.job-counts { color: var(--muted); }
 .job-time { flex-shrink: 0; }
 
-.sort-btn:hover  { background: #ede9e1; color: #333; }
-.sort-btn.active { background: #1a1a1a; color: #f7f4ef; border-color: #1a1a1a; }
+.sort-btn:hover  { background: var(--paper-2); color: var(--ink); }
+.sort-btn.active { background: var(--ink); color: var(--paper); border-color: var(--ink); }
 
 .log-panel {
-  border-bottom: 1px solid #ddd8d0;
-  background: #1e1e1e;
-  max-height: 280px;
+  border-bottom: 1px solid var(--line);
+  background: #1a1816;
+  max-height: 300px;
   overflow-y: auto;
   padding: 8px 0;
 }
@@ -369,10 +427,10 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 /* Columns, not space padding: CJK glyphs aren't exactly two cells wide in
    a browser, so padded text drifts.  Doc names are cut to the column. */
 .log-entry {
-  font-family: ui-monospace, "Cascadia Code", "Consolas", monospace;
-  font-size: 11px;
-  color: #c8c0b4;
-  padding: 1px 16px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: #d6cfc5;
+  padding: 2px 16px;
   line-height: 1.5;
   display: grid;
   grid-template-columns: 36ch 14ch auto;
@@ -380,16 +438,14 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   white-space: pre;
 }
 .log-doc { overflow: hidden; text-overflow: ellipsis; }
-.log-tag { overflow: hidden; }
+.log-tag { overflow: hidden; color: #9a9088; }
 
-.pipeline-search { color: #333; width: 180px; transition: border-color 0.15s, width 0.2s, background 0.15s; }
-.pipeline-search:focus { border-color: #aaa; width: 240px; }
-.pipeline-search::placeholder { color: #bbb; }
+.pipeline-search { color: var(--ink); background: var(--paper-elev); width: 180px; cursor: text; transition: border-color 0.15s, width 0.2s; }
+.pipeline-search:focus { border-color: var(--muted); width: 240px; }
+.pipeline-search::placeholder { color: var(--faint); }
 
-@media (max-width: 600px) {
-  .pipeline-header {
-    padding: 7px 16px;
-  }
+@media (max-width: 720px) {
+  .pipeline-header { padding: 8px 16px; }
   .pipeline-summary { order: 1; flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   #sort-btn         { order: 2; }
   #removed-btn      { order: 3; }
@@ -397,119 +453,123 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   #delivery-btn     { order: 5; }
   #ws-pause-btn     { order: 6; }
   #pause-btn        { order: 7; }
-  #pipeline-search  { order: 8; flex: 0 0 100%; width: 100%; transition: border-color 0.15s; font-size: 16px; }
+  #pipeline-search  { order: 8; flex: 0 0 100%; width: 100%; transition: border-color 0.15s; font-size: 14px; }
   #pipeline-search:focus { width: 100%; }
 
+  .stats-section { padding: 18px 16px; }
   .job-card   { padding: 14px 16px 12px; }
   .job-name   { font-size: 14px; }
   .job-bottom { flex-wrap: wrap; gap: 2px 10px; }
   .job-detail { flex: 1 1 100%; }
+  .audit-row  { grid-template-columns: 1fr auto; }
+  .audit-row .what, .audit-row .why { grid-column: 1 / -1; }
 }
 
 .strategy-btn { font-weight: 600; flex-shrink: 0; }
-.strategy-btn:hover { background: #ede9e1; color: #333; }
+.strategy-btn:hover { background: var(--paper-2); color: var(--ink); }
 
 .bump-btn, .drop-btn, .retry-btn {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--sans);
   font-size: 11px;
   font-weight: 600;
-  padding: 3px 10px;
-  border-radius: 10px;
-  border: 1px solid #c8c0b4;
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--line-ctrl);
   background: transparent;
-  color: #888;
+  color: var(--muted);
   cursor: pointer;
   flex-shrink: 0;
-  transition: background 0.2s, color 0.2s, border-color 0.2s;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
-.bump-btn:hover    { background: #1a1a1a; color: #f7f4ef; border-color: #1a1a1a; }
+.bump-btn:hover    { background: var(--ink); color: var(--paper); border-color: var(--ink); }
 .bump-btn:disabled { opacity: 0.5; cursor: default; }
-.bump-btn.bumped   { background: #3a8a3a; color: #fff; border-color: #3a8a3a; }
-.retry-btn         { color: #7a1818; border-color: #d9a5a5; }
-.retry-btn:hover   { background: #7a1818; color: #f7f4ef; border-color: #7a1818; }
+.bump-btn.bumped   { background: var(--accent); color: var(--paper); border-color: var(--accent); }
+.retry-btn         { color: var(--warn); border-color: var(--warn-line); }
+.retry-btn:hover   { background: var(--warn); color: var(--paper); border-color: var(--warn); }
 .retry-btn:disabled { opacity: 0.5; cursor: default; }
-.drop-btn:hover    { background: #7a1818; color: #f7f4ef; border-color: #7a1818; }
+.drop-btn:hover    { background: var(--warn); color: var(--paper); border-color: var(--warn); }
 .drop-btn:disabled { opacity: 0.5; cursor: default; }
-.drop-btn.dropped  { background: #888; color: #fff; border-color: #888; }
+.drop-btn.dropped  { background: var(--muted); color: var(--paper); border-color: var(--muted); }
 
 .priority-num {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--sans);
   font-size: 10px;
-  color: #bbb;
+  color: var(--faint);
   flex-shrink: 0;
 }
 
 .boost-badge {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  font-size: 10px;
-  font-weight: 700;
-  padding: 1px 6px;
-  border-radius: 6px;
+  font-family: var(--sans);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 5px;
   flex-shrink: 0;
 }
-.boost-badge.up   { background: #d5f0d5; color: #1a5a1a; }
-.boost-badge.down { background: #e8e4de; color: #888; }
+.boost-badge.up   { background: var(--accent-bg); color: var(--accent); }
+.boost-badge.down { background: var(--paper-2); color: var(--muted); }
 
 .queue-rank {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--sans);
   font-size: 11px;
   font-weight: 700;
-  color: #2a7abf;
+  color: var(--info);
   flex-shrink: 0;
 }
 
 .llm-badge {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--sans);
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.4px;
   padding: 2px 7px;
-  border-radius: 8px;
-  background: #2a1a5a;
-  color: #c8b8f8;
+  border-radius: 5px;
+  background: var(--synth-bg);
+  color: var(--synth);
+  border: 1px solid color-mix(in srgb, var(--synth) 35%, transparent);
   flex-shrink: 0;
   animation: blink 1.4s ease infinite;
 }
 
 @keyframes bump-flash {
-  0%   { background: #d5f0d5; }
+  0%   { background: var(--accent-bg); }
   100% { background: transparent; }
 }
 .job-card.bump-flash { animation: bump-flash 1.2s ease forwards; }
 
 .job-error {
   margin-top: 6px;
-  font-family: ui-monospace, "Cascadia Code", monospace;
-  font-size: 11px;
-  color: #bf3a3a;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--warn);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .job-card.running-now {
-  border-left: 3px solid #2a7abf;
+  border-left: 3px solid var(--info);
   padding-left: 21px;
-  background: #f5f8fd;
+  background: color-mix(in srgb, var(--info-bg) 55%, var(--paper));
 }
-.job-card.running-now:hover { background: #edf2fb; }
+.job-card.running-now:hover { background: var(--info-bg); }
 
 .pipeline-section-label {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--sans);
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.8px;
   text-transform: uppercase;
-  color: #aaa;
-  padding: 10px 24px 4px;
-  border-bottom: 1px solid #f0ece6;
+  color: var(--faint);
+  padding: 12px 24px 5px;
+  border-bottom: 1px solid var(--line-soft);
 }
 
 /* ---- Leaderboard ---- */
 
 .lb-section {
   padding: 22px 24px 0;
-  border-bottom: 1px solid #ddd8d0;
+  border-bottom: 1px solid var(--line);
 }
 
 .lb-scroll {
@@ -530,9 +590,9 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   display: flex;
   align-items: center;
   gap: 5px;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--sans);
   font-size: 11px;
-  color: #666;
+  color: var(--muted);
 }
 
 .lb-swatch {
@@ -546,24 +606,24 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 5px 0;
-  border-bottom: 1px solid #f0ece6;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line-soft);
 }
 .lb-row:last-child { border-bottom: none; }
 
 .lb-rank {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--sans);
   font-size: 11px;
-  color: #bbb;
-  flex: 0 0 20px;
+  color: var(--faint);
+  flex: 0 0 22px;
   text-align: right;
 }
 
 .lb-name {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--sans);
   font-size: 13px;
-  color: #333;
-  flex: 0 0 170px;
+  color: var(--ink-2);
+  flex: 0 0 200px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -575,20 +635,109 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   border-radius: 5px;
   overflow: hidden;
   display: flex;
-  background: #f0ece6;
+  background: var(--paper-2);
   min-width: 60px;
 }
 
 .lb-segment { height: 100%; }
 
 .lb-total {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--sans);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
-  color: #aaa;
-  flex: 0 0 32px;
+  color: var(--faint);
+  flex: 0 0 36px;
   text-align: right;
 }
+
+/* ---- Modal & Toast ---- */
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(18, 16, 14, 0.55);
+  backdrop-filter: blur(2px);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  z-index: 300;
+}
+.modal-backdrop.open { display: flex; }
+
+.modal-card {
+  width: 100%;
+  max-width: 460px;
+  background: var(--paper-elev);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 22px 24px;
+  box-shadow: var(--shadow);
+  font-family: var(--sans);
+}
+
+.modal-title {
+  font-family: var(--serif);
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--ink);
+  margin-bottom: 8px;
+}
+
+.modal-body {
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--muted);
+  white-space: pre-line;
+  margin-bottom: 14px;
+}
+
+.modal-input, .modal-textarea {
+  width: 100%;
+  font-family: var(--sans);
+  font-size: 13.5px;
+  padding: 9px 11px;
+  border: 1px solid var(--line-ctrl);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  outline: none;
+  margin-bottom: 14px;
+}
+.modal-textarea { min-height: 92px; resize: vertical; }
+.modal-input:focus, .modal-textarea:focus { border-color: var(--muted); background: var(--paper-elev); }
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.toast-host {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 400;
+  pointer-events: none;
+}
+
+.toast {
+  font-family: var(--sans);
+  font-size: 13px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: var(--tip-bg);
+  color: var(--tip-ink);
+  box-shadow: var(--shadow);
+  max-width: 340px;
+  pointer-events: auto;
+  animation: slidein 0.16s ease;
+}
+.toast.ok { background: var(--accent-bg); color: var(--accent); border: 1px solid var(--accent-line); }
+.toast.error { background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn-line); }
 </style>
 </head>
 <body>
@@ -596,9 +745,10 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 <header>
   <div class="header-inner">
     <div class="brand">
-      <h1>Dwitter</h1>
+      <h1><a href="/admin">Dwitter</a></h1>
       <select id="ws-select" class="ws-select reader-only" onchange="switchWorkspace(this.value)"
               title="The workspace the panel shows"></select>
+      <span id="ws-access-pill" class="ws-access-pill reader-only" style="display:none"></span>
     </div>
     <nav class="nav">
       <button class="nav-btn active reader-only" data-view="feed" onclick="showView('feed')">Feed</button>
@@ -608,9 +758,12 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
       <button class="nav-btn" data-view="workspaces" onclick="showView('workspaces')">Workspaces</button>
       <button class="nav-btn accounts-only" data-view="users" onclick="showView('users')">Users</button>
       <button class="nav-btn manager-only" data-view="audit" onclick="showView('audit')">Audit</button>
-      <button class="nav-btn" onclick="location.href='/profile'">Profile</button>
-      <button class="nav-btn" onclick="adminLogout()" style="margin-left:8px;border-color:#e0b0b0;color:#bf3a3a">Logout</button>
     </nav>
+    <div class="header-right">
+      <a id="public-feed-link" class="header-link reader-only" href="/">Feed ↗</a>
+      <a class="header-link" href="/profile">Profile</a>
+      <button class="header-link danger" onclick="adminLogout()">Logout</button>
+    </div>
   </div>
 </header>
 
@@ -642,14 +795,14 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 </div>
 
 <div id="view-stats" style="display:none">
-  <div class="page">
+  <div class="admin-page">
     <div id="log-panel" class="log-panel owner-only"><div id="log-entries"></div></div>
     <div id="stats-page"></div>
   </div>
 </div>
 
 <div id="view-pipeline" style="display:none">
-  <div class="page">
+  <div class="admin-page">
     <div class="pipeline-header">
       <div id="pipeline-summary" class="pipeline-summary">Loading…</div>
       <input id="pipeline-search" class="pipeline-search" type="search"
@@ -668,7 +821,7 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 </div>
 
 <div id="view-audit" style="display:none">
-  <div class="page">
+  <div class="admin-page">
     <div class="stats-section">
       <div class="src-add-row" style="margin-bottom:8px">
         <label class="owner-only audit-all"><input type="checkbox" id="audit-all" onchange="loadAudit()"> everyone's, not just this workspace</label>
@@ -681,7 +834,7 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 </div>
 
 <div id="view-workspaces" style="display:none">
-  <div class="page">
+  <div class="admin-page">
     <div class="stats-section creator-only">
       <div class="stats-heading">New workspace</div>
       <form class="src-add-row" onsubmit="createWorkspace(event)">
@@ -698,7 +851,7 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 </div>
 
 <div id="view-users" style="display:none">
-  <div class="page">
+  <div class="admin-page">
     <div class="stats-section">
       <div class="stats-heading">Invite someone</div>
       <div class="src-add-row">
@@ -738,7 +891,7 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 </div>
 
 <div id="view-sources" style="display:none">
-  <div class="page">
+  <div class="admin-page">
     <div class="stats-section manager-only">
       <div class="stats-heading">Add a feed</div>
       <form class="src-add-row" onsubmit="addFeed(event)">
@@ -750,6 +903,22 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
     <div id="sources-list"></div>
   </div>
 </div>
+
+<div id="modal-backdrop" class="modal-backdrop" role="dialog" aria-modal="true">
+  <div class="modal-card">
+    <h3 id="modal-title" class="modal-title"></h3>
+    <p id="modal-body" class="modal-body"></p>
+    <form id="modal-form">
+      <input id="modal-input" class="modal-input" style="display:none">
+      <textarea id="modal-textarea" class="modal-textarea" style="display:none"></textarea>
+      <div class="modal-actions">
+        <button type="button" id="modal-cancel" class="src-btn">Cancel</button>
+        <button type="submit" id="modal-confirm" class="src-btn primary">Confirm</button>
+      </div>
+    </form>
+  </div>
+</div>
+<div id="toast-host" class="toast-host"></div>
 
 <script src="/katex/katex.min.js"></script>
 <script src="/katex/contrib/auto-render.min.js"></script>
@@ -788,14 +957,86 @@ const rank = { reader: 1, editor: 2, manager: 3 };
 const accessHere = () => (me?.workspaces.find(w => w.id === workspace) || {}).access;
 const canRead = () => !!accessHere();
 
+function toast(msg, kind = '') {
+  const host = document.getElementById('toast-host');
+  const el = document.createElement('div');
+  el.className = 'toast' + (kind ? ' ' + kind : '');
+  el.textContent = msg;
+  host.appendChild(el);
+  setTimeout(() => el.remove(), 3500);
+}
+
+function openModal({ title, body = '', mode = 'confirm', inputType = 'text', placeholder = '', minLength = 0, confirmLabel = 'Confirm', danger = false }) {
+  return new Promise(resolve => {
+    const bd = document.getElementById('modal-backdrop');
+    const titleEl = document.getElementById('modal-title');
+    const bodyEl = document.getElementById('modal-body');
+    const form = document.getElementById('modal-form');
+    const inp = document.getElementById('modal-input');
+    const ta = document.getElementById('modal-textarea');
+    const okBtn = document.getElementById('modal-confirm');
+    const cancelBtn = document.getElementById('modal-cancel');
+
+    titleEl.textContent = title;
+    bodyEl.textContent = body;
+    bodyEl.style.display = body ? '' : 'none';
+    inp.style.display = mode === 'input' ? '' : 'none';
+    ta.style.display = mode === 'textarea' ? '' : 'none';
+    inp.value = '';
+    ta.value = '';
+    inp.type = inputType;
+    inp.placeholder = placeholder;
+    ta.placeholder = placeholder;
+    inp.minLength = minLength;
+    inp.required = mode === 'input' && minLength > 0;
+    okBtn.textContent = confirmLabel;
+    okBtn.className = 'src-btn ' + (danger ? 'danger' : 'primary');
+    okBtn.style.marginLeft = '0';
+
+    const close = val => {
+      bd.classList.remove('open');
+      document.removeEventListener('keydown', onKey);
+      bd.onclick = null;
+      cancelBtn.onclick = null;
+      form.onsubmit = null;
+      resolve(val);
+    };
+    const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close(null); } };
+    document.addEventListener('keydown', onKey);
+    bd.onclick = e => { if (e.target === bd) close(null); };
+    cancelBtn.onclick = () => close(null);
+    form.onsubmit = e => {
+      e.preventDefault();
+      if (mode === 'input') close(inp.value);
+      else if (mode === 'textarea') close(ta.value);
+      else close(true);
+    };
+
+    bd.classList.add('open');
+    setTimeout(() => {
+      if (mode === 'input') inp.focus();
+      else if (mode === 'textarea') ta.focus();
+      else okBtn.focus();
+    }, 10);
+  });
+}
+
 function applyAccess() {
-  const a = rank[accessHere()] || 0, cls = document.body.classList;
+  const acc = accessHere();
+  const a = rank[acc] || 0, cls = document.body.classList;
   cls.toggle('can-read', a >= 1);
   cls.toggle('can-edit', a >= 2);
   cls.toggle('can-manage', a >= 3);
   cls.toggle('is-owner', me.role === 'owner');
   cls.toggle('manages-accounts', me.manages_accounts);
   cls.toggle('can-create', me.granted.length > 0);   // the owner, or a manager
+  const pill = document.getElementById('ws-access-pill');
+  if (pill) {
+    pill.textContent = acc || '';
+    pill.style.display = acc ? '' : 'none';
+  }
+  const pub = document.getElementById('public-feed-link');
+  if (pub) pub.href = workspace === 1 ? '/' : '/?workspace=' + workspace;
   // a tab one can't use here: the feed, else accounts, else workspaces
   const shown = v => document.querySelector(`.nav-btn[data-view="${v}"]`).offsetParent !== null;
   if (!shown(currentView))
@@ -805,6 +1046,7 @@ function applyAccess() {
 let currentView = 'feed';
 const scrollPositions = {};
 let cacheReady = false;
+let feedDirty = false;
 
 initFeed({
   getWorkspace: () => workspace,
@@ -847,20 +1089,36 @@ function showView(view) {
   if (view === 'users')    loadUsers();
   if (view === 'workspaces') loadWorkspaces();
   if (view === 'audit')    loadAudit();
-  if (view === 'feed')     dismissRandom();
+  if (view === 'feed') {
+    dismissRandom();
+    if (feedDirty) { feedDirty = false; clearFilters(); }
+  }
 }
 
 async function flagDweet(btn, id) {
-  const comment = window.prompt('Optional correction (leave blank to just flag):');
+  const comment = await openModal({
+    title: 'Flag post',
+    body: 'Optionally provide a correction to guide re-compilation of this document.',
+    mode: 'textarea',
+    placeholder: 'Optional correction (leave blank to just flag)…',
+    confirmLabel: 'Flag post',
+    danger: true,
+  });
   if (comment === null) return;
   try {
-    await fetch(`/api/flag?id=${id}`, {
+    const res = await fetch(`/api/flag?id=${id}`, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain' },
       body: comment,
     });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      toast(data.error || 'Could not flag post', 'error');
+      return;
+    }
     btn.closest('.dweet').remove();
-  } catch { /* ignore */ }
+    toast('Post flagged — document queued for re-pass', 'ok');
+  } catch { toast('Connection lost', 'error'); }
 }
 
 // ---- Stats ----
@@ -1240,16 +1498,23 @@ async function addFeed(e) {
 }
 
 async function removeSource(btn, name) {
-  if (!confirm(`Stop watching ${name}?\n\nIts documents are removed unless another source holds them; their posts stay.`)) return;
+  const ok = await openModal({
+    title: 'Remove source',
+    body: `Stop watching ${name}?\n\nIts documents are removed unless another source holds them; their posts stay.`,
+    confirmLabel: 'Remove source',
+    danger: true,
+  });
+  if (!ok) return;
   btn.disabled = true;
   const res = await fetch(withWs('/api/sources/remove?source=' + encodeURIComponent(name)), { method: 'POST' })
     .catch(() => null);
   if (!res || !res.ok) {
     const data = res ? await res.json().catch(() => ({})) : {};
-    alert(data.error || 'failed');
+    toast(data.error || 'Failed to remove source', 'error');
     btn.disabled = false;
     return;
   }
+  toast('Source removed', 'ok');
   setTimeout(loadSources, 500);
 }
 
@@ -1344,13 +1609,30 @@ async function act(fn) {
 const setRole = (id, sel) => act(() => postJSON('/api/users/role', { id, role: sel.value }));
 const deleteInvite = id => act(() => postJSON('/api/invites/delete', { id }));
 
-function resetPassword(id, name) {
-  const password = prompt(`New password for ${name} (at least 8 characters). Their sessions are signed out.`);
-  if (password) act(() => postJSON('/api/users/password', { id, password }));
+async function resetPassword(id, name) {
+  const password = await openModal({
+    title: `Set password for ${name}`,
+    body: 'Choose a new password (at least 8 characters). Their active sessions will be signed out.',
+    mode: 'input',
+    inputType: 'password',
+    placeholder: 'At least 8 characters',
+    minLength: 8,
+    confirmLabel: 'Update password',
+  });
+  if (password) {
+    await act(() => postJSON('/api/users/password', { id, password }));
+    toast(`Password updated for ${name}`, 'ok');
+  }
 }
 
-function deleteUser(id, name) {
-  if (confirm(`Delete the account ${name}?`)) act(() => postJSON('/api/users/delete', { id }));
+async function deleteUser(id, name) {
+  const ok = await openModal({
+    title: `Delete ${name}?`,
+    body: 'This removes the account and signs out its sessions.',
+    confirmLabel: 'Delete account',
+    danger: true,
+  });
+  if (ok) act(() => postJSON('/api/users/delete', { id }));
 }
 
 async function addUser(e) {
@@ -1537,8 +1819,14 @@ function switchWorkspace(id) {
   // everything shown belonged to the other workspace
   srcCards.clear();
   document.getElementById('sources-list').dataset.names = '';
+  dismissRandom();
   connectStream();
-  clearFilters();   // also reloads the feed
+  if (currentView === 'feed') {
+    feedDirty = false;
+    clearFilters();
+  } else {
+    feedDirty = true;
+  }
   if (currentView === 'pipeline') loadPipeline();
   if (currentView === 'sources')  loadSources();
   if (currentView === 'audit')    loadAudit();
@@ -1556,10 +1844,14 @@ async function createWorkspace(e) {
   } catch (err) { setMsg('ws-msg', err.message, 'error'); }
 }
 
-function deleteWorkspace(id, name) {
-  if (confirm(`Delete the workspace ${name}?\n\nIts sources stop and its posts leave the feed. ` +
-              `It can be restored for 7 days, then everything in it is deleted for good.`))
-    workspaceAction('delete', id);
+async function deleteWorkspace(id, name) {
+  const ok = await openModal({
+    title: `Delete workspace "${name}"?`,
+    body: 'Its sources stop and its posts leave the feed.\nIt can be restored for 7 days, then everything in it is deleted for good.',
+    confirmLabel: 'Delete workspace',
+    danger: true,
+  });
+  if (ok) workspaceAction('delete', id);
 }
 
 async function setWeight(id, weight) {
@@ -2007,14 +2299,21 @@ async function loadLogs() {
 // ---- Rewind & Force post ----
 
 async function confirmResetFeed() {
-  if (!confirm("Queue this workspace's posts again? Its feed starts over from the beginning.")) return;
+  const ok = await openModal({
+    title: 'Rewind feed?',
+    body: "Queue this workspace's posts again? Its feed starts over from the beginning.",
+    confirmLabel: 'Rewind feed',
+    danger: true,
+  });
+  if (!ok) return;
   const btn = document.getElementById('rewind-btn');
   if (!btn || btn.disabled) return;
   btn.disabled = true;
   try {
     await fetch(withWs('/api/reset-feed'), { method: 'POST' });
     resetFeed();
-  } catch { /* ignore */ }
+    toast('Feed rewound', 'ok');
+  } catch { toast('Failed to rewind feed', 'error'); }
   setTimeout(() => { btn.disabled = false; }, 1500);
 }
 
