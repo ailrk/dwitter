@@ -1,20 +1,22 @@
+(* The value of [all] whose name ([to_string]) is [s]. *)
+let of_name all to_string s = List.find_opt (fun x -> to_string x = s) all
+
 type strategy = Spread | Random | Synthesis
 
 let strategy_name = function
-  | Spread    -> "spread"
-  | Random    -> "random"
+  | Spread -> "spread"
+  | Random -> "random"
   | Synthesis -> "synthesis"
 
-let strategy_of_string = function
-  | "spread"    -> Some Spread
-  | "random"    -> Some Random
-  | "synthesis" -> Some Synthesis
-  | _           -> None
+let strategy_of_string = of_name [ Spread; Random; Synthesis ] strategy_name
 
 type delivery = Drip | At_once
 
-let delivery_name = function Drip -> "drip" | At_once -> "at_once"
-let delivery_of_string = function "drip" -> Some Drip | "at_once" -> Some At_once | _ -> None
+let delivery_name = function
+  | Drip -> "drip"
+  | At_once -> "at_once"
+
+let delivery_of_string = of_name [ Drip; At_once ] delivery_name
 
 type doc_hash = DocHash of string
 
@@ -34,16 +36,19 @@ module Doc_status = struct
     | Failed       (* has dead-lettered tasks; retry to resume *)
     | Removed      (* no source holds this content any more *)
 
-  let all = [Pending; Processing; Done; Failed; Removed]
+  let all = [ Pending; Processing; Done; Failed; Removed ]
 
   let to_string = function
-    | Pending -> "pending" | Processing -> "processing" | Done -> "done"
-    | Failed -> "failed" | Removed -> "removed"
+    | Pending -> "pending"
+    | Processing -> "processing"
+    | Done -> "done"
+    | Failed -> "failed"
+    | Removed -> "removed"
 
   let of_string s =
-    match List.find_opt (fun t -> to_string t = s) all with
+    match of_name all to_string s with
     | Some t -> t
-    | None   -> failwith ("unknown doc status: " ^ s)
+    | None -> failwith ("unknown doc status: " ^ s)
 end
 
 type doc = {
@@ -94,9 +99,17 @@ module Boost = struct
   type t = Up | Normal | Down
 
   (* serving order; also how it is stored in docs.boost *)
-  let to_int = function Up -> -1 | Normal -> 0 | Down -> 1
+  let to_int = function
+    | Up -> -1
+    | Normal -> 0
+    | Down -> 1
+
   let of_int n = if n < 0 then Up else if n > 0 then Down else Normal
-  let to_string = function Up -> "up" | Normal -> "normal" | Down -> "down"
+
+  let to_string = function
+    | Up -> "up"
+    | Normal -> "normal"
+    | Down -> "down"
 end
 
 (* What an account may do across the instance.  An owner does anything.  An
@@ -106,12 +119,20 @@ end
    account manager can't touch an owner or another account manager. *)
 module Role = struct
   type t = Owner | Account_manager | User
-  let to_string = function Owner -> "owner" | Account_manager -> "account_manager" | User -> "user"
-  let of_string = function
-    | "owner" -> Some Owner | "account_manager" -> Some Account_manager | "user" -> Some User
-    | _ -> None
-  let manages_accounts = function Owner | Account_manager -> true | User -> false
-  let may_manage actor target = match actor with
+
+  let to_string = function
+    | Owner -> "owner"
+    | Account_manager -> "account_manager"
+    | User -> "user"
+
+  let of_string = of_name [ Owner; Account_manager; User ] to_string
+
+  let manages_accounts = function
+    | Owner | Account_manager -> true
+    | User -> false
+
+  let may_manage actor target =
+    match actor with
     | Owner -> true
     | Account_manager -> target = User
     | User -> false
@@ -121,9 +142,13 @@ end
    signed-in user (internal), or anyone (public). *)
 module Visibility = struct
   type t = Private | Internal | Public
-  let to_string = function Private -> "private" | Internal -> "internal" | Public -> "public"
-  let of_string = function
-    | "private" -> Some Private | "internal" -> Some Internal | "public" -> Some Public | _ -> None
+
+  let to_string = function
+    | Private -> "private"
+    | Internal -> "internal"
+    | Public -> "public"
+
+  let of_string = of_name [ Private; Internal; Public ] to_string
 end
 
 (* What a member may do in one workspace: a manager runs it (sources,
@@ -131,10 +156,19 @@ end
    reads it. *)
 module Access = struct
   type t = Manager | Editor | Reader
-  let to_string = function Manager -> "manager" | Editor -> "editor" | Reader -> "reader"
-  let of_string = function
-    | "manager" -> Some Manager | "editor" -> Some Editor | "reader" -> Some Reader | _ -> None
-  let rank = function Manager -> 3 | Editor -> 2 | Reader -> 1
+
+  let to_string = function
+    | Manager -> "manager"
+    | Editor -> "editor"
+    | Reader -> "reader"
+
+  let of_string = of_name [ Manager; Editor; Reader ] to_string
+
+  let rank = function
+    | Manager -> 3
+    | Editor -> 2
+    | Reader -> 1
+
   (* [at_least have need]: [have] allows what [need] does *)
   let at_least have need = rank have >= rank need
 end
@@ -149,15 +183,20 @@ type reach =
 (* Who a request is from.  [account]: the stored account; None for the
    built-in owner of --owner-password and for a bot's API token, which are
    stored nowhere. *)
-type who = { account : int option; name : string; role : Role.t; reach : reach }
+type who = {
+  account : int option;
+  name    : string;
+  role    : Role.t;
+  reach   : reach;
+}
 
 (* Admin actions, sent by the server and handled by the pipeline as soon as
    they arrive (also while paused). *)
 type command =
-  | Set_boost   of int * Boost.t  (* doc id *)
-  | Retry_failed of int option  (* doc id; None = every dead-lettered task *)
-  | Recompile_flagged
-  | Workspace_resumed           (* a dweet was flagged: re-pass docs marked needs_recompile *)
+  | Set_boost of int * Boost.t   (* doc id *)
+  | Retry_failed of int option   (* doc id; None = every dead-lettered task *)
+  | Recompile_flagged            (* a dweet was flagged: re-pass docs marked needs_recompile *)
+  | Workspace_resumed            (* a paused workspace resumed: its tasks can be taken again *)
   | Add_source    of { workspace : workspace_id; spec : string; reply : (string, string) result Eio.Promise.u }
       (* a spec from the admin UI: checked, watched and stored; -> its name *)
   | Remove_source of { workspace : workspace_id; name : string; reply : (unit, string) result Eio.Promise.u }
@@ -191,7 +230,7 @@ type upload = name:string -> ((string -> unit) -> unit) -> (unit, upload_error) 
 
 (* A configured source as the watcher last saw it, for the admin UI. *)
 type source_status = {
-  src_name     : string;
+  src_name      : string;
   src_workspace : workspace_id;
   src_interval : float;          (* seconds between listings *)
   src_keeps    : bool;           (* entries leaving the listing are kept (feeds) *)

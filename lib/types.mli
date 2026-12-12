@@ -126,7 +126,12 @@ type reach =
 (* Who a request is from.  [account]: the stored account; None for the
    built-in owner of --owner-password and for a bot's API token, which are
    stored nowhere. *)
-type who = { account : int option; name : string; role : Role.t; reach : reach }
+type who = {
+  account : int option;
+  name    : string;
+  role    : Role.t;
+  reach   : reach;
+}
 
 (* Admin actions, sent by the server and handled by the pipeline as soon as
    they arrive (also while paused). *)
