@@ -136,25 +136,8 @@ type ctx = {
   auth         : Auth.t;
 }
 
-(* --- Audit log --- *)
-
-(* The workspace a request turned out to be about, for its audit entry:
-   noted where it is checked ([about]), in a fiber-local slot, like
-   Http_server.answered — so no list of paths has to know it. *)
-let subject_key : workspace_id option ref Eio.Fiber.key = Eio.Fiber.create_key ()
-let about w = Option.iter (fun r -> r := Some w) (Eio.Fiber.get subject_key)
-
-(* An entry: by [who] (or, not signed in, the name someone gave), about
-   [workspace] (None: the instance). *)
-let record (c : ctx) ?(who : who option) ?(actor = "") ?workspace ~action ?(target = "") ?(detail = "")
-    outcome =
-  Store.add_audit c.store {
-    au_id = 0; au_at = Unix.gettimeofday ();
-    au_actor = (match who with Some w -> w.name | None -> actor);
-    au_actor_id = Option.bind who (fun w -> w.account);
-    au_workspace = Option.map (fun w ->
-      (w, match Store.get_workspace c.store w with Some ws -> ws.ws_name | None -> "")) workspace;
-    au_action = action; au_target = target; au_outcome = outcome; au_detail = detail }
+let record (c : ctx) = Audit.record c.store
+let about = Audit.about
 
 let form_fields (req : Http_server.request) =
   String.split_on_char '&' (req.body ())
@@ -186,10 +169,10 @@ let handle_login ~env (c : ctx) flow (req : Http_server.request) =
   let f = form_fields req in
   let name = String.trim (field f "name") in
   match Auth.login ~clock:(Eio.Stdenv.clock env) c.auth ~name ~password:(field f "password") with
-  | Ok w             -> record c ~who:w ~action:"sign in" "ok"; with_session c flow req w
+  | Ok w             -> record c ~who:w ~action:"sign in" Audit.Done; with_session c flow req w
   | Error `No_users  -> Http_server.write_redirect flow "/setup"
   | Error `Wrong     ->
-    record c ~actor:name ~action:"sign in" ~detail:"wrong name or password" "refused";
+    record c ~actor:name ~action:"sign in" ~detail:"wrong name or password" Audit.Refused;
     redirect_error flow "/login" "Wrong name or password."
 
 let handle_setup ~env (c : ctx) flow (req : Http_server.request) =
@@ -197,9 +180,9 @@ let handle_setup ~env (c : ctx) flow (req : Http_server.request) =
   let name = String.trim (field f "name") in
   match Auth.setup ~clock:(Eio.Stdenv.clock env) c.auth ~code:(String.trim (field f "code"))
           ~name ~password:(field f "password") ~confirm:(field f "confirm") with
-  | Ok w    -> record c ~who:w ~action:"set up the instance" "ok"; with_session c flow req w
+  | Ok w    -> record c ~who:w ~action:"set up the instance" Audit.Done; with_session c flow req w
   | Error e ->
-    record c ~actor:name ~action:"set up the instance" ~detail:e "refused";
+    record c ~actor:name ~action:"set up the instance" ~detail:e Audit.Refused;
     redirect_error flow "/setup" e
 
 (* POST /api/invite: an invite link's form creates the account. *)
@@ -207,9 +190,9 @@ let handle_accept_invite (c : ctx) flow (req : Http_server.request) =
   let f = form_fields req in
   let token = field f "token" and name = String.trim (field f "name") in
   match Auth.accept_invite c.auth ~token ~name ~password:(field f "password") ~confirm:(field f "confirm") with
-  | Ok w    -> record c ~who:w ~action:"accept an invite" "ok"; with_session c flow req w
+  | Ok w    -> record c ~who:w ~action:"accept an invite" Audit.Done; with_session c flow req w
   | Error e ->
-    record c ~actor:name ~action:"accept an invite" ~detail:e "refused";
+    record c ~actor:name ~action:"accept an invite" ~detail:e Audit.Refused;
     redirect_error flow ("/invite?token=" ^ Util.url_encode token) e
 
 let handle_logout (auth : Auth.t) flow (req : Http_server.request) =
@@ -949,21 +932,10 @@ let handle_audit (c : ctx) flow (req : Http_server.request) (actor : who) =
     if_allowed c flow actor need @@ fun () ->
     let limit = if csv then max_int else min 200 (Option.value ~default:50 (int_q "limit")) in
     let entries = Store.audit_entries c.store ~scope ?before:(int_q "before") ~limit () in
-    let where (e : Store.audit_entry) = Option.map (fun (WorkspaceId n, name) -> (n, name)) e.au_workspace in
     if csv then begin
-      (* quoted; a cell a spreadsheet would run as a formula starts with ' *)
-      let cell v =
-        let v = if v <> "" && String.contains "=+-@" v.[0] then "'" ^ v else v in
-        "\"" ^ String.concat "\"\"" (String.split_on_char '"' v) ^ "\"" in
-      let row l = String.concat "," (List.map cell l) ^ "\r\n" in
-      let body = row ["id"; "at"; "actor"; "workspace"; "action"; "target"; "outcome"; "detail"]
-        ^ String.concat "" (List.map (fun (e : Store.audit_entry) ->
-            row [string_of_int e.au_id; Util.iso8601 e.au_at; e.au_actor;
-                 (match where e with Some (n, name) -> Printf.sprintf "%d %s" n name | None -> "");
-                 e.au_action; e.au_target; e.au_outcome; e.au_detail]) entries) in
       record c ~who:actor ?workspace:(match scope with `Workspace w -> Some w | `All -> None)
-        ~action:"export the audit log" ~target:(Printf.sprintf "%d entries" (List.length entries)) "ok";
-      Http_server.write_response flow 200 body
+        ~action:"export the audit log" ~target:(Printf.sprintf "%d entries" (List.length entries)) Audit.Done;
+      Http_server.write_response flow 200 (Audit.csv entries)
         ~headers:["Content-Type", "text/csv; charset=utf-8";
                   "Content-Disposition", "attachment; filename=\"dwitter-audit.csv\""]
     end else
@@ -971,33 +943,9 @@ let handle_audit (c : ctx) flow (req : Http_server.request) (actor : who) =
         `Assoc ([("id", `Int e.au_id); ("at", `Float e.au_at); ("actor", `String e.au_actor);
                  ("action", `String e.au_action); ("target", `String e.au_target);
                  ("outcome", `String e.au_outcome); ("detail", `String e.au_detail)]
-                @ match where e with
-                  | Some (n, name) -> [("workspace", `Int n); ("workspace_name", `String name)]
+                @ match e.au_workspace with
+                  | Some (WorkspaceId n, name) -> [("workspace", `Int n); ("workspace_name", `String name)]
                   | None -> [])) entries)))
-
-(* A change's audit entry: by [who], about the workspace its handler
-   noted ([subject]), with how it went ([answer]).  What it was about: the
-   query and the body's fields that name things (never a password), or the
-   text a flag or a feed sends. *)
-let audit_request (c : ctx) ~who ~(req : Http_server.request) ~subject answer =
-  let fields = if req.meth = "POST" then json_fields req else [] in
-  let naming = ["name"; "role"; "id"; "user"; "access"; "workspace"; "on"; "visibility"] in
-  let target = String.concat " " (List.map (fun (k, v) -> k ^ "=" ^ v)
-      (List.filter (fun (k, _) -> k <> "workspace") req.query
-       @ List.filter (fun (k, _) -> List.mem k naming) fields)
-    @ (if List.mem req.path ["/api/flag"; "/api/sources/feed"] then [String.trim (req.body ())] else [])) in
-  let error_of body = match Yojson.Basic.from_string body with
-    | `Assoc kv -> (match List.assoc_opt "error" kv with Some (`String e) -> Some e | _ -> None)
-    | _ -> None
-    | exception Yojson.Json_error _ -> None in
-  let outcome, detail = match answer with
-    | Some (status, _) when status < 400 -> "ok", ""
-    | Some (status, body) ->
-      (if status = 401 || status = 403 then "refused" else "failed"),
-      Option.value ~default:(Util.utf8_prefix body 300) (error_of body)
-    | None -> "failed", "no answer (an internal error)" in
-  record c ?who ?workspace:subject ~action:(req.meth ^ " " ^ req.path)
-    ~target:(Util.utf8_prefix target 500) ~detail outcome
 
 (* Who may do what:
    - a workspace's feed (its page and read APIs): who may read it — its
@@ -1151,10 +1099,14 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
                 && not (List.mem req.path ["/api/login"; "/api/setup"; "/api/invite"]) in
   if not audited then dispatch ()
   else begin
-    let answer = ref None and subject = ref None in
-    Fun.protect (fun () -> answer := Eio.Fiber.with_binding subject_key subject (fun () -> Http_server.answered dispatch))
+    let answer = ref (None, None) in
+    Fun.protect (fun () -> answer := Audit.with_subject (fun () -> Http_server.answered dispatch))
       ~finally:(fun () ->
-        try audit_request c ~who ~req ~subject:!subject !answer
+        let answer, subject = !answer in
+        try
+          Audit.record_request c.store ~who ~req ~subject answer
+            ~fields:(if req.meth = "POST" then json_fields req else [])
+            ~text:(if List.mem req.path ["/api/flag"; "/api/sources/feed"] then Some (String.trim (req.body ())) else None)
         with e -> Printf.eprintf "audit: %s %s not recorded: %s\n%!" req.meth req.path (Printexc.to_string e))
   end
 

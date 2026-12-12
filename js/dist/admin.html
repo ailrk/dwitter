@@ -1214,8 +1214,7 @@ function applyAccess() {
 }
 
 async function start() {
-  me = await fetch('/api/me').then(r => r.json());
-  me.granted = me.workspaces.filter(w => w.access === 'manager');
+  await loadMe();
   if (!canRead() && me.workspaces.length) workspace = me.workspaces[0].id;
   fillWorkspaceSelect();
   applyAccess();
