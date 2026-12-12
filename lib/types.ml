@@ -120,6 +120,10 @@ type command =
       (* a spec from the admin UI: checked, watched and stored; -> its name *)
   | Remove_source of { workspace : workspace_id; name : string; reply : (unit, string) result Eio.Promise.u }
       (* a source added from the admin UI *)
+  | Delete_workspace  of { workspace : workspace_id; reply : (unit, string) result Eio.Promise.u }
+      (* its sources stop and its docs are removed; purged after the undo window *)
+  | Restore_workspace of { workspace : workspace_id; reply : (unit, string) result Eio.Promise.u }
+      (* within the undo window: its sources are watched again *)
 
 (* One pipeline log line, as fields: the terminal pads them into columns,
    the admin UI lays them out itself (a browser's CJK glyphs are not exactly

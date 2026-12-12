@@ -20,20 +20,22 @@ type stats = {
   mutable pages : int;   (* OCR page texts deleted *)
   mutable db_bytes : int;  (* returned to the disk from the database file *)
   mutable evicted : int;   (* removed docs deleted for good *)
+  mutable purged  : int;   (* deleted workspaces purged *)
 }
 
-let zero () = { tasks = 0; files = 0; bytes = 0; pages = 0; db_bytes = 0; evicted = 0 }
+let zero () = { tasks = 0; files = 0; bytes = 0; pages = 0; db_bytes = 0; evicted = 0; purged = 0 }
 
 type t = {
   store       : Store.t;
+  data_dir    : string;        (* workspaces' own folders are under it *)
   tmp_dir     : string;        (* work dirs, one per doc hash *)
   mutable cache_dirs : string list;   (* the watched sources' cache dirs *)
   cache_roots : string list;   (* parents of every source's cache dir *)
   mutable collected : stats;   (* by [collect], since the last [take_collected] *)
 }
 
-let create ~store ~tmp_dir ~cache_dirs ~cache_roots =
-  { store; tmp_dir; cache_dirs; cache_roots; collected = zero () }
+let create ~store ~data_dir ~tmp_dir ~cache_dirs ~cache_roots =
+  { store; data_dir; tmp_dir; cache_dirs; cache_roots; collected = zero () }
 
 (* When a source is added or removed. *)
 let set_cache_dirs t dirs = t.cache_dirs <- dirs
@@ -78,6 +80,12 @@ let removed_doc_grace = 7. *. 86400.
    [grace] seconds: a download in progress is not registered yet. *)
 let sweep t ~grace =
   let st = zero () in
+  (* workspaces deleted past their undo window: everything they owned, rows
+     then their folder (inbox) — first, so what they held is swept below *)
+  List.iter (fun w ->
+    Store.purge_workspace t.store w;
+    drop st (Source.workspace_dir ~data_dir:t.data_dir w);
+    st.purged <- st.purged + 1) (Workspace.due_for_purge t.store);
   (* removed docs nothing refers to, once removed long enough that their
      source isn't just briefly away (an unmounted folder, a failed listing):
      first, so what they held is collected below *)

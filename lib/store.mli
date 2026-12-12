@@ -39,7 +39,24 @@ val load_pending_tasks  : t -> Task.t list
 val requeue_failed      : t -> doc_id:int option -> Task.t list
 
 (* --- Workspaces --- *)
-val workspaces : t -> (workspace_id * string) list   (* (id, name), Default first *)
+val workspaces : t -> (workspace_id * string) list   (* not deleted: (id, name), Default first *)
+
+type workspace = {
+  ws_id         : workspace_id;
+  ws_name       : string;
+  ws_deleted_at : float option;
+  ws_legal_hold : bool;
+}
+
+val get_workspace         : t -> workspace_id -> workspace option
+val set_workspace_deleted : t -> workspace_id -> float option -> unit
+val set_legal_hold        : t -> workspace_id -> bool -> unit
+val workspaces_to_purge   : t -> before:float -> workspace_id list   (* deleted before, not held *)
+
+(* A workspace and everything it owned (docs and all made from them, its
+   entries and added sources; extracted texts no other doc holds).  Its
+   files are the caller's. *)
+val purge_workspace : t -> workspace_id -> unit
 
 (* --- Users and invites (storage only; the rules are Auth's) --- *)
 type user = {

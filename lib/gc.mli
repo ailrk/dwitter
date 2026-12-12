@@ -12,6 +12,7 @@ type stats = {
   mutable pages : int;   (* OCR page texts deleted *)
   mutable db_bytes : int;  (* returned to the disk from the database file *)
   mutable evicted : int;   (* removed docs deleted for good *)
+  mutable purged  : int;   (* deleted workspaces purged *)
 }
 
 (* How long a removed doc that nothing refers to is kept (then evicted). *)
@@ -20,7 +21,7 @@ val removed_doc_grace : float
 type t
 
 val create :
-  store:Store.t -> tmp_dir:string -> cache_dirs:string list -> cache_roots:string list -> t
+  store:Store.t -> data_dir:string -> tmp_dir:string -> cache_dirs:string list -> cache_roots:string list -> t
 
 (* The watched sources' cache dirs changed (a source added or removed). *)
 val set_cache_dirs : t -> string list -> unit

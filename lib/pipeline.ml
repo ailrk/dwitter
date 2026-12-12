@@ -871,7 +871,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
             log_fn; llm_active_docs = ctl.llm_active_docs;
             breaker; clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t);
             verified = Hashtbl.create 64;
-            gc = Gc.create ~store ~tmp_dir:(Ocr.tmp_dir ~data_dir:cfg.data_dir)
+            gc = Gc.create ~store ~data_dir:cfg.data_dir ~tmp_dir:(Ocr.tmp_dir ~data_dir:cfg.data_dir)
                    ~cache_dirs:(cache_dirs sources)
                    ~cache_roots:(Source.cache_roots ~data_dir:cfg.data_dir) } in
 
@@ -931,6 +931,8 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
       part "sweep:" swept;
       (if swept.evicted = 0 then None
        else Some (Printf.sprintf "%d removed docs deleted" swept.evicted));
+      (if swept.purged = 0 then None
+       else Some (Printf.sprintf "%d deleted workspaces purged" swept.purged));
       (if swept.db_bytes = 0 then None
        else Some ("database file " ^ fmt_size swept.db_bytes ^ " smaller"));
     ] in
@@ -996,6 +998,38 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
           Gc.set_cache_dirs s.gc (cache_dirs (Watcher.sources watcher));
           Ok ()
         end)
+    | Types.Delete_workspace { workspace; reply } ->
+      Eio.Promise.resolve reply (
+        Result.map (fun () ->
+          (* its sources stop: their docs are removed as when a source goes *)
+          List.iter (fun (b : Source.t) ->
+            if b.workspace = workspace then ignore (Watcher.remove_source watcher ~workspace b.name))
+            (Watcher.sources watcher);
+          (* and docs no source held any more *)
+          List.iter (fun (doc_id, w, hash, _) ->
+            if w = workspace then begin
+              ignore (Store.mark_doc_removed store doc_id);
+              PQueue.remove_doc queue doc_id;
+              Gc.collect s.gc ~doc_id hash
+            end) (Store.live_docs store);
+          Gc.set_cache_dirs s.gc (cache_dirs (Watcher.sources watcher));
+          log ~log_fn "(admin)" "workspace" "deleted: restorable for 7 days, then purged")
+          (Workspace.delete store workspace))
+    | Types.Restore_workspace { workspace; reply } ->
+      Eio.Promise.resolve reply (
+        Result.map (fun () ->
+          (* its inbox and added sources again; their docs come back as
+             their content is found again *)
+          let added = List.filter_map (fun (w, _, spec) ->
+            if w <> workspace then None
+            else Result.to_option (Source.of_spec ~env ~data_dir:cfg.data_dir spec)
+                 |> Option.map (fun (src : Source.t) -> { src with workspace }))
+            (Store.added_sources store) in
+          List.iter (fun src -> ignore (Watcher.add_source watcher src))
+            (Source.inbox ~data_dir:cfg.data_dir workspace :: added);
+          Gc.set_cache_dirs s.gc (cache_dirs (Watcher.sources watcher));
+          log ~log_fn "(admin)" "workspace" "restored")
+          (Workspace.restore store workspace))
     | Types.Recompile_flagged ->
       List.iter (fun (doc_id, (doc : doc)) ->
         Store.set_needs_recompile store doc_id false;

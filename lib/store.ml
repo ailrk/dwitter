@@ -17,7 +17,9 @@ let schema = {|
   CREATE TABLE IF NOT EXISTS workspaces (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     name       TEXT    NOT NULL UNIQUE COLLATE NOCASE,
-    created_at REAL    NOT NULL
+    created_at REAL    NOT NULL,
+    deleted_at REAL,                         -- deleted: purged once past the undo window
+    legal_hold INTEGER NOT NULL DEFAULT 0    -- 1: neither deleted nor purged
   );
   INSERT OR IGNORE INTO workspaces (id, name, created_at) VALUES (1, 'Default', unixepoch());
   -- Text extracted from a file, by its content hash: shared by the
@@ -451,12 +453,68 @@ let requeue_failed store ~doc_id =
     |> List.iter (fun d -> exec store "UPDATE docs SET status = 'processing' WHERE id = ?" ~args:[Int d]);
     tasks)
 
+(* Extracted texts of [hashes] (a query) that no doc holds any more: a text
+   is shared by every workspace holding the file. *)
+let delete_unused_texts store hashes =
+  exec store (Printf.sprintf
+    "DELETE FROM doc_texts WHERE doc_hash IN (%s) AND doc_hash NOT IN (SELECT hash FROM docs)" hashes)
+
 (* --- Workspaces --- *)
 
-(* (id, name), Default first. *)
+(* (id, name) of the workspaces not deleted, Default first. *)
 let workspaces store =
-  query store "SELECT id, name FROM workspaces ORDER BY id"
+  query store "SELECT id, name FROM workspaces WHERE deleted_at IS NULL ORDER BY id"
     (fun s -> (WorkspaceId (int_col s 0), text_col s 1))
+
+type workspace = {
+  ws_id         : workspace_id;
+  ws_name       : string;
+  ws_deleted_at : float option;
+  ws_legal_hold : bool;
+}
+
+let get_workspace store w =
+  query_one store "SELECT id, name, deleted_at, legal_hold FROM workspaces WHERE id = ?" ~args:[ws w]
+    (fun s -> { ws_id = WorkspaceId (int_col s 0); ws_name = text_col s 1;
+                ws_deleted_at = (match Sqlite3.column s 2 with Sqlite3.Data.FLOAT f -> Some f | _ -> None);
+                ws_legal_hold = int_col s 3 = 1 })
+
+let set_workspace_deleted store w at =
+  exec store "UPDATE workspaces SET deleted_at = ? WHERE id = ?"
+    ~args:[(match at with Some t -> Float t | None -> Null); ws w]
+
+let set_legal_hold store w on =
+  exec store "UPDATE workspaces SET legal_hold = ? WHERE id = ?" ~args:[Int (if on then 1 else 0); ws w]
+
+(* Deleted before [before], and not held. *)
+let workspaces_to_purge store ~before =
+  query store "SELECT id FROM workspaces WHERE deleted_at < ? AND legal_hold = 0"
+    ~args:[Float before] (fun s -> WorkspaceId (int_col s 0))
+
+(* A workspace and everything it owned, in one go: its docs and all made
+   from them (tasks, points, posts, syntheses, page texts, tags), its source
+   entries and added sources; extracted texts no other doc holds.  Files
+   (its inbox) are the caller's. *)
+let purge_workspace store w =
+  with_transaction store (fun () ->
+    exec store "CREATE TEMP TABLE IF NOT EXISTS purge (id INTEGER PRIMARY KEY, hash TEXT)";
+    exec store "DELETE FROM purge";
+    exec store "INSERT INTO purge SELECT id, hash FROM docs WHERE workspace_id = ?" ~args:[ws w];
+    let synths = {|SELECT DISTINCT s.id FROM syntheses s, json_each(s.source_doc_ids) j
+                   WHERE j.value IN (SELECT id FROM purge)|} in
+    exec store (Printf.sprintf "DELETE FROM feed_tags WHERE item_type = 'synthesis' AND item_id IN (%s)" synths);
+    exec store (Printf.sprintf "DELETE FROM syntheses WHERE id IN (%s)" synths);
+    exec store {|DELETE FROM feed_tags WHERE item_type = 'dweet'
+                 AND item_id IN (SELECT id FROM dweets WHERE doc_id IN (SELECT id FROM purge))|};
+    List.iter (fun table ->
+      exec store (Printf.sprintf "DELETE FROM %s WHERE doc_id IN (SELECT id FROM purge)" table))
+      ["dweets"; "pois"; "tasks"; "doc_pages"];
+    exec store "DELETE FROM docs WHERE id IN (SELECT id FROM purge)";
+    delete_unused_texts store "SELECT hash FROM purge";
+    List.iter (fun table ->
+      exec store (Printf.sprintf "DELETE FROM %s WHERE workspace_id = ?" table) ~args:[ws w])
+      ["source_entries"; "sources"];
+    exec store "DELETE FROM workspaces WHERE id = ?" ~args:[ws w])
 
 (* --- Users and invites ---
    Only storage: the rules (names, passwords, keeping an admin) are Auth's. *)
@@ -704,8 +762,8 @@ let evict_removed_docs store ~before =
     if n > 0 then begin
       exec store "DELETE FROM tasks WHERE doc_id IN (SELECT id FROM evict)";
       exec store "DELETE FROM doc_pages WHERE doc_id IN (SELECT id FROM evict)";
-      exec store "DELETE FROM doc_texts WHERE doc_hash IN (SELECT hash FROM evict)";
-      exec store "DELETE FROM docs WHERE id IN (SELECT id FROM evict)"
+      exec store "DELETE FROM docs WHERE id IN (SELECT id FROM evict)";
+      delete_unused_texts store "SELECT hash FROM evict"
     end;
     n)
 
@@ -1108,12 +1166,22 @@ let doc_source_names store =
 
 (* --- Poster (feed posting queue) --- *)
 
+(* A deleted workspace's items leave the feed at once and aren't posted;
+   they are purged once its undo window has passed.  [live_doc d]: doc [d]
+   is in a workspace not deleted; [live_synthesis]: so are a synthesis's. *)
+let live_doc alias =
+  Printf.sprintf "%s.workspace_id IN (SELECT id FROM workspaces WHERE deleted_at IS NULL)" alias
+let live_synthesis =
+  {|NOT EXISTS (SELECT 1 FROM json_each(s.source_doc_ids) j JOIN docs dd ON dd.id = j.value
+                JOIN workspaces w ON w.id = dd.workspace_id WHERE w.deleted_at IS NOT NULL)|}
+
 let queued_count store =
-  count store "SELECT COUNT(*) FROM dweets WHERE status='queued'"
+  count store ("SELECT COUNT(*) FROM dweets d JOIN docs dc ON dc.id = d.doc_id WHERE d.status = 'queued' AND "
+               ^ live_doc "dc")
 
 (* The next dweet to post: from the doc posted from least recently. *)
 let dequeue_spread store =
-  query_one store {|
+  query_one store ({|
     WITH last_posted AS (
       SELECT doc_id, MAX(posted_at) AS last_at
       FROM dweets WHERE status = 'posted'
@@ -1123,9 +1191,9 @@ let dequeue_spread store =
     FROM dweets d
     JOIN docs dc ON dc.id = d.doc_id
     LEFT JOIN last_posted lp ON lp.doc_id = d.doc_id
-    WHERE d.status = 'queued'
+    WHERE d.status = 'queued' AND |} ^ live_doc "dc" ^ {|
     ORDER BY COALESCE(lp.last_at, 0) ASC, d.created_at ASC
-    LIMIT 1|} dweet_of_cols
+    LIMIT 1|}) dweet_of_cols
 
 let mark_posted store id =
   let now = Unix.gettimeofday () in
@@ -1343,13 +1411,13 @@ let get_feed store ?cursor ~limit ~offset ~item_type ~tags ~docs ?(sources = [])
                                       JOIN docs dd ON dd.id = j.value WHERE dd.source IN (%s))|} in_sources in
   let dweet_q = match item_type with
     | Some "synthesis" -> None
-    | _ -> Some (Printf.sprintf "%s %s WHERE d.status='posted'%s%s"
-                   feed_dweet_select dweet_tag_joins dweet_doc_clause dweet_source_clause)
+    | _ -> Some (Printf.sprintf "%s %s WHERE d.status='posted' AND %s%s%s"
+                   feed_dweet_select dweet_tag_joins (live_doc "dc") dweet_doc_clause dweet_source_clause)
   in
   let synth_q = match item_type with
     | Some "dweet" -> None
-    | _ -> Some (Printf.sprintf "%s %s WHERE 1=1%s%s"
-                   (feed_synth_select ()) synth_tag_joins synth_doc_clause synth_source_clause)
+    | _ -> Some (Printf.sprintf "%s %s WHERE %s%s%s"
+                   (feed_synth_select ()) synth_tag_joins live_synthesis synth_doc_clause synth_source_clause)
   in
   let parts = List.filter_map Fun.id [dweet_q; synth_q] in
   if parts = [] then []
@@ -1383,14 +1451,14 @@ let get_feed store ?cursor ~limit ~offset ~item_type ~tags ~docs ?(sources = [])
 
 let random_feed_item store =
   query_one store
-    (Printf.sprintf "SELECT * FROM (%s WHERE d.status = 'posted' UNION ALL %s) ORDER BY RANDOM() LIMIT 1"
-       feed_dweet_select (feed_synth_select ()))
+    (Printf.sprintf "SELECT * FROM (%s WHERE d.status = 'posted' AND %s UNION ALL %s WHERE %s) ORDER BY RANDOM() LIMIT 1"
+       feed_dweet_select (live_doc "dc") (feed_synth_select ()) live_synthesis)
     feed_item_of_row
 
 let get_item_by_id store id item_type =
   let sql = match item_type with
-    | "synthesis" -> feed_synth_select () ^ " WHERE s.id = ? LIMIT 1"
-    | _           -> feed_dweet_select ^ " WHERE d.id = ? AND d.status = 'posted' LIMIT 1"
+    | "synthesis" -> feed_synth_select () ^ " WHERE s.id = ? AND " ^ live_synthesis ^ " LIMIT 1"
+    | _           -> feed_dweet_select ^ " WHERE d.id = ? AND d.status = 'posted' AND " ^ live_doc "dc" ^ " LIMIT 1"
   in
   query_one store sql ~args:[Int id] feed_item_of_row
 

@@ -635,7 +635,7 @@ let with_gc f = with_store (fun st ->
   let dir = temp_dir "dwitter-gc" in
   let cache = Filename.concat dir "s3/abc" and tmp = Filename.concat dir "tmp" in
   Util.mkdir_p cache; Util.mkdir_p tmp;
-  let gc = Gc.create ~store:st ~tmp_dir:tmp ~cache_dirs:[cache] ~cache_roots:[Filename.concat dir "s3"] in
+  let gc = Gc.create ~store:st ~data_dir:dir ~tmp_dir:tmp ~cache_dirs:[cache] ~cache_roots:[Filename.concat dir "s3"] in
   let doc_id, (DocHash h as hash) = add_doc st "scan.pdf" in
   let copy = Filename.concat cache "scan.pdf" and work = Filename.concat tmp h in
   Out_channel.with_open_bin copy (fun oc -> output_string oc "%PDF-");
@@ -645,6 +645,97 @@ let with_gc f = with_store (fun st ->
   f st gc ~dir ~doc_id ~hash ~copy ~work)
 
 let pages st doc_id = List.length (Store.get_page_texts st doc_id)
+
+(* A workspace with one posted dweet and one synthesis from a doc holding
+   [hash]: -> the doc's id. *)
+let workspace_with_post st (WorkspaceId n as w) hash =
+  if w <> default_workspace then
+    ignore (Sqlite3.exec st.Store.db
+              (Printf.sprintf "INSERT INTO workspaces (id, name, created_at) VALUES (%d, 'w%d', 0)" n n));
+  Store.insert_doc st ~workspace:w ~source:"dir:/x" { file_name = "a.pdf"; file_path = "/x/a.pdf"; hash };
+  let doc_id = Option.get (Store.get_doc_id st ~workspace:w hash) in
+  let poi_id = Option.get (Store.insert_poi_merge st doc_id 0 (poi (Printf.sprintf "fact in %d" n))) in
+  let d = Store.insert_dweet st ~poi_id ~doc_id
+      { id = 0; content = Printf.sprintf "post in %d" n; tags = ["t"]; source_doc = "a.pdf";
+        created_at = 0.; diagram = None; doc_position = None } in
+  Store.mark_posted st d.id;
+  ignore (Store.insert_synthesis st ~source_pois:[poi_id] ~source_doc_ids:[doc_id] ~source_docs:["a.pdf"]
+            { id = 0; content = Printf.sprintf "synthesis in %d" n; tags = []; source_pois = [];
+              source_docs = []; created_at = 1.; diagram = None });
+  doc_id
+
+let feed_contents st =
+  List.sort compare (List.map (fun (i : Store.feed_item) -> i.fi_content)
+    (Store.get_feed st ~limit:50 ~offset:0 ~item_type:None ~tags:[] ~docs:[] ()))
+
+let workspace_tests = [
+  case "deleting: Default never, not under a hold, not twice; restoring" (fun () -> with_store (fun st ->
+    let other = WorkspaceId 2 in
+    ignore (workspace_with_post st other (DocHash "h"));
+    let err r = Result.is_error r in
+    check Alcotest.bool "Default" true (err (Workspace.delete st default_workspace));
+    ignore (Workspace.set_legal_hold st other true);
+    check Alcotest.bool "held" true (err (Workspace.delete st other));
+    ignore (Workspace.set_legal_hold st other false);
+    check Alcotest.bool "deleted" true (Workspace.delete st other = Ok ());
+    check Alcotest.bool "twice" true (err (Workspace.delete st other));
+    check Alcotest.bool "restored" true (Workspace.restore st other = Ok ());
+    check Alcotest.bool "not deleted" true (err (Workspace.restore st other))));
+
+  case "a deleted workspace leaves the feed at once, and comes back restored" (fun () -> with_store (fun st ->
+    let other = WorkspaceId 2 in
+    ignore (workspace_with_post st default_workspace (DocHash "h1"));
+    ignore (workspace_with_post st other (DocHash "h2"));
+    check Alcotest.(list string) "both" ["post in 1"; "post in 2"; "synthesis in 1"; "synthesis in 2"] (feed_contents st);
+    ignore (Workspace.delete st other);
+    check Alcotest.(list string) "only Default" ["post in 1"; "synthesis in 1"] (feed_contents st);
+    ignore (Workspace.restore st other);
+    check Alcotest.int "back" 4 (List.length (feed_contents st))));
+
+  case "purged after the undo window: all it owned, nothing else" (fun () -> with_store (fun st ->
+    let dir = temp_dir "dwitter-purge" in
+    let other = WorkspaceId 2 in
+    ignore (workspace_with_post st default_workspace (DocHash "shared"));
+    let doc = workspace_with_post st other (DocHash "shared") in
+    ignore (Store.insert_task st ~doc_id:doc ~kind:Task.Extract);
+    ignore (Store.save_page_text st doc 1 "a page");
+    Store.save_doc_text st (DocHash "shared") "shared text" "plaintext";
+    Store.add_source st ~workspace:other ~name:"rss:https://x.org/f" ~spec:"rss:https://x.org/f";
+    let inbox = Source.inbox_dir ~data_dir:dir other in
+    Util.mkdir_p inbox;
+    Out_channel.with_open_bin (Filename.concat inbox "a.pdf") (fun oc -> output_string oc "x");
+    let gc = Gc.create ~store:st ~data_dir:dir ~tmp_dir:(Filename.concat dir "tmp") ~cache_dirs:[] ~cache_roots:[] in
+    ignore (Workspace.delete st other);
+    check Alcotest.int "within the window: kept" 0 (Gc.sweep gc ~grace:0.).purged;
+    Store.set_workspace_deleted st other (Some 0.);   (* deleted long ago *)
+    check Alcotest.int "purged" 1 (Gc.sweep gc ~grace:0.).purged;
+    let count sql = let n = ref 0 in
+      ignore (Sqlite3.exec_not_null_no_headers st.db sql ~cb:(fun r -> n := int_of_string r.(0))); !n in
+    check Alcotest.bool "workspace gone" true (Store.get_workspace st other = None);
+    List.iter (fun (what, sql, n) -> check Alcotest.int what n (count sql)) [
+      "its doc gone, Default's stays", "SELECT COUNT(*) FROM docs", 1;
+      "points",   "SELECT COUNT(*) FROM pois", 1;
+      "posts",    "SELECT COUNT(*) FROM dweets", 1;
+      "syntheses","SELECT COUNT(*) FROM syntheses", 1;
+      "tags",     "SELECT COUNT(*) FROM feed_tags WHERE item_type = 'dweet'", 1;
+      "tasks",    "SELECT COUNT(*) FROM tasks", 0;
+      "pages",    "SELECT COUNT(*) FROM doc_pages", 0;
+      "sources",  "SELECT COUNT(*) FROM sources", 0;
+    ];
+    check Alcotest.bool "shared text stays" true (Store.has_doc_text st (DocHash "shared"));
+    check Alcotest.bool "folder gone" false (Sys.file_exists (Source.workspace_dir ~data_dir:dir other))));
+
+  case "evicting a removed doc keeps a text another workspace's doc holds" (fun () -> with_store (fun st ->
+    let other = WorkspaceId 2 in
+    ignore (Sqlite3.exec st.db "INSERT INTO workspaces (id, name, created_at) VALUES (2, 'w2', 0)");
+    let doc w = Store.insert_doc st ~workspace:w ~source:"dir:/x" { file_name = "a"; file_path = "/x/a"; hash = DocHash "same" };
+      Option.get (Store.get_doc_id st ~workspace:w (DocHash "same")) in
+    let _kept = doc default_workspace and gone = doc other in
+    Store.save_doc_text st (DocHash "same") "text" "plaintext";
+    ignore (Store.mark_doc_removed st gone);
+    check Alcotest.int "evicted" 1 (Store.evict_removed_docs st ~before:(Unix.gettimeofday () +. 1.));
+    check Alcotest.bool "text stays" true (Store.has_doc_text st (DocHash "same"))));
+]
 
 let gc_tests = [
   case "removed mid-OCR: files go, page texts stay, and come back needed" (fun () ->
@@ -779,6 +870,47 @@ let llm env ~port =
 (* --- The whole pipeline --- *)
 
 let pipeline env ~port = [
+  case "deleting a workspace removes its documents; restoring brings them back" (fun () ->
+    let data_dir = temp_dir "dwitter-e2e" in
+    let folder = Filename.concat data_dir "papers" in
+    Util.mkdir_p folder;
+    let file = Filename.concat folder "fox.txt" in
+    Out_channel.with_open_text file (fun oc ->
+      output_string oc (repeat 40 "The quick brown fox jumps over the lazy dog. "));
+    let cfg = test_cfg ~port ~data_dir in
+    let store = Store.open_db cfg.db_path in
+    let other = WorkspaceId 2 in
+    ignore (Sqlite3.exec store.db "INSERT INTO workspaces (id, name, created_at) VALUES (2, 'Other', 0)");
+    let spec = "dir:" ^ folder ^ "?interval=1" in
+    let source = match Source.of_spec ~env ~data_dir spec with
+      | Ok s -> { s with workspace = other } | Error e -> Alcotest.fail e in
+    Store.add_source store ~workspace:other ~name:source.name ~spec;
+    let ctl = { paused = ref false; commands = Eio.Stream.create 16; strategy = ref Spread;
+                llm_active_docs = ref []; llm_status = ref []; source_status = ref [] } in
+    let clock = Eio.Stdenv.clock env in
+    let rec wait n what f = if not (f ()) then
+        if n = 0 then Alcotest.fail ("timed out: " ^ what) else (Eio.Time.sleep clock 0.2; wait (n - 1) what f) in
+    let doc () = Store.get_doc_id store ~workspace:other (Watcher.hash_file file) in
+    let status () = Option.bind (doc ()) (Store.get_doc_status store) in
+    let ask make =
+      let reply, r = Eio.Promise.create () in
+      Eio.Stream.add ctl.commands (make r);
+      Eio.Promise.await reply in
+    Eio.Switch.run (fun sw ->
+      Eio.Fiber.first
+        (fun () -> Pipeline.watch ~env ~sw ~cfg ~store ~on_dweet:ignore ~on_synthesis:ignore
+                     ~sources:[source] ~log_fn:ignore ctl)
+        (fun () ->
+          wait 100 "the doc" (fun () -> doc () <> None);
+          check Alcotest.bool "deleted" true
+            (ask (fun reply -> Delete_workspace { workspace = other; reply }) = Ok ());
+          check Alcotest.bool "its doc removed" true (status () = Some Doc_status.Removed);
+          check Alcotest.bool "Default can't" true
+            (Result.is_error (ask (fun reply -> Delete_workspace { workspace = default_workspace; reply })));
+          check Alcotest.bool "restored" true
+            (ask (fun reply -> Restore_workspace { workspace = other; reply }) = Ok ());
+          wait 100 "the doc back" (fun () -> status () <> Some Doc_status.Removed))));
+
   case "a text file in a folder becomes posts" (fun () ->
     let data_dir = temp_dir "dwitter-e2e" in
     let docs = Filename.concat data_dir "docs" in
@@ -1027,6 +1159,7 @@ let () =
         "store",    store;
         "liveness", liveness;
         "gc",       gc_tests;
+        "workspace", workspace_tests;
         "llm",      llm env ~port;
         "pipeline", pipeline env ~port;
       ])

@@ -387,9 +387,13 @@ let label name =
 (* A workspace's inbox: a folder dwitter owns and always watches, where
    uploads can go and that goes with the workspace.  Default's is
    DATA_DIR/docs, the folder dwitter has always watched by default. *)
-let inbox_dir ~data_dir (Types.WorkspaceId w as workspace) =
+(* Where a workspace other than Default keeps its files: they go with it. *)
+let workspace_dir ~data_dir (Types.WorkspaceId w) =
+  Filename.concat data_dir (Printf.sprintf "workspaces/%d" w)
+
+let inbox_dir ~data_dir workspace =
   if workspace = Types.default_workspace then Filename.concat data_dir "docs"
-  else Filename.concat data_dir (Printf.sprintf "workspaces/%d/inbox" w)
+  else Filename.concat (workspace_dir ~data_dir workspace) "inbox"
 
 let inbox ~data_dir workspace =
   let watch_dir = inbox_dir ~data_dir workspace in
