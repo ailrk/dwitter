@@ -1,7 +1,9 @@
 (* Accounts.  A request is from a signed-in account (a session token, which
-   the server keeps in a cookie) or a bot (an API token); what it may do
-   follows its role (Types.Role).  Nothing here knows HTTP: the server hands
-   in the tokens and turns the results into responses.
+   the server keeps in a cookie) or a bot (an API token).  What it may do
+   follows its role across the instance (Types.Role) and its access to each
+   workspace (Types.Access): an owner's is everywhere; a user's comes from
+   its memberships.  Nothing here knows HTTP: the server hands in the tokens
+   and turns the results into responses.
 
    Accounts are kept, hashed, in the database; --owner-password adds an
    owner stored nowhere.  Until there is an owner, /admin asks for one
@@ -25,8 +27,10 @@ let ct_equal a b =
 
 (* Who a request is from.  [account]: the stored account; None for the
    built-in owner of --owner-password and for bots' API tokens, which are
-   stored nowhere (a bot has an admin's rights). *)
-type who = { account : int option; name : string; role : Role.t }
+   stored nowhere.  [everywhere]: its access to every workspace — an
+   owner's, and (until tokens are scoped) a bot's; None for the others,
+   whose access comes from memberships. *)
+type who = { account : int option; name : string; role : Role.t; everywhere : Access.t option }
 
 type t = {
   store          : Store.t;
@@ -58,8 +62,10 @@ let matches stored password =
      | None -> false)
   | _ -> false
 
-let builtin_owner = { account = None; name = "owner"; role = Role.Owner }
-let bot           = { account = None; name = "bot"; role = Role.Admin }
+let everywhere_of role = if role = Role.Owner then Some Access.Manager else None
+
+let builtin_owner = { account = None; name = "owner"; role = Role.Owner; everywhere = Some Access.Manager }
+let bot           = { account = None; name = "bot"; role = Role.User; everywhere = Some Access.Manager }
 
 let create ~store ~password ~api_tokens =
   { store; api_tokens;
@@ -71,7 +77,8 @@ let create ~store ~password ~api_tokens =
 let has_users t = t.owner_password <> None || Store.count_users t.store > 0
 let setup_code t = t.setup_code
 let has_builtin_owner t = t.owner_password <> None
-let who_of (u : Store.user) = { account = Some u.user_id; name = u.user_name; role = u.user_role }
+let who_of (u : Store.user) =
+  { account = Some u.user_id; name = u.user_name; role = u.user_role; everywhere = everywhere_of u.user_role }
 let is_builtin_owner t name =
   t.owner_password <> None && String.lowercase_ascii name = builtin_owner.name
 
@@ -142,8 +149,66 @@ let create_account t ~name ~role ~password ~confirm ~ready =
   let hash = hash_off_loop password in
   let* () = ready () in
   match Store.add_user t.store ~name ~role ~password_hash:hash with
-  | Some id -> Ok { account = Some id; name; role }
+  | Some id -> Ok { account = Some id; name; role; everywhere = everywhere_of role }
   | None -> Error "that name is taken"
+
+(* --- Access to workspaces --- *)
+
+(* What [w] may do in [workspace]: its access everywhere, or its membership. *)
+let access t (w : who) workspace =
+  match w.everywhere, w.account with
+  | Some a, _ -> Some a
+  | None, Some user -> Store.membership t.store ~workspace ~user
+  | None, None -> None
+
+let manages t w workspace = access t w workspace = Some Access.Manager
+
+(* The workspaces [w] may see, with its access to each. *)
+let workspaces_of t (w : who) =
+  match w.everywhere, w.account with
+  | Some a, _ -> List.map (fun (id, _) -> (id, a)) (Store.workspaces t.store)
+  | None, Some user -> Store.memberships_of t.store ~user
+  | None, None -> []
+
+(* The admin panel: whoever runs a workspace or manages accounts. *)
+let may_use_admin t w =
+  Role.manages_accounts w.role
+  || List.exists (fun (_, a) -> a = Access.Manager) (workspaces_of t w)
+
+(* A workspace's members are changed by the owner or its managers — never
+   an account manager, which could otherwise let itself in. *)
+let may_grant t (w : who) workspace = w.role = Role.Owner || manages t w workspace
+
+let workspace_exists t workspace = match Store.get_workspace t.store workspace with
+  | Some { ws_deleted_at = None; _ } -> Ok ()
+  | _ -> Error "no such workspace"
+
+let set_member t actor ~workspace ~user access =
+  if not (may_grant t actor workspace) then
+    Error "only the owner or a manager of this workspace can change its members"
+  else
+    let* () = workspace_exists t workspace in
+    match Store.get_user t.store user with
+    | None -> Error "no such user"
+    | Some _ -> Ok (Store.set_membership t.store ~workspace ~user access)
+
+let remove_member t actor ~workspace ~user =
+  if not (may_grant t actor workspace) then
+    Error "only the owner or a manager of this workspace can change its members"
+  else Ok (Store.remove_membership t.store ~workspace ~user)
+
+(* Workspaces themselves: created by the owner or anyone running one (the
+   creator then runs the new one); deleted or restored by those who may
+   grant its membership; held (legal hold) by the owner only. *)
+let may_create_workspace t w =
+  w.role = Role.Owner || List.exists (fun (_, a) -> a = Access.Manager) (workspaces_of t w)
+
+let created_by t (w : who) workspace =
+  match w.everywhere, w.account with
+  | None, Some user -> Store.set_membership t.store ~workspace ~user Access.Manager
+  | _ -> ()
+
+let may_hold (w : who) = w.role = Role.Owner
 
 let login ~clock t ~name ~password =
   if not (has_users t) then Error `No_users
@@ -224,25 +289,37 @@ let delete_user t actor ~id =
     Ok ()
   end
 
-(* An invite: a one-time link to create an account with [role] (reader or
-   admin: an owner is made by promotion), valid a week.  Only the token's
-   SHA-256 is stored. *)
+(* An invite: a one-time link to create an account with [role] (a user or an
+   account manager: an owner is made by promotion), valid a week, and with
+   [membership] a membership of that workspace too.  Who may make one: whoever
+   manages the role's accounts — or, for a user joining a workspace, the
+   owner or that workspace's managers.  Only the token's SHA-256 is stored. *)
 let token_hash token = Digestif.SHA256.(to_hex (digest_string token))
 
-let create_invite t actor ~role =
-  let* () = manage actor role in
+let may_invite t actor ~role ~membership =
+  match membership with
+  | Some (workspace, _) when role = Role.User ->
+    if may_grant t actor workspace then workspace_exists t workspace
+    else Error "only the owner or a manager of this workspace can invite someone into it"
+  | Some _ -> Error "an invite into a workspace is for a user"
+  | None -> manage actor role
+
+let create_invite t actor ~role ?membership () =
+  let* () = may_invite t actor ~role ~membership in
   if role = Role.Owner then Error "an owner is made by promotion, not invited"
   else begin
     let token = Util.random_hex 24 in
-    Store.add_invite t.store ~token_hash:(token_hash token) ~role
-      ~expires_at:(Unix.gettimeofday () +. invite_ttl);
+    Store.add_invite t.store ~token_hash:(token_hash token) ~role ?membership
+      ~expires_at:(Unix.gettimeofday () +. invite_ttl) ();
     Ok token
   end
 
 let delete_invite t actor ~id =
-  match Store.invite_role t.store id with
+  match Store.get_invite t.store id with
   | None -> Error "no such invite"
-  | Some role -> let* () = manage actor role in Ok (Store.delete_invite t.store id)
+  | Some i ->
+    let* () = may_invite t actor ~role:i.invite_role ~membership:i.invite_membership in
+    Ok (Store.delete_invite t.store id)
 
 (* The invite is looked up once the password is hashed, and used up with
    the account's creation, in one go: a link works exactly once. *)
@@ -252,7 +329,11 @@ let accept_invite t ~token ~name ~password ~confirm =
     | Some found -> invite := Some found; Ok ()
     | None -> Error "this invite link is not valid, or has expired" in
   let* () = ready () in   (* before the checks: a dead link says so first *)
-  let role = match !invite with Some (_, r) -> r | None -> Role.Reader in
+  let role = match !invite with Some i -> i.Store.invite_role | None -> Role.User in
   let* w = create_account t ~name ~role ~password ~confirm ~ready in
-  Option.iter (fun (id, _) -> Store.delete_invite t.store id) !invite;
+  Option.iter (fun (i : Store.invite) ->
+    Option.iter (fun (workspace, access) ->
+      Option.iter (fun user -> Store.set_membership t.store ~workspace ~user access) w.account)
+      i.invite_membership;
+    Store.delete_invite t.store i.invite_id) !invite;
   Ok w

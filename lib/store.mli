@@ -79,17 +79,27 @@ val set_user_role      : t -> int -> Role.t -> unit
 val set_user_password  : t -> int -> string -> unit
 val delete_user        : t -> int -> unit
 
+(* --- Memberships: what a user may do in a workspace --- *)
+val membership        : t -> workspace:workspace_id -> user:int -> Access.t option
+val set_membership    : t -> workspace:workspace_id -> user:int -> Access.t -> unit
+val remove_membership : t -> workspace:workspace_id -> user:int -> unit
+val members           : t -> workspace:workspace_id -> (user * Access.t) list   (* by name *)
+val memberships_of    : t -> user:int -> (workspace_id * Access.t) list        (* workspaces not deleted *)
+
 type invite = {
-  invite_id      : int;
-  invite_role    : Role.t;
-  invite_created : float;
-  invite_expires : float;
+  invite_id         : int;
+  invite_role       : Role.t;
+  invite_membership : (workspace_id * Access.t) option;   (* given with the account *)
+  invite_created    : float;
+  invite_expires    : float;
 }
 
-val add_invite    : t -> token_hash:string -> role:Role.t -> expires_at:float -> unit   (* clears expired ones *)
-val list_invites  : t -> invite list                                  (* unexpired, newest first *)
-val invite_role   : t -> int -> Role.t option
-val find_invite   : t -> token_hash:string -> (int * Role.t) option   (* unexpired *)
+val add_invite    :
+  t -> token_hash:string -> role:Role.t -> ?membership:workspace_id * Access.t -> expires_at:float -> unit -> unit
+  (* clears expired ones *)
+val list_invites  : t -> invite list                       (* unexpired, newest first *)
+val get_invite    : t -> int -> invite option
+val find_invite   : t -> token_hash:string -> invite option  (* unexpired *)
 val delete_invite : t -> int -> unit
 
 (* --- Settings --- *)

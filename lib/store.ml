@@ -103,17 +103,27 @@ let schema = {|
   CREATE TABLE IF NOT EXISTS users (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     name          TEXT    NOT NULL UNIQUE COLLATE NOCASE,
-    role          TEXT    NOT NULL CHECK (role IN ('owner', 'admin', 'reader')),
+    role          TEXT    NOT NULL CHECK (role IN ('owner', 'account_manager', 'user')),
     password_hash TEXT    NOT NULL,
     created_at    REAL    NOT NULL
   );
-  -- One-time links to create an account; only the token's SHA-256 is kept.
+  -- What a user may do in a workspace (an owner may do anything anywhere).
+  CREATE TABLE IF NOT EXISTS memberships (
+    workspace_id INTEGER NOT NULL,
+    user_id      INTEGER NOT NULL,
+    access       TEXT    NOT NULL CHECK (access IN ('manager', 'editor', 'reader')),
+    PRIMARY KEY (workspace_id, user_id)
+  );
+  -- One-time links to create an account (and, optionally, its membership of
+  -- a workspace); only the token's SHA-256 is kept.
   CREATE TABLE IF NOT EXISTS invites (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    token_hash TEXT    NOT NULL UNIQUE,
-    role       TEXT    NOT NULL CHECK (role IN ('admin', 'reader')),
-    created_at REAL    NOT NULL,
-    expires_at REAL    NOT NULL
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_hash   TEXT    NOT NULL UNIQUE,
+    role         TEXT    NOT NULL CHECK (role IN ('account_manager', 'user')),
+    workspace_id INTEGER,
+    access       TEXT    CHECK (access IN ('manager', 'editor', 'reader')),
+    created_at   REAL    NOT NULL,
+    expires_at   REAL    NOT NULL
   );
   -- Sources added from the admin UI (feeds), watched besides the
   -- configured ones.
@@ -532,7 +542,7 @@ let purge_workspace store w =
     delete_unused_texts store "SELECT hash FROM purge";
     List.iter (fun table ->
       exec store (Printf.sprintf "DELETE FROM %s WHERE workspace_id = ?" table) ~args:[ws w])
-      ["source_entries"; "sources"];
+      ["source_entries"; "sources"; "memberships"; "invites"];
     exec store "DELETE FROM workspaces WHERE id = ?" ~args:[ws w])
 
 (* --- Users and invites ---
@@ -545,7 +555,8 @@ type user = {
   user_created : float;
 }
 
-let role_col s i = Option.value ~default:Role.Reader (Role.of_string (text_col s i))
+let role_col s i = Option.value ~default:Role.User (Role.of_string (text_col s i))
+let access_col s i = Option.value ~default:Access.Reader (Access.of_string (text_col s i))
 
 let user_cols = "id, name, role, created_at"
 let user_of s =
@@ -581,37 +592,79 @@ let set_user_role store id role =
   exec store "UPDATE users SET role = ? WHERE id = ?" ~args:[Text (Role.to_string role); Int id]
 let set_user_password store id password_hash =
   exec store "UPDATE users SET password_hash = ? WHERE id = ?" ~args:[Text password_hash; Int id]
-let delete_user store id = exec store "DELETE FROM users WHERE id = ?" ~args:[Int id]
+let delete_user store id =
+  with_transaction store (fun () ->
+    exec store "DELETE FROM memberships WHERE user_id = ?" ~args:[Int id];
+    exec store "DELETE FROM users WHERE id = ?" ~args:[Int id])
+
+(* --- Memberships --- *)
+
+let membership store ~workspace ~user =
+  query_one store "SELECT access FROM memberships WHERE workspace_id = ? AND user_id = ?"
+    ~args:[ws workspace; Int user] (fun s -> access_col s 0)
+
+let set_membership store ~workspace ~user access =
+  exec store
+    {|INSERT INTO memberships (workspace_id, user_id, access) VALUES (?, ?, ?)
+      ON CONFLICT (workspace_id, user_id) DO UPDATE SET access = excluded.access|}
+    ~args:[ws workspace; Int user; Text (Access.to_string access)]
+
+let remove_membership store ~workspace ~user =
+  exec store "DELETE FROM memberships WHERE workspace_id = ? AND user_id = ?" ~args:[ws workspace; Int user]
+
+(* A workspace's members: (user, access), by name. *)
+let members store ~workspace =
+  query store
+    ("SELECT " ^ String.concat ", " (List.map (( ^ ) "u.") ["id"; "name"; "role"; "created_at"])
+     ^ ", m.access FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.workspace_id = ? ORDER BY u.name COLLATE NOCASE")
+    ~args:[ws workspace] (fun s -> (user_of s, access_col s 4))
+
+(* A user's workspaces, not deleted: (workspace, access). *)
+let memberships_of store ~user =
+  query store
+    {|SELECT m.workspace_id, m.access FROM memberships m JOIN workspaces w ON w.id = m.workspace_id
+      WHERE m.user_id = ? AND w.deleted_at IS NULL ORDER BY w.id|}
+    ~args:[Int user] (fun s -> (WorkspaceId (int_col s 0), access_col s 1))
 
 type invite = {
-  invite_id      : int;
-  invite_role    : Role.t;
-  invite_created : float;
-  invite_expires : float;
+  invite_id         : int;
+  invite_role       : Role.t;
+  invite_membership : (workspace_id * Access.t) option;   (* given with the account *)
+  invite_created    : float;
+  invite_expires    : float;
 }
 
+let invite_cols = "id, role, workspace_id, access, created_at, expires_at"
+let invite_of s =
+  { invite_id = int_col s 0; invite_role = role_col s 1;
+    invite_membership = (match Sqlite3.column s 2 with
+      | Sqlite3.Data.INT w -> Some (WorkspaceId (Int64.to_int w), access_col s 3)
+      | _ -> None);
+    invite_created = float_col s 4; invite_expires = float_col s 5 }
+
 (* Expired invites are cleared out when a new one is made. *)
-let add_invite store ~token_hash ~role ~expires_at =
+let add_invite store ~token_hash ~role ?membership ~expires_at () =
   exec store "DELETE FROM invites WHERE expires_at < ?" ~args:[Float (Unix.gettimeofday ())];
-  exec store "INSERT INTO invites (token_hash, role, created_at, expires_at) VALUES (?, ?, ?, ?)"
-    ~args:[Text token_hash; Text (Role.to_string role); Float (Unix.gettimeofday ()); Float expires_at]
+  exec store
+    "INSERT INTO invites (token_hash, role, workspace_id, access, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)"
+    ~args:([Text token_hash; Text (Role.to_string role)]
+           @ (match membership with
+              | Some (w, a) -> [ws w; Text (Access.to_string a)]
+              | None -> [Null; Null])
+           @ [Float (Unix.gettimeofday ()); Float expires_at])
 
 (* Unexpired invites, newest first. *)
 let list_invites store =
-  query store "SELECT id, role, created_at, expires_at FROM invites WHERE expires_at >= ? ORDER BY created_at DESC"
-    ~args:[Float (Unix.gettimeofday ())]
-    (fun s -> { invite_id = int_col s 0;
-                invite_role = role_col s 1;
-                invite_created = float_col s 2; invite_expires = float_col s 3 })
+  query store ("SELECT " ^ invite_cols ^ " FROM invites WHERE expires_at >= ? ORDER BY created_at DESC")
+    ~args:[Float (Unix.gettimeofday ())] invite_of
 
-(* The unexpired invite with this token hash: (id, role). *)
+(* The unexpired invite with this token hash. *)
 let find_invite store ~token_hash =
-  query_one store "SELECT id, role FROM invites WHERE token_hash = ? AND expires_at >= ?"
-    ~args:[Text token_hash; Float (Unix.gettimeofday ())]
-    (fun s -> (int_col s 0, role_col s 1))
+  query_one store ("SELECT " ^ invite_cols ^ " FROM invites WHERE token_hash = ? AND expires_at >= ?")
+    ~args:[Text token_hash; Float (Unix.gettimeofday ())] invite_of
 
-let invite_role store id =
-  query_one store "SELECT role FROM invites WHERE id = ?" ~args:[Int id] (fun s -> role_col s 0)
+let get_invite store id =
+  query_one store ("SELECT " ^ invite_cols ^ " FROM invites WHERE id = ?") ~args:[Int id] invite_of
 
 let delete_invite store id = exec store "DELETE FROM invites WHERE id = ?" ~args:[Int id]
 

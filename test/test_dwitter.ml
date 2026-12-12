@@ -1071,9 +1071,9 @@ let accounts env = [
       (Auth.login ~clock auth ~name:"ann" ~password:"password2" = Error `Wrong);
     List.iter (fun (name, password) ->
       check Alcotest.bool (name ^ "/" ^ password) true
-        (err (Auth.add_user auth ann ~name ~role:Role.Reader ~password)))
+        (err (Auth.add_user auth ann ~name ~role:Role.User ~password)))
       ["", "password1"; "a b", "password1"; String.make 33 'a', "password1"; "bob", "short"; "Ann", "password1"];
-    let bob_who = ok (Auth.add_user auth ann ~name:"bob" ~role:Role.Reader ~password:"password1") in
+    let bob_who = ok (Auth.add_user auth ann ~name:"bob" ~role:Role.User ~password:"password1") in
     (* one's own password: the current one is needed *)
     check Alcotest.bool "current needed" true
       (err (Auth.change_password ~clock auth bob_who ~session:None
@@ -1083,10 +1083,10 @@ let accounts env = [
     check Alcotest.bool "new password" true
       (Result.is_ok (Auth.login ~clock auth ~name:"bob" ~password:"password2"));
     (* invites: once; an owner is made, not invited *)
-    check Alcotest.bool "no owner invites" true (err (Auth.create_invite auth ann ~role:Role.Owner));
-    let token = ok (Auth.create_invite auth ann ~role:Role.Reader) in
+    check Alcotest.bool "no owner invites" true (err (Auth.create_invite auth ann ~role:Role.Owner ()));
+    let token = ok (Auth.create_invite auth ann ~role:Role.User ()) in
     let cy = ok (Auth.accept_invite auth ~token ~name:"cy" ~password:"password1" ~confirm:"password1") in
-    check Alcotest.bool "reader" true (cy.role = Role.Reader);
+    check Alcotest.bool "reader" true (cy.role = Role.User);
     check Alcotest.bool "used up" true
       (err (Auth.accept_invite auth ~token ~name:"dee" ~password:"password1" ~confirm:"password1"));
     check Alcotest.bool "bad token" true
@@ -1101,27 +1101,27 @@ let accounts env = [
                     ~name:"ann" ~password:"password1" ~confirm:"password1") in
     let add role name = ok (Auth.add_user auth ann ~name ~role ~password:"password1") in
     let id (w : Auth.who) = Option.get w.account in
-    let bob = add Role.Admin "bob" in
-    let bob_id = id bob and dee = id (add Role.Admin "dee") and cy = id (add Role.Reader "cy") in
+    let bob = add Role.Account_manager "bob" in
+    let bob_id = id bob and dee = id (add Role.Account_manager "dee") and cy = id (add Role.User "cy") in
     let ann_id = id ann in
     (* an admin manages readers ... *)
-    let eve = id (ok (Auth.add_user auth bob ~name:"eve" ~role:Role.Reader ~password:"password1")) in
+    let eve = id (ok (Auth.add_user auth bob ~name:"eve" ~role:Role.User ~password:"password1")) in
     ok (Auth.reset_password auth bob ~id:cy ~password:"password9");
     ok (Auth.delete_user auth bob ~id:eve);
-    ignore (ok (Auth.create_invite auth bob ~role:Role.Reader));
+    ignore (ok (Auth.create_invite auth bob ~role:Role.User ()));
     (* ... and no one above *)
-    check Alcotest.bool "no admin accounts" true (err (Auth.add_user auth bob ~name:"fay" ~role:Role.Admin ~password:"password1"));
-    check Alcotest.bool "no admin invites" true (err (Auth.create_invite auth bob ~role:Role.Admin));
-    check Alcotest.bool "no promoting" true (err (Auth.set_role auth bob ~id:cy ~role:Role.Admin));
+    check Alcotest.bool "no admin accounts" true (err (Auth.add_user auth bob ~name:"fay" ~role:Role.Account_manager ~password:"password1"));
+    check Alcotest.bool "no admin invites" true (err (Auth.create_invite auth bob ~role:Role.Account_manager ()));
+    check Alcotest.bool "no promoting" true (err (Auth.set_role auth bob ~id:cy ~role:Role.Account_manager));
     check Alcotest.bool "not another admin" true (err (Auth.delete_user auth bob ~id:dee));
     check Alcotest.bool "nor its password" true (err (Auth.reset_password auth bob ~id:dee ~password:"password9"));
-    check Alcotest.bool "not the owner" true (err (Auth.set_role auth bob ~id:ann_id ~role:Role.Reader));
+    check Alcotest.bool "not the owner" true (err (Auth.set_role auth bob ~id:ann_id ~role:Role.User));
     check Alcotest.bool "not itself" true (err (Auth.set_role auth bob ~id:bob_id ~role:Role.Owner));
     (* the owner manages anyone; an owner stays *)
-    check Alcotest.bool "last owner stays one" true (err (Auth.set_role auth ann ~id:ann_id ~role:Role.Admin));
+    check Alcotest.bool "last owner stays one" true (err (Auth.set_role auth ann ~id:ann_id ~role:Role.Account_manager));
     check Alcotest.bool "last owner stays" true (err (Auth.delete_user auth ann ~id:ann_id));
     ok (Auth.set_role auth ann ~id:bob_id ~role:Role.Owner);
-    ok (Auth.set_role auth ann ~id:ann_id ~role:Role.Admin);
+    ok (Auth.set_role auth ann ~id:ann_id ~role:Role.Account_manager);
     ok (Auth.delete_user auth { bob with role = Role.Owner } ~id:dee)));
 
   case "at the same moment: one owner, an invite used once" (fun () -> with_store (fun st ->
@@ -1132,11 +1132,57 @@ let accounts env = [
     let a, b = Eio.Fiber.pair (setup "ann") (setup "bob") in
     check Alcotest.int "one owner" 1 (List.length (List.filter Result.is_ok [a; b]));
     let owner = match a, b with Ok w, _ | _, Ok w -> w | _ -> Alcotest.fail "no owner" in
-    let token = match Auth.create_invite auth owner ~role:Role.Reader with
+    let token = match Auth.create_invite auth owner ~role:Role.User () with
       | Ok t -> t | Error e -> Alcotest.fail e in
     let accept name () = Auth.accept_invite auth ~token ~name ~password:"password1" ~confirm:"password1" in
     let a, b = Eio.Fiber.pair (accept "cy") (accept "dee") in
     check Alcotest.int "one account" 1 (List.length (List.filter Result.is_ok [a; b]))));
+
+  case "memberships: who may grant them, what they give, invites into a workspace" (fun () -> with_store (fun st ->
+    let clock = Eio.Stdenv.clock env in
+    let auth = Auth.create ~store:st ~password:"" ~api_tokens:[] in
+    let ok = function Ok v -> v | Error e -> Alcotest.fail e in
+    let err r = Result.is_error r in
+    let owner = ok (Auth.setup ~clock auth ~code:(Auth.setup_code auth) ~name:"ann" ~password:"password1" ~confirm:"password1") in
+    let add role name = ok (Auth.add_user auth owner ~name ~role ~password:"password1") in
+    let am = add Role.Account_manager "amy" and bob = add Role.User "bob" and cy = add Role.User "cy" in
+    let id (w : Auth.who) = Option.get w.account in
+    let one = default_workspace and two = WorkspaceId 2 in
+    ignore (Sqlite3.exec st.db "INSERT INTO workspaces (id, name, created_at) VALUES (2, 'Two', 0)");
+    (* the owner grants anywhere; an account manager never *)
+    ok (Auth.set_member auth owner ~workspace:one ~user:(id bob) Access.Manager);
+    check Alcotest.bool "account manager can't grant" true
+      (err (Auth.set_member auth am ~workspace:one ~user:(id am) Access.Reader));
+    check Alcotest.bool "nor see a workspace" true (Auth.workspaces_of auth am = []);
+    (* a manager grants in its workspace only *)
+    ok (Auth.set_member auth bob ~workspace:one ~user:(id cy) Access.Reader);
+    check Alcotest.bool "not in another" true (err (Auth.set_member auth bob ~workspace:two ~user:(id cy) Access.Reader));
+    check Alcotest.bool "cy reads one" true (Auth.access auth cy one = Some Access.Reader);
+    check Alcotest.bool "cy not two" true (Auth.access auth cy two = None);
+    check Alcotest.bool "the owner, everywhere" true (Auth.access auth owner two = Some Access.Manager);
+    (* the admin panel: account managers and managers, not readers *)
+    check Alcotest.bool "panel: am" true (Auth.may_use_admin auth am);
+    check Alcotest.bool "panel: bob" true (Auth.may_use_admin auth bob);
+    check Alcotest.bool "panel: not cy" false (Auth.may_use_admin auth cy);
+    (* invites into a workspace: from its manager or the owner, for a user *)
+    let token = ok (Auth.create_invite auth bob ~role:Role.User ~membership:(one, Access.Editor) ()) in
+    let dee = ok (Auth.accept_invite auth ~token ~name:"dee" ~password:"password1" ~confirm:"password1") in
+    check Alcotest.bool "dee edits one" true (Auth.access auth dee one = Some Access.Editor);
+    check Alcotest.bool "not into another" true
+      (err (Auth.create_invite auth bob ~role:Role.User ~membership:(two, Access.Reader) ()));
+    check Alcotest.bool "no account managers from a manager" true
+      (err (Auth.create_invite auth bob ~role:Role.Account_manager ()));
+    check Alcotest.bool "account manager: no invites into workspaces" true
+      (err (Auth.create_invite auth am ~role:Role.User ~membership:(one, Access.Reader) ()));
+    (* creating a workspace: the creator runs it *)
+    check Alcotest.bool "a reader can't create" false (Auth.may_create_workspace auth cy);
+    check Alcotest.bool "a manager can" true (Auth.may_create_workspace auth bob);
+    Auth.created_by auth bob two;
+    check Alcotest.bool "bob runs two" true (Auth.access auth bob two = Some Access.Manager);
+    (* deleting an account takes its memberships *)
+    ok (Auth.delete_user auth owner ~id:(id cy));
+    check Alcotest.int "cy's membership gone" 0
+      (List.length (List.filter (fun ((u : Store.user), _) -> u.user_name = "cy") (Store.members st ~workspace:one)))));
 
   case "the --owner-password account is an owner" (fun () -> with_store (fun st ->
     let clock = Eio.Stdenv.clock env in
@@ -1147,9 +1193,9 @@ let accounts env = [
       | Error _ -> Alcotest.fail "sign in" in
     check Alcotest.bool "owner" true (owner.role = Role.Owner);
     check Alcotest.bool "manages admins" true
-      (Result.is_ok (Auth.add_user auth owner ~name:"bob" ~role:Role.Admin ~password:"password1"));
+      (Result.is_ok (Auth.add_user auth owner ~name:"bob" ~role:Role.Account_manager ~password:"password1"));
     check Alcotest.bool "its name is taken" true
-      (Result.is_error (Auth.add_user auth owner ~name:"Owner" ~role:Role.Reader ~password:"password1"));
+      (Result.is_error (Auth.add_user auth owner ~name:"Owner" ~role:Role.User ~password:"password1"));
     check Alcotest.bool "password not changed here" true
       (Result.is_error (Auth.change_password ~clock auth owner ~session:None
          ~current:"from-the-flag" ~password:"password2" ~confirm:"password2"))));

@@ -151,7 +151,7 @@ let field fields k = Option.value ~default:"" (List.assoc_opt k fields)
    the feed (readers). *)
 let with_session (auth : Auth.t) flow req (w : Auth.who) =
   Http_server.write_response flow 302 ""
-    ~headers:[ "Location",   (if Role.runs_instance w.role then "/admin" else "/")
+    ~headers:[ "Location",   (if Auth.may_use_admin auth w then "/admin" else "/")
              ; "Set-Cookie", Printf.sprintf "authId=%s; %s" (Auth.start_session auth w) (cookie_attrs req) ]
 
 (* Back to a form page, with the reason it failed for it to show. *)
@@ -635,7 +635,11 @@ let reply flow = function
 
 let role_param f = match Role.of_string (field f "role") with
   | Some r -> Ok r
-  | None -> Error "role must be owner, admin or reader"
+  | None -> Error "role must be owner, account_manager or user"
+
+let access_param f = match Access.of_string (field f "access") with
+  | Some a -> Ok a
+  | None -> Error "access must be manager, editor or reader"
 
 let id_param f = match int_of_string_opt (field f "id") with
   | Some id -> Ok id
@@ -643,11 +647,19 @@ let id_param f = match int_of_string_opt (field f "id") with
 
 let ( let* ) = Result.bind
 
-(* GET /api/me *)
-let handle_me flow (w : Auth.who) =
+(* GET /api/me: who, what across the instance, and in which workspaces *)
+let handle_me (c : ctx) flow (w : Auth.who) =
+  let names = Store.workspaces c.store in
+  let workspaces = List.filter_map (fun (id, access) ->
+    Option.map (fun name ->
+      let (WorkspaceId n) = id in
+      `Assoc [("id", `Int n); ("name", `String name); ("access", `String (Access.to_string access))])
+      (List.assoc_opt id names)) (Auth.workspaces_of c.auth w) in
   Http_server.write_json flow 200 (Yojson.Basic.to_string (`Assoc [
     ("name", `String w.name); ("role", `String (Role.to_string w.role));
-    ("admin_panel", `Bool (Role.runs_instance w.role));
+    ("admin_panel", `Bool (Auth.may_use_admin c.auth w));
+    ("manages_accounts", `Bool (Role.manages_accounts w.role));
+    ("workspaces", `List workspaces);
     (* its password is --owner-password's, not changed here *)
     ("fixed_password", `Bool (w.account = None))]))
 
@@ -668,12 +680,15 @@ let handle_users (c : ctx) flow (actor : Auth.who) =
       ("role", `String (Role.to_string u.user_role)); ("created_at", `Float u.user_created);
       ("manageable", may u.user_role)])
       (Store.list_users c.store) in
-  let invites = List.map (fun (i : Store.invite) -> `Assoc [
+  let invites = List.map (fun (i : Store.invite) -> `Assoc ([
       ("id", `Int i.invite_id); ("role", `String (Role.to_string i.invite_role));
       ("created_at", `Float i.invite_created); ("expires_at", `Float i.invite_expires);
-      ("manageable", may i.invite_role)])
+      ("manageable", may i.invite_role)]
+      @ match i.invite_membership with
+        | Some (WorkspaceId w, a) -> [("workspace", `Int w); ("access", `String (Access.to_string a))]
+        | None -> []))
       (Store.list_invites c.store) in
-  let grantable = List.filter (Role.may_manage actor.role) Role.[Reader; Admin; Owner] in
+  let grantable = List.filter (Role.may_manage actor.role) Role.[User; Account_manager; Owner] in
   Http_server.write_json flow 200 (Yojson.Basic.to_string (`Assoc [
     ("users", `List users); ("invites", `List invites);
     ("grantable", `List (List.map (fun r -> `String (Role.to_string r)) grantable));
@@ -693,7 +708,12 @@ let handle_user_action (c : ctx) flow req (actor : Auth.who) action =
   | `Password -> reply flow (let* id = id_param f in Auth.reset_password auth actor ~id ~password:(field f "password"))
   | `Delete   -> reply flow (let* id = id_param f in Auth.delete_user auth actor ~id)
   | `Invite ->
-    (match (let* role = role_param f in Auth.create_invite auth actor ~role) with
+    (* with "workspace" and "access": the account joins that workspace too *)
+    let membership () = match int_of_string_opt (field f "workspace") with
+      | None -> Ok None
+      | Some w -> let* a = access_param f in Ok (Some (WorkspaceId w, a)) in
+    (match (let* role = role_param f in let* membership = membership () in
+            Auth.create_invite auth actor ~role ?membership ()) with
      | Ok token ->
        Http_server.write_json flow 200 (Yojson.Basic.to_string
          (`Assoc [("link", `String ("/invite?token=" ^ token))]))
@@ -720,25 +740,56 @@ let handle_workspaces (c : ctx) flow =
   Http_server.write_json flow 200 (Yojson.Basic.to_string
     (`Assoc [("workspaces", `List (List.map item (Store.all_workspaces c.store)))]))
 
-(* POST /api/workspaces/{add,delete,restore,hold}: JSON bodies.  Adding,
-   deleting and restoring start or stop sources: the pipeline does them. *)
-let handle_workspace_action (c : ctx) flow req action =
+(* POST /api/workspaces/{add,delete,restore,hold}: JSON bodies; [actor] is
+   who asks (Auth says what it may do).  Adding, deleting and restoring
+   start or stop sources: the pipeline does them. *)
+let handle_workspace_action (c : ctx) flow req (actor : Auth.who) action =
   let f = json_fields req in
+  let refuse msg = json_error flow 403 msg in
   match action with
+  | `Add when not (Auth.may_create_workspace c.auth actor) ->
+    refuse "only the owner or a workspace's manager can create a workspace"
   | `Add ->
     ask c flow (fun reply -> Types.Create_workspace { name = field f "name"; reply }) (function
-      | Ok (WorkspaceId id) -> Http_server.write_json flow 200 (Printf.sprintf {|{"id":%d}|} id)
+      | Ok (WorkspaceId id as w) ->
+        Auth.created_by c.auth actor w;
+        Http_server.write_json flow 200 (Printf.sprintf {|{"id":%d}|} id)
       | Error e -> json_error flow 400 e)
   | (`Delete | `Restore) as a ->
     (match workspace_param f with
      | Error e -> json_error flow 400 e
+     | Ok workspace when not (Auth.may_grant c.auth actor workspace) ->
+       refuse "only the owner or a manager of this workspace can delete or restore it"
      | Ok workspace ->
        ask c flow (fun reply -> match a with
            | `Delete  -> Types.Delete_workspace { workspace; reply }
            | `Restore -> Types.Restore_workspace { workspace; reply })
          (reply flow))
+  | `Hold when not (Auth.may_hold actor) -> refuse "only the owner can place or lift a legal hold"
   | `Hold ->
     reply flow (let* w = workspace_param f in Workspace.set_legal_hold c.store w (field f "on" = "true"))
+
+(* GET /api/workspaces/members?id= *)
+let handle_members (c : ctx) flow req (actor : Auth.who) =
+  match int_of_string_opt (Option.value ~default:"" (List.assoc_opt "id" req.Http_server.query)) with
+  | None -> json_error flow 400 "missing id"
+  | Some id when not (Auth.may_grant c.auth actor (WorkspaceId id)) ->
+    json_error flow 403 "only the owner or a manager of this workspace can see its members"
+  | Some id ->
+    Http_server.write_json flow 200 (Yojson.Basic.to_string (`List (List.map (fun ((u : Store.user), a) ->
+      `Assoc [("id", `Int u.user_id); ("name", `String u.user_name);
+              ("access", `String (Access.to_string a))])
+      (Store.members c.store ~workspace:(WorkspaceId id)))))
+
+(* POST /api/workspaces/members/{set,remove} {id, user, access} *)
+let handle_member_action (c : ctx) flow req (actor : Auth.who) action =
+  let f = json_fields req in
+  reply flow (
+    let* workspace = workspace_param f in
+    let* user = match int_of_string_opt (field f "user") with Some u -> Ok u | None -> Error "missing user" in
+    match action with
+    | `Set    -> let* a = access_param f in Auth.set_member c.auth actor ~workspace ~user a
+    | `Remove -> Auth.remove_member c.auth actor ~workspace ~user)
 
 let handle_filter_search ~store ~filter_cache flow (req : Http_server.request) =
   let q = List.assoc_opt "q" req.query |> Option.value ~default:"" in
@@ -905,7 +956,7 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
       (if not has_users then "/setup" else if who = None then "/login" else "/") in
   (* Who may: the guards below run [f] (given the account, for the ones
      that need it) or refuse. *)
-  let admin    = match who with Some w when Role.runs_instance w.role -> Some w | _ -> None in
+  let admin    = match who with Some w when Auth.may_use_admin c.auth w -> Some w | _ -> None in
   let reader   = not c.private_mode || who <> None in
   let admin_api      f = match admin with Some w -> f w | None -> deny_api () in
   let signed_in_api  f = match who   with Some w -> f w | None -> deny_api () in
@@ -935,7 +986,7 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "POST", "/api/logout"       -> handle_logout       c.auth flow req
   (* One's own account *)
   | "GET",  "/profile"          -> signed_in_page (fun () -> page "/profile.html")
-  | "GET",  "/api/me"           -> signed_in_api (handle_me flow)
+  | "GET",  "/api/me"           -> signed_in_api (handle_me c flow)
   | "POST", "/api/me/password"  -> signed_in_api (handle_change_password ~env c flow req)
   (* Users (admins) *)
   | "GET",  "/api/users"        -> admin_api (handle_users c flow)
@@ -944,10 +995,13 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "POST", "/api/users/password" -> admin_api (fun w -> handle_user_action c flow req w `Password)
   | "POST", "/api/users/delete" -> admin_api (fun w -> handle_user_action c flow req w `Delete)
   | "GET",  "/api/workspaces"   -> guard_api (fun () -> handle_workspaces c flow)
-  | "POST", "/api/workspaces/add"     -> guard_api (fun () -> handle_workspace_action c flow req `Add)
-  | "POST", "/api/workspaces/delete"  -> guard_api (fun () -> handle_workspace_action c flow req `Delete)
-  | "POST", "/api/workspaces/restore" -> guard_api (fun () -> handle_workspace_action c flow req `Restore)
-  | "POST", "/api/workspaces/hold"    -> guard_api (fun () -> handle_workspace_action c flow req `Hold)
+  | "POST", "/api/workspaces/add"     -> admin_api (fun w -> handle_workspace_action c flow req w `Add)
+  | "POST", "/api/workspaces/delete"  -> admin_api (fun w -> handle_workspace_action c flow req w `Delete)
+  | "POST", "/api/workspaces/restore" -> admin_api (fun w -> handle_workspace_action c flow req w `Restore)
+  | "POST", "/api/workspaces/hold"    -> admin_api (fun w -> handle_workspace_action c flow req w `Hold)
+  | "GET",  "/api/workspaces/members" -> admin_api (handle_members c flow req)
+  | "POST", "/api/workspaces/members/set"    -> admin_api (fun w -> handle_member_action c flow req w `Set)
+  | "POST", "/api/workspaces/members/remove" -> admin_api (fun w -> handle_member_action c flow req w `Remove)
   | "POST", "/api/invites"      -> admin_api (fun w -> handle_user_action c flow req w `Invite)
   | "POST", "/api/invites/delete" -> admin_api (fun w -> handle_user_action c flow req w `Delete_invite)
   (* Admin page *)

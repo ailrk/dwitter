@@ -94,20 +94,35 @@ module Boost = struct
   let to_string = function Up -> "up" | Normal -> "normal" | Down -> "down"
 end
 
-(* What a user account may do.  Owners and admins run the instance (the
-   admin panel); readers read the feed.  Accounts are managed downwards: an
-   owner manages anyone, an admin only readers — so admins can't touch each
-   other, and only an owner makes or unmakes an admin. *)
+(* What an account may do across the instance.  An owner does anything.  An
+   account manager manages accounts — users only — and sees no workspace: it
+   can't grant membership either, or it could let itself in.  A user's rights
+   come from its memberships (Access).  Accounts are managed downwards, so an
+   account manager can't touch an owner or another account manager. *)
 module Role = struct
-  type t = Owner | Admin | Reader
-  let to_string = function Owner -> "owner" | Admin -> "admin" | Reader -> "reader"
+  type t = Owner | Account_manager | User
+  let to_string = function Owner -> "owner" | Account_manager -> "account_manager" | User -> "user"
   let of_string = function
-    | "owner" -> Some Owner | "admin" -> Some Admin | "reader" -> Some Reader | _ -> None
-  let runs_instance = function Owner | Admin -> true | Reader -> false
+    | "owner" -> Some Owner | "account_manager" -> Some Account_manager | "user" -> Some User
+    | _ -> None
+  let manages_accounts = function Owner | Account_manager -> true | User -> false
   let may_manage actor target = match actor with
     | Owner -> true
-    | Admin -> target = Reader
-    | Reader -> false
+    | Account_manager -> target = User
+    | User -> false
+end
+
+(* What a member may do in one workspace: a manager runs it (sources,
+   pipeline, members), an editor adds to it (uploads, flags), a reader
+   reads it. *)
+module Access = struct
+  type t = Manager | Editor | Reader
+  let to_string = function Manager -> "manager" | Editor -> "editor" | Reader -> "reader"
+  let of_string = function
+    | "manager" -> Some Manager | "editor" -> Some Editor | "reader" -> Some Reader | _ -> None
+  let rank = function Manager -> 3 | Editor -> 2 | Reader -> 1
+  (* [at_least have need]: [have] allows what [need] does *)
+  let at_least have need = rank have >= rank need
 end
 
 (* Admin actions, sent by the server and handled by the pipeline as soon as

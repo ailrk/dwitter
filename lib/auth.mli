@@ -1,16 +1,18 @@
-(* Accounts: owners, admins and readers kept in the store, the built-in
-   owner of --owner-password (stored nowhere), bots' API tokens, invite
-   links and sessions.  The rules: who may manage whom (Types.Role), there
-   stays an owner, passwords are hashed and guessing is slow.  Errors are
-   messages for the person. *)
+(* Accounts — owners, account managers and users kept in the store, the
+   built-in owner of --owner-password (stored nowhere), bots' API tokens —
+   their access to workspaces, invite links and sessions.  The rules: who
+   may manage which accounts (Types.Role), who may change a workspace's
+   members, there stays an owner, passwords are hashed and guessing is
+   slow.  Errors are messages for the person. *)
 
 open Types
 
 type t
 
 (* [account]: the stored account; None for the built-in owner of
-   --owner-password and for a bot's API token (an admin's rights) *)
-type who = { account : int option; name : string; role : Role.t }
+   --owner-password and for a bot's API token.  [everywhere]: its access to
+   every workspace (an owner's; a bot's for now); None: by membership. *)
+type who = { account : int option; name : string; role : Role.t; everywhere : Access.t option }
 
 val create : store:Store.t -> password:string -> api_tokens:string list -> t
 val has_users : t -> bool
@@ -34,7 +36,23 @@ val change_password :
 val reset_password : t -> who -> id:int -> password:string -> (unit, string) result
 val set_role       : t -> who -> id:int -> role:Role.t -> (unit, string) result
 val delete_user    : t -> who -> id:int -> (unit, string) result
-val create_invite  : t -> who -> role:Role.t -> (string, string) result   (* the link's token *)
+(* A workspace's access for [who]: everywhere's, or its membership. *)
+val access         : t -> who -> workspace_id -> Access.t option
+val workspaces_of  : t -> who -> (workspace_id * Access.t) list   (* those it may see *)
+val may_use_admin  : t -> who -> bool   (* manages accounts, or a workspace *)
+(* Members: changed by the owner or the workspace's managers only. *)
+val may_grant      : t -> who -> workspace_id -> bool
+val set_member     : t -> who -> workspace:workspace_id -> user:int -> Access.t -> (unit, string) result
+val remove_member  : t -> who -> workspace:workspace_id -> user:int -> (unit, string) result
+(* Workspaces: created by the owner or anyone running one ([created_by]
+   makes the creator its manager); deleted and restored as [may_grant];
+   held by the owner only. *)
+val may_create_workspace : t -> who -> bool
+val created_by           : t -> who -> workspace_id -> unit
+val may_hold             : who -> bool
+(* [membership]: the account joins that workspace too *)
+val create_invite  :
+  t -> who -> role:Role.t -> ?membership:workspace_id * Access.t -> unit -> (string, string) result
 val delete_invite  : t -> who -> id:int -> (unit, string) result
 val accept_invite  :
   t -> token:string -> name:string -> password:string -> confirm:string -> (who, string) result
