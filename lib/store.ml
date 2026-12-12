@@ -699,13 +699,6 @@ let members store ~workspace =
      ^ ", m.access FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.workspace_id = ? ORDER BY u.name COLLATE NOCASE")
     ~args:[ws workspace] (fun s -> (user_of s, access_col s 4))
 
-(* A user's workspaces, not deleted: (workspace, access). *)
-let memberships_of store ~user =
-  query store
-    {|SELECT m.workspace_id, m.access FROM memberships m JOIN workspaces w ON w.id = m.workspace_id
-      WHERE m.user_id = ? AND w.deleted_at IS NULL ORDER BY w.id|}
-    ~args:[Int user] (fun s -> (WorkspaceId (int_col s 0), access_col s 1))
-
 type invite = {
   invite_id         : int;
   invite_role       : Role.t;
@@ -1311,10 +1304,6 @@ let live_doc alias =
 let live_synthesis =
   {|NOT EXISTS (SELECT 1 FROM json_each(s.source_doc_ids) j JOIN docs dd ON dd.id = j.value
                 JOIN workspaces w ON w.id = dd.workspace_id WHERE w.deleted_at IS NOT NULL)|}
-
-let queued_count store =
-  count store ("SELECT COUNT(*) FROM dweets d JOIN docs dc ON dc.id = d.doc_id WHERE d.status = 'queued' AND "
-               ^ live_doc "dc")
 
 (* The next dweet to post: from the doc posted from least recently. *)
 let dequeue_spread store =

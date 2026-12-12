@@ -106,7 +106,6 @@ val membership        : t -> workspace:workspace_id -> user:int -> Access.t opti
 val set_membership    : t -> workspace:workspace_id -> user:int -> Access.t -> unit
 val remove_membership : t -> workspace:workspace_id -> user:int -> unit
 val members           : t -> workspace:workspace_id -> (user * Access.t) list   (* by name *)
-val memberships_of    : t -> user:int -> (workspace_id * Access.t) list        (* workspaces not deleted *)
 
 type invite = {
   invite_id         : int;
@@ -248,7 +247,6 @@ val search_filters :
 val doc_source_names : t -> string list
 
 (* --- Poster (feed posting queue) --- *)
-val queued_count   : t -> int
 val dequeue_spread : t -> dweet option
 val mark_posted    : t -> int -> unit
 val reset_feed     : t -> unit
