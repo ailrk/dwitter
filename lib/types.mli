@@ -102,6 +102,8 @@ type command =
       (* a spec from the admin UI: checked, watched and stored; -> its name *)
   | Remove_source of { workspace : workspace_id; name : string; reply : (unit, string) result Eio.Promise.u }
       (* a source added from the admin UI *)
+  | Create_workspace  of { name : string; reply : (workspace_id, string) result Eio.Promise.u }
+      (* made, and its inbox watched *)
   | Delete_workspace  of { workspace : workspace_id; reply : (unit, string) result Eio.Promise.u }
       (* its sources stop and its docs are removed; purged after the undo window *)
   | Restore_workspace of { workspace : workspace_id; reply : (unit, string) result Eio.Promise.u }

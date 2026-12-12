@@ -998,6 +998,13 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
           Gc.set_cache_dirs s.gc (cache_dirs (Watcher.sources watcher));
           Ok ()
         end)
+    | Types.Create_workspace { name; reply } ->
+      Eio.Promise.resolve reply (
+        Result.map (fun workspace ->
+          ignore (Watcher.add_source watcher (Source.inbox ~data_dir:cfg.data_dir workspace));
+          log ~log_fn "(admin)" "workspace" ("created: " ^ name);
+          workspace)
+          (Workspace.create store ~name))
     | Types.Delete_workspace { workspace; reply } ->
       Eio.Promise.resolve reply (
         Result.map (fun () ->

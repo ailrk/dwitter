@@ -48,6 +48,8 @@ type workspace = {
   ws_legal_hold : bool;
 }
 
+val add_workspace         : t -> name:string -> workspace_id option   (* None: name taken *)
+val all_workspaces        : t -> (workspace * int) list   (* deleted ones too; with live docs *)
 val get_workspace         : t -> workspace_id -> workspace option
 val set_workspace_deleted : t -> workspace_id -> float option -> unit
 val set_legal_hold        : t -> workspace_id -> bool -> unit

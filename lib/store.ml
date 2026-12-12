@@ -473,6 +473,25 @@ type workspace = {
   ws_legal_hold : bool;
 }
 
+(* -> the new workspace's id; None if the name is taken (any case). *)
+let add_workspace store ~name =
+  if exists store "SELECT 1 FROM workspaces WHERE name = ?" ~args:[Text name] then None
+  else begin
+    exec store "INSERT INTO workspaces (name, created_at) VALUES (?, ?)"
+      ~args:[Text name; Float (Unix.gettimeofday ())];
+    Some (WorkspaceId (last_id store))
+  end
+
+(* Every workspace, deleted ones too, with its number of docs not removed. *)
+let all_workspaces store =
+  query store
+    {|SELECT w.id, w.name, w.deleted_at, w.legal_hold,
+             (SELECT COUNT(*) FROM docs d WHERE d.workspace_id = w.id AND d.status <> 'removed')
+      FROM workspaces w ORDER BY w.id|}
+    (fun s -> ({ ws_id = WorkspaceId (int_col s 0); ws_name = text_col s 1;
+                 ws_deleted_at = (match Sqlite3.column s 2 with Sqlite3.Data.FLOAT f -> Some f | _ -> None);
+                 ws_legal_hold = int_col s 3 = 1 }, int_col s 4))
+
 let get_workspace store w =
   query_one store "SELECT id, name, deleted_at, legal_hold FROM workspaces WHERE id = ?" ~args:[ws w]
     (fun s -> { ws_id = WorkspaceId (int_col s 0); ws_name = text_col s 1;

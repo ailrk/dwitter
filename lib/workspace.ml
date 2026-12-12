@@ -18,6 +18,15 @@ let find store id = match Store.get_workspace store id with
   | Some w -> Ok w
   | None -> Error "no such workspace"
 
+(* A name: 1 to 64 characters, no control characters, unique in any case. *)
+let create store ~name =
+  let name = String.trim name in
+  if name = "" || String.length name > 64 then Error "a name is 1 to 64 characters"
+  else if String.exists (fun c -> Char.code c < 32) name then Error "a name can't contain control characters"
+  else match Store.add_workspace store ~name with
+    | Some id -> Ok id
+    | None -> Error "that name is taken"
+
 let delete store id =
   let* w = find store id in
   if id = default_workspace then Error "Default can't be deleted"

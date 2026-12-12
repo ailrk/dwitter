@@ -5,6 +5,7 @@
 open Types
 
 val undo_window    : float
+val create         : Store.t -> name:string -> (workspace_id, string) result
 val delete         : Store.t -> workspace_id -> (unit, string) result
 val restore        : Store.t -> workspace_id -> (unit, string) result
 val set_legal_hold : Store.t -> workspace_id -> bool -> (unit, string) result

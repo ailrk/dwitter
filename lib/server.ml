@@ -612,7 +612,8 @@ let handle_remove_source (c : ctx) flow (req : Http_server.request) =
 let json_fields (req : Http_server.request) =
   match Yojson.Basic.from_string (req.body ()) with
   | `Assoc kv -> List.filter_map (fun (k, v) -> match v with
-      | `String s -> Some (k, s) | `Int n -> Some (k, string_of_int n) | _ -> None) kv
+      | `String s -> Some (k, s) | `Int n -> Some (k, string_of_int n)
+      | `Bool b -> Some (k, string_of_bool b) | _ -> None) kv
   | _ -> []
   | exception Yojson.Json_error _ -> []
 
@@ -686,6 +687,46 @@ let handle_user_action (c : ctx) flow req (actor : Auth.who) action =
          (`Assoc [("link", `String ("/invite?token=" ^ token))]))
      | Error e -> json_error flow 400 e)
   | `Delete_invite -> reply flow (let* id = id_param f in Auth.delete_invite auth actor ~id)
+
+(* --- Workspaces --- *)
+
+let workspace_param f = match int_of_string_opt (field f "id") with
+  | Some id -> Ok (WorkspaceId id)
+  | None -> Error "missing id"
+
+(* GET /api/workspaces: every workspace, deleted ones too (restorable until
+   purge_at). *)
+let handle_workspaces (c : ctx) flow =
+  let item ((w : Store.workspace), docs) =
+    let (WorkspaceId id) = w.ws_id in
+    `Assoc ([("id", `Int id); ("name", `String w.ws_name); ("docs", `Int docs);
+             ("legal_hold", `Bool w.ws_legal_hold);
+             ("default", `Bool (w.ws_id = default_workspace))]
+            @ match w.ws_deleted_at with
+              | Some t -> [("deleted_at", `Float t); ("purge_at", `Float (t +. Workspace.undo_window))]
+              | None -> []) in
+  Http_server.write_json flow 200 (Yojson.Basic.to_string
+    (`Assoc [("workspaces", `List (List.map item (Store.all_workspaces c.store)))]))
+
+(* POST /api/workspaces/{add,delete,restore,hold}: JSON bodies.  Adding,
+   deleting and restoring start or stop sources: the pipeline does them. *)
+let handle_workspace_action (c : ctx) flow req action =
+  let f = json_fields req in
+  match action with
+  | `Add ->
+    ask c flow (fun reply -> Types.Create_workspace { name = field f "name"; reply }) (function
+      | Ok (WorkspaceId id) -> Http_server.write_json flow 200 (Printf.sprintf {|{"id":%d}|} id)
+      | Error e -> json_error flow 400 e)
+  | (`Delete | `Restore) as a ->
+    (match workspace_param f with
+     | Error e -> json_error flow 400 e
+     | Ok workspace ->
+       ask c flow (fun reply -> match a with
+           | `Delete  -> Types.Delete_workspace { workspace; reply }
+           | `Restore -> Types.Restore_workspace { workspace; reply })
+         (reply flow))
+  | `Hold ->
+    reply flow (let* w = workspace_param f in Workspace.set_legal_hold c.store w (field f "on" = "true"))
 
 let handle_filter_search ~store ~filter_cache flow (req : Http_server.request) =
   let q = List.assoc_opt "q" req.query |> Option.value ~default:"" in
@@ -889,6 +930,11 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "POST", "/api/users/role"   -> admin_api (fun w -> handle_user_action c flow req w `Role)
   | "POST", "/api/users/password" -> admin_api (fun w -> handle_user_action c flow req w `Password)
   | "POST", "/api/users/delete" -> admin_api (fun w -> handle_user_action c flow req w `Delete)
+  | "GET",  "/api/workspaces"   -> guard_api (fun () -> handle_workspaces c flow)
+  | "POST", "/api/workspaces/add"     -> guard_api (fun () -> handle_workspace_action c flow req `Add)
+  | "POST", "/api/workspaces/delete"  -> guard_api (fun () -> handle_workspace_action c flow req `Delete)
+  | "POST", "/api/workspaces/restore" -> guard_api (fun () -> handle_workspace_action c flow req `Restore)
+  | "POST", "/api/workspaces/hold"    -> guard_api (fun () -> handle_workspace_action c flow req `Hold)
   | "POST", "/api/invites"      -> admin_api (fun w -> handle_user_action c flow req w `Invite)
   | "POST", "/api/invites/delete" -> admin_api (fun w -> handle_user_action c flow req w `Delete_invite)
   (* Admin page *)
