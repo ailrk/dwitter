@@ -1209,7 +1209,7 @@ let accounts env = [
    amy (account manager), bob (reader of 2), cy (manager of 2), and a bot
    reading 2; the router serving it on [port] while [f] runs. *)
 type router = {
-  st : Store.t; doc2 : int; item2 : int;
+  st : Store.t; doc2 : int; item2 : int; broker : Server.broker;
   as_owner : (string * string) list; as_amy : (string * string) list; as_bob : (string * string) list;
   as_cy : (string * string) list; as_bot : (string * string) list; anyone : (string * string) list;
   status : ?meth:string -> ?body:string -> (string * string) list -> string -> int;
@@ -1233,8 +1233,9 @@ let with_router env ~port f =
     let cookie w = [("Cookie", "authId=" ^ Auth.start_session auth w)] in
     let as_owner = cookie owner and as_bob = cookie bob and as_amy = cookie amy and as_cy = cookie cy in
     let as_bot = [("Authorization", "Bearer " ^ bot_token)] and anyone = [] in
+    let broker = Server.make_broker () in
     let ctx = Server.{
-      store = st; broker = make_broker (); filter_cache = ref None; status_cache = make_status_cache ();
+      store = st; broker; filter_cache = ref None; status_cache = make_status_cache ();
       ctl = { paused = ref false; commands = Eio.Stream.create 16; strategy = ref Spread;
               llm_active_docs = ref []; llm_status = ref []; source_status = ref [] };
       get_logs = (fun () -> []); post_now = (fun () -> false); serve_mode = true; web_dir = None; auth } in
@@ -1247,10 +1248,12 @@ let with_router env ~port f =
       else match Http_client.post ~env ~base_url ~path ~headers ~body with
         | _ -> 200
         | exception Http_client.Http_error (code, _) -> code in
-    Eio.Switch.run @@ fun sw ->
+    (* the server on a switch of its own: cancelled when [f] is done, it
+       takes its connections with it, a stream waiting for its next event
+       too *)
     Eio.Fiber.first
-      (fun () -> Http_server.run ~env ~sw ~port (Server.make_handler ~env ctx))
-      (fun () -> f { st; doc2; item2; as_owner; as_amy; as_bob; as_cy; as_bot; anyone; status; get }))
+      (fun () -> Eio.Switch.run (fun sw -> Http_server.run ~env ~sw ~port (Server.make_handler ~env ctx)))
+      (fun () -> f { st; doc2; item2; broker; as_owner; as_amy; as_bob; as_cy; as_bot; anyone; status; get }))
 
 let access_tests env ~port = [
   case "each workspace's content, pipeline and the instance, by access and visibility" (fun () ->
@@ -1345,6 +1348,67 @@ let access_tests env ~port = [
       check Alcotest.bool "2 purged, its entries kept" true (entries (`Workspace two) <> [])));
 ]
 
+(* --- Isolation: nothing crosses workspaces --- *)
+
+(* An SSE client on [path]: -> a function giving each next event's data. *)
+let sse_client ~env ~sw ~port ~headers path =
+  let conn = Eio.Net.connect ~sw (Eio.Stdenv.net env) (`Tcp (Eio.Net.Ipaddr.V4.loopback, port)) in
+  Eio.Flow.copy_string
+    (Printf.sprintf "GET %s HTTP/1.1\r\nHost: localhost\r\n%s\r\n" path
+       (String.concat "" (List.map (fun (k, v) -> k ^ ": " ^ v ^ "\r\n") headers))) conn;
+  let r = Eio.Buf_read.of_flow conn ~max_size:1_000_000 in
+  let rec next () =
+    let line = Eio.Buf_read.line r in
+    if String.starts_with ~prefix:"data: " line then String.sub line 6 (String.length line - 6) else next () in
+  next
+
+let isolation_tests env ~port = [
+  case "the live stream: each workspace hears its own posts" (fun () ->
+    with_router env ~port (fun { st; item2; broker; as_owner; _ } ->
+      Eio.Switch.run @@ fun sw ->
+      let one = sse_client ~env ~sw ~port ~headers:as_owner "/api/stream?workspace=1"
+      and two = sse_client ~env ~sw ~port ~headers:as_owner "/api/stream?workspace=2" in
+      (* each is subscribed once its first (status) event is in *)
+      ignore (one ()); ignore (two ());
+      let item1 = (List.hd (Store.get_feed st ~workspace:default_workspace ~limit:1 ~offset:0
+                             ~item_type:(Some "dweet") ~tags:[] ~docs:[] ())).fi_id in
+      Server.broadcast_item broker st ~item_type:"dweet" item2;
+      Server.broadcast_item broker st ~item_type:"dweet" item1;
+      let content data = match Yojson.Basic.from_string data with
+        | `Assoc kv -> (match List.assoc_opt "content" kv with Some (`String c) -> c | _ -> "")
+        | _ -> "" in
+      check Alcotest.string "Default's stream: only its post" "post in 1" (content (one ()));
+      check Alcotest.string "2's stream: only its post" "post in 2" (content (two ()))));
+
+  case "search, sources, feeds and the workspace list: one workspace's own" (fun () ->
+    with_router env ~port (fun { st; as_owner; as_cy; get; _ } ->
+      let two = WorkspaceId 2 in
+      (* one search cache, asked about both workspaces in turn *)
+      let cache = ref None in
+      let docs w = (Store.search_filters st ~cache ~workspace:w ~source_label:Source.label ~query:"doc").hit_docs in
+      check Alcotest.(list string) "Default's" ["doc1.pdf"] (docs default_workspace);
+      check Alcotest.(list string) "then 2's, not Default's cached" ["doc2.pdf"] (docs two);
+      check Alcotest.(list string) "and back" ["doc1.pdf"] (docs default_workspace);
+      (* the same source name in both: counted apart *)
+      check Alcotest.(list (pair string int)) "docs by source, per workspace"
+        [("1 dir:/x", 1); ("2 dir:/x", 1)]
+        (List.map (fun ((WorkspaceId n, name), k) -> (Printf.sprintf "%d %s" n name, k))
+           (Store.get_stats st).docs_by_source);
+      (* a feed of the same name in both: removed from one, the other stays *)
+      Store.add_source st ~workspace:default_workspace ~name:"rss:x" ~spec:"rss:http://x";
+      Store.add_source st ~workspace:two ~name:"rss:x" ~spec:"rss:http://x";
+      Store.remove_source st ~workspace:two ~name:"rss:x";
+      check Alcotest.(list string) "Default's feed stays" ["1 rss:x"]
+        (List.map (fun (WorkspaceId n, name, _) -> Printf.sprintf "%d %s" n name) (Store.added_sources st));
+      (* the workspace list: those one may see *)
+      let names who = match Yojson.Basic.from_string (get who "/api/workspaces") with
+        | `Assoc [("workspaces", `List l)] ->
+          List.map (function `Assoc kv -> (match List.assoc_opt "name" kv with Some (`String n) -> n | _ -> "") | _ -> "") l
+        | _ -> [] in
+      check Alcotest.(list string) "cy: 2 only" ["w2"] (names as_cy);
+      check Alcotest.(list string) "the owner: both" ["Default"; "w2"] (names as_owner)));
+]
+
 let () =
   Eio_main.run @@ fun env ->
   let env = (env :> Eio_unix.Stdenv.base) in
@@ -1364,6 +1428,7 @@ let () =
         "accounts", accounts env;
         "http",     http env ~port:(port + 1);
         "access",   access_tests env ~port:(port + 2);
+        "isolation", isolation_tests env ~port:(port + 3);
         "watcher",  watcher env;
         "store",    store;
         "liveness", liveness;
