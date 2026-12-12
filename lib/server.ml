@@ -330,28 +330,40 @@ let doc_status_to_json ~llm_active (r : Store.doc_status_row) =
    sources the docs came from.  [workspace]: that workspace's only; without,
    every workspace's (the instance's stats). *)
 let sources_json ?workspace ~(source_status : source_status list) (s : Store.stats) =
-  let docs w name = Option.value ~default:0 (List.assoc_opt (w, name) s.docs_by_source) in
+  let docs w name =
+    List.assoc_opt (w, name) s.docs_by_source
+    |> Option.value ~default:0
+  in
   let mine w = workspace = None || workspace = Some w in
-  let ws_field (WorkspaceId n) = ("workspace", `Int n) in
+  let workspace_field (WorkspaceId n) = ("workspace", `Int n) in
+  (* serve mode: the sources the docs came from *)
+  let unwatched ((w, name), n) =
+    if name = "" || not (mine w) then None
+    else
+      Some (`Assoc
+        [ ("name", `String name)
+        ; workspace_field w
+        ; ("docs", `Int n)
+        ; ("watched", `Bool false)
+        ])
+  in
+  let watched st =
+    `Assoc
+      [ ("name", `String st.src_name)
+      ; workspace_field st.src_workspace
+      ; ("docs", `Int (docs st.src_workspace st.src_name))
+      ; ("watched", `Bool true)
+      ; ("interval", `Float st.src_interval)
+      ; ("keeps", `Bool st.src_keeps)
+      ; ("entries", `Int st.src_entries)
+      ; ("last_ok", `Float st.src_last_ok)
+      ; ("error", `String st.src_error)
+      ; ("uploadable", `Bool (st.src_upload <> None))
+      ]
+  in
   match source_status with
-  | [] ->
-    List.filter_map (fun ((w, name), n) ->
-      if name = "" || not (mine w) then None
-      else Some (`Assoc [("name", `String name); ws_field w; ("docs", `Int n); ("watched", `Bool false)]))
-      s.docs_by_source
-  | l ->
-    List.map (fun st -> `Assoc [
-      ("name",     `String st.src_name);
-      ws_field st.src_workspace;
-      ("docs",     `Int (docs st.src_workspace st.src_name));
-      ("watched",  `Bool true);
-      ("interval", `Float st.src_interval);
-      ("keeps",    `Bool st.src_keeps);
-      ("entries",  `Int st.src_entries);
-      ("last_ok",  `Float st.src_last_ok);
-      ("error",    `String st.src_error);
-      ("uploadable", `Bool (st.src_upload <> None));
-    ]) l
+  | [] -> List.filter_map unwatched s.docs_by_source
+  | configured -> List.map watched configured
 
 let handle_stats ~status_cache ~llm_status ~source_status flow =
   let s = status_cache.stats_data in

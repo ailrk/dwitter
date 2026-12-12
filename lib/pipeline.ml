@@ -693,11 +693,16 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
       ~log:(fun url msg -> log ~log_fn "(llm)" "breaker" (url ^ " " ^ msg))
       ~publish:(fun st -> ctl.llm_status := st) in
   Breaker.publish breaker;
-  let queue        = Task_queue.create
-      ~workspace_of:(fun doc_id -> Option.value ~default:default_workspace (Store.doc_workspace store doc_id))
-      ~settings_of:(fun w -> match Store.get_workspace store w with
-        | Some ws -> { Task_queue.weight = ws.ws_weight; paused = ws.ws_paused; strategy = ws.ws_strategy }
-        | None -> { Task_queue.weight = 1; paused = false; strategy = Spread }) in
+  let workspace_of doc_id =
+    Store.doc_workspace store doc_id
+    |> Option.value ~default:default_workspace
+  in
+  let settings_of w : Task_queue.settings =
+    match Store.get_workspace store w with
+    | Some ws -> { weight = ws.ws_weight; paused = ws.ws_paused; strategy = ws.ws_strategy }
+    | None -> { weight = 1; paused = false; strategy = Spread }
+  in
+  let queue        = Task_queue.create ~workspace_of ~settings_of in
   let clock        = Eio.Stdenv.clock env in
   let s = { store; fan_in_mutex; queue;
             on_dweet; on_synthesis; paused = ctl.paused;
