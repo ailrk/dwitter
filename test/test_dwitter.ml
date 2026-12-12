@@ -684,6 +684,14 @@ let doc_with_queued st (WorkspaceId k as w) name n =
   done;
   doc_id
 
+let audit_tests = [
+  case "an entry that can't be written doesn't stop what it records" (fun () -> with_store (fun st ->
+    (* as on a database the audit table was never added to *)
+    ignore (Sqlite3.exec st.db "DROP TABLE audit");
+    check Alcotest.bool "no exception" true
+      (match Audit.record st ~actor:"ann" ~action:"sign in" Audit.Done with () -> true | exception _ -> false)));
+]
+
 let delivery_tests = [
   case "each workspace's queue is its own: next post, finished docs, rewind" (fun () -> with_store (fun st ->
     let two = WorkspaceId 2 in
@@ -1617,6 +1625,7 @@ let () =
         "isolation", isolation_tests env ~port:(port + 3);
         "queue",    task_queue_tests;
         "delivery", delivery_tests;
+        "audit",    audit_tests;
         "watcher",  watcher env;
         "store",    store;
         "liveness", liveness;

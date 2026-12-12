@@ -6,14 +6,19 @@ type outcome = Done | Refused | Failed
 
 let outcome_name = function Done -> "ok" | Refused -> "refused" | Failed -> "failed"
 
+(* An entry that can't be written is said so on stderr, and what it
+   records still happens: a broken log doesn't lock everyone out. *)
 let record store ?(who : who option) ?(actor = "") ?workspace ~action ?(target = "") ?(detail = "") outcome =
-  Store.add_audit store {
-    au_id = 0; au_at = Unix.gettimeofday ();
-    au_actor = (match who with Some w -> w.name | None -> actor);
-    au_actor_id = Option.bind who (fun w -> w.account);
-    au_workspace = Option.map (fun w ->
-      (w, match Store.get_workspace store w with Some ws -> ws.ws_name | None -> "")) workspace;
-    au_action = action; au_target = target; au_outcome = outcome_name outcome; au_detail = detail }
+  let au_actor = match who with Some w -> w.name | None -> actor in
+  try
+    Store.add_audit store {
+      au_id = 0; au_at = Unix.gettimeofday (); au_actor;
+      au_actor_id = Option.bind who (fun w -> w.account);
+      au_workspace = Option.map (fun w ->
+        (w, match Store.get_workspace store w with Some ws -> ws.ws_name | None -> "")) workspace;
+      au_action = action; au_target = target; au_outcome = outcome_name outcome; au_detail = detail }
+  with Sqlite3.Error e | Failure e ->
+    Printf.eprintf "audit: not recorded (%s by %S): %s\n%!" action au_actor e
 
 (* the fields of a request body that name what a change is about *)
 let naming = ["name"; "role"; "id"; "user"; "access"; "workspace"; "on"; "visibility"; "weight"; "strategy"; "delivery"]

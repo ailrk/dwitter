@@ -1107,6 +1107,8 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
     Fun.protect (fun () -> answer := Audit.with_subject (fun () -> Http_server.answered dispatch))
       ~finally:(fun () ->
         let answer, subject = !answer in
+        (* reading the body to describe the change can fail (the client
+           went away); nothing may escape a [finally] *)
         try
           Audit.record_request c.store ~who ~req ~subject answer
             ~fields:(if req.meth = "POST" then json_fields req else [])

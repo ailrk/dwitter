@@ -8,7 +8,8 @@ open Types
 type outcome = Done | Refused | Failed
 
 (* An entry: by [who] (or, not signed in, the name someone gave), about
-   [workspace] (None: the instance). *)
+   [workspace] (None: the instance).  One that can't be written is said so
+   on stderr; what it records goes ahead. *)
 val record :
   Store.t -> ?who:who -> ?actor:string -> ?workspace:workspace_id -> action:string ->
   ?target:string -> ?detail:string -> outcome -> unit
