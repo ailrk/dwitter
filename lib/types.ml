@@ -13,8 +13,12 @@ let strategy_of_string = function
 
 type doc_hash = DocHash of string
 
+(* A workspace's id: its own type, so it can't be mixed up with a document
+   id, a chunk or a task (all ints too). *)
+type workspace_id = WorkspaceId of int
+
 (* The workspace everything starts in, and that a fresh database creates. *)
-let default_workspace = 1
+let default_workspace = WorkspaceId 1
 
 (* Lifecycle of a doc, stored in docs.status. *)
 module Doc_status = struct
@@ -112,9 +116,9 @@ type command =
   | Set_boost   of int * Boost.t  (* doc id *)
   | Retry_failed of int option  (* doc id; None = every dead-lettered task *)
   | Recompile_flagged           (* a dweet was flagged: re-pass docs marked needs_recompile *)
-  | Add_source    of { workspace : int; spec : string; reply : (string, string) result Eio.Promise.u }
+  | Add_source    of { workspace : workspace_id; spec : string; reply : (string, string) result Eio.Promise.u }
       (* a spec from the admin UI: checked, watched and stored; -> its name *)
-  | Remove_source of { workspace : int; name : string; reply : (unit, string) result Eio.Promise.u }
+  | Remove_source of { workspace : workspace_id; name : string; reply : (unit, string) result Eio.Promise.u }
       (* a source added from the admin UI *)
 
 (* One pipeline log line, as fields: the terminal pads them into columns,
@@ -140,7 +144,7 @@ type upload = name:string -> ((string -> unit) -> unit) -> (unit, upload_error) 
 (* A configured source as the watcher last saw it, for the admin UI. *)
 type source_status = {
   src_name     : string;
-  src_workspace : int;
+  src_workspace : workspace_id;
   src_interval : float;          (* seconds between listings *)
   src_keeps    : bool;           (* entries leaving the listing are kept (feeds) *)
   src_entries  : int;            (* entries in its last successful listing *)

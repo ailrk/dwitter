@@ -88,7 +88,7 @@ let fetch_concurrency = 4
 
 (* A source is its name within its workspace (two workspaces may watch the
    same folder); an entry is its id within its source. *)
-let source_key (src : Source.t) = string_of_int src.workspace ^ "\000" ^ src.name
+let source_key (src : Source.t) = let (WorkspaceId w) = src.workspace in string_of_int w ^ "\000" ^ src.name
 let key_of src id = source_key src ^ "\000" ^ id
 let same_source (a : Source.t) (b : Source.t) = source_key a = source_key b
 

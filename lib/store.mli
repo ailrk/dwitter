@@ -13,9 +13,9 @@ val open_db           : string -> t
 (* --- Docs --- *)
 (* A doc is its content (hash) within a workspace; everything else
    addresses it by id. *)
-val insert_doc           : t -> workspace:int -> source:string -> doc -> unit
+val insert_doc           : t -> workspace:workspace_id -> source:string -> doc -> unit
 val set_doc_location     : t -> int -> source:string -> file_name:string -> file_path:string -> unit
-val get_doc_id           : t -> workspace:int -> doc_hash -> int option
+val get_doc_id           : t -> workspace:workspace_id -> doc_hash -> int option
 val get_doc_by_id        : t -> int -> doc option
 val update_doc_status    : t -> int -> Doc_status.t -> unit
 val get_pass_count       : t -> int -> int
@@ -75,9 +75,9 @@ val get_setting : t -> string -> string option
 val set_setting : t -> string -> string -> unit
 
 (* --- Sources added from the admin UI --- *)
-val added_sources : t -> (int * string * string) list   (* (workspace, name, spec), oldest first *)
-val add_source    : t -> workspace:int -> name:string -> spec:string -> unit
-val remove_source : t -> workspace:int -> name:string -> unit
+val added_sources : t -> (workspace_id * string * string) list   (* (workspace, name, spec), oldest first *)
+val add_source    : t -> workspace:workspace_id -> name:string -> spec:string -> unit
+val remove_source : t -> workspace:workspace_id -> name:string -> unit
 
 (* --- Source entries --- *)
 type source_entry = {
@@ -88,9 +88,9 @@ type source_entry = {
   se_path        : string;
 }
 
-val load_source_entries : t -> workspace:int -> source:string -> source_entry list
-val save_source_entry   : t -> workspace:int -> source:string -> source_entry -> unit
-val delete_source_entry : t -> workspace:int -> source:string -> entry_id:string -> unit
+val load_source_entries : t -> workspace:workspace_id -> source:string -> source_entry list
+val save_source_entry   : t -> workspace:workspace_id -> source:string -> source_entry -> unit
+val delete_source_entry : t -> workspace:workspace_id -> source:string -> entry_id:string -> unit
 
 (* What a source holds, for the admin UI: each entry with its doc.  Newest
    first. *)
@@ -101,7 +101,7 @@ type source_file = {
   sf_posts  : int;    (* dweets made from its doc *)
 }
 
-val source_files : t -> workspace:int -> source:string -> source_file list
+val source_files : t -> workspace:workspace_id -> source:string -> source_file list
 
 (* --- Garbage collection: Liveness's inputs, Gc's deletions --- *)
 
@@ -131,7 +131,7 @@ val evict_removed_docs           : t -> before:float -> int
 val db_pages                     : t -> int * int
 val reclaim_free_space           : t -> max_pages:int -> int
 val repair_lost_ocr_pages        : t -> int
-val delete_source_entries_except : t -> sources:(int * string) list -> unit   (* (workspace, name) *)
+val delete_source_entries_except : t -> sources:(workspace_id * string) list -> unit   (* (workspace, name) *)
 
 (* --- Doc lifecycle --- *)
 val get_doc_status      : t -> int -> Doc_status.t option
@@ -141,7 +141,7 @@ val mark_task_dead      : t -> int -> string -> unit
 val reset_ocr_as_failed : t -> int -> error:string -> unit
 val mark_task_cancelled : t -> int -> unit
 val revive_doc          : t -> int -> Task.t list
-val live_docs           : t -> (int * int * doc_hash * string) list   (* id, workspace, hash, source *)
+val live_docs           : t -> (int * workspace_id * doc_hash * string) list   (* id, workspace, hash, source *)
 
 (* --- POIs --- *)
 val insert_poi_merge       : t -> int -> int -> poi -> int option   (* doc id, chunk *)

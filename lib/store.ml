@@ -177,6 +177,7 @@ let schema =
 type value = Int of int | Text of string | Float of float | Null
 
 let text_opt = function Some s -> Text s | None -> Null
+let ws (WorkspaceId w) = Int w
 
 let fail store sql rc =
   failwith (Printf.sprintf "SQLite %s: %s, in: %s" (Sqlite3.Rc.to_string rc)
@@ -310,7 +311,7 @@ let insert_doc store ~workspace ~source (doc : doc) =
   let (DocHash h) = doc.hash in
   exec store
     "INSERT OR IGNORE INTO docs (workspace_id, file_name, file_path, hash, source, created_at) VALUES (?,?,?,?,?,?)"
-    ~args:[Int workspace; Text doc.file_name; Text doc.file_path; Text h; Text source;
+    ~args:[ws workspace; Text doc.file_name; Text doc.file_path; Text h; Text source;
            Float (Unix.gettimeofday ())]
 
 (* Point a doc at a new name/path (the source was renamed/moved).
@@ -320,7 +321,7 @@ let set_doc_location store doc_id ~source ~file_name ~file_path =
     ~args:[Text file_name; Text file_path; Text source; Int doc_id]
 
 let get_doc_id store ~workspace (DocHash h) =
-  query_one store "SELECT id FROM docs WHERE workspace_id = ? AND hash = ?" ~args:[Int workspace; Text h]
+  query_one store "SELECT id FROM docs WHERE workspace_id = ? AND hash = ?" ~args:[ws workspace; Text h]
     (fun s -> int_col s 0)
 
 let get_doc_by_id store doc_id =
@@ -544,14 +545,14 @@ let set_setting store key value =
 (* (workspace, name, spec), oldest first. *)
 let added_sources store =
   query store "SELECT workspace_id, name, spec FROM sources ORDER BY added_at"
-    (fun s -> (int_col s 0, text_col s 1, text_col s 2))
+    (fun s -> (WorkspaceId (int_col s 0), text_col s 1, text_col s 2))
 
 let add_source store ~workspace ~name ~spec =
   exec store "INSERT OR REPLACE INTO sources (workspace_id, name, spec, added_at) VALUES (?, ?, ?, ?)"
-    ~args:[Int workspace; Text name; Text spec; Float (Unix.gettimeofday ())]
+    ~args:[ws workspace; Text name; Text spec; Float (Unix.gettimeofday ())]
 
 let remove_source store ~workspace ~name =
-  exec store "DELETE FROM sources WHERE workspace_id = ? AND name = ?" ~args:[Int workspace; Text name]
+  exec store "DELETE FROM sources WHERE workspace_id = ? AND name = ?" ~args:[ws workspace; Text name]
 
 (* --- Source entries --- *)
 
@@ -566,7 +567,7 @@ type source_entry = {
 let load_source_entries store ~workspace ~source =
   query store
     "SELECT entry_id, name, fingerprint, hash, path FROM source_entries WHERE workspace_id = ? AND source = ?"
-    ~args:[Int workspace; Text source]
+    ~args:[ws workspace; Text source]
     (fun s -> { se_id = text_col s 0; se_name = text_col s 1; se_fingerprint = text_col s 2;
                 se_hash = DocHash (text_col s 3); se_path = text_col s 4 })
 
@@ -578,12 +579,12 @@ let save_source_entry store ~workspace ~source (e : source_entry) =
       ON CONFLICT (workspace_id, source, entry_id) DO UPDATE SET
         name = excluded.name, fingerprint = excluded.fingerprint,
         hash = excluded.hash, path = excluded.path|}
-    ~args:[Int workspace; Text source; Text e.se_id; Text e.se_name; Text e.se_fingerprint; Text h;
+    ~args:[ws workspace; Text source; Text e.se_id; Text e.se_name; Text e.se_fingerprint; Text h;
            Text e.se_path]
 
 let delete_source_entry store ~workspace ~source ~entry_id =
   exec store "DELETE FROM source_entries WHERE workspace_id = ? AND source = ? AND entry_id = ?"
-    ~args:[Int workspace; Text source; Text entry_id]
+    ~args:[ws workspace; Text source; Text entry_id]
 
 (* What a source holds, for the admin UI: each entry with its doc (the doc
    of its content; several entries may share one).  Newest first. *)
@@ -599,7 +600,7 @@ let source_files store ~workspace ~source =
     {|SELECT e.name, d.id, d.status, (SELECT COUNT(*) FROM dweets w WHERE w.doc_id = d.id)
       FROM source_entries e JOIN docs d ON d.workspace_id = e.workspace_id AND d.hash = e.hash
       WHERE e.workspace_id = ? AND e.source = ? ORDER BY e.rowid DESC|}
-    ~args:[Int workspace; Text source]
+    ~args:[ws workspace; Text source]
     (fun s -> { sf_name = text_col s 0; sf_doc_id = int_col s 1;
                 sf_status = Doc_status.of_string (text_col s 2); sf_posts = int_col s 3 })
 
@@ -730,7 +731,7 @@ let delete_source_entries_except store ~sources =
     exec store
       (Printf.sprintf "DELETE FROM source_entries WHERE (workspace_id, source) NOT IN (%s)"
          (String.concat "," (List.map (fun _ -> "(?, ?)") sources)))
-      ~args:(List.concat_map (fun (w, s) -> [Int w; Text s]) sources)
+      ~args:(List.concat_map (fun (w, s) -> [ws w; Text s]) sources)
 
 (* --- Doc lifecycle ---
    A doc is 'removed' when no source holds its content any more.  Its pending
@@ -802,7 +803,7 @@ let revive_doc store doc_id =
 (* (id, workspace, hash, source) of every doc not yet marked removed. *)
 let live_docs store =
   query store "SELECT id, workspace_id, hash, source FROM docs WHERE status <> 'removed'"
-    (fun s -> (int_col s 0, int_col s 1, DocHash (text_col s 2), text_col s 3))
+    (fun s -> (int_col s 0, WorkspaceId (int_col s 1), DocHash (text_col s 2), text_col s 3))
 
 (* --- POIs --- *)
 

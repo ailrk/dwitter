@@ -321,7 +321,8 @@ let store = [
     let doc workspace source =
       Store.insert_doc st ~workspace ~source { file_name = "a.pdf"; file_path = "/" ^ source ^ "/a.pdf"; hash };
       Option.get (Store.get_doc_id st ~workspace hash) in
-    let one = doc default_workspace "one" and two = doc 2 "two" in
+    let other = WorkspaceId 2 in
+    let one = doc default_workspace "one" and two = doc other "two" in
     check Alcotest.bool "two documents" true (one <> two);
     (* points: each document's own *)
     ignore (Store.insert_poi_merge st one 0 (poi "Only in the first workspace"));
@@ -331,11 +332,11 @@ let store = [
     let entry workspace path =
       Store.save_source_entry st ~workspace ~source:"dir:/x"
         { se_id = path; se_name = "a.pdf"; se_fingerprint = "f"; se_hash = hash; se_path = path } in
-    entry default_workspace "/one/a.pdf"; entry 2 "/two/a.pdf";
+    entry default_workspace "/one/a.pdf"; entry other "/two/a.pdf";
     check Alcotest.(list string) "first's copy" ["/one/a.pdf"] (Store.entry_paths st one);
     check Alcotest.(list string) "second's copy" ["/two/a.pdf"] (Store.entry_paths st two);
     check Alcotest.int "listing per workspace" 1
-      (List.length (Store.source_files st ~workspace:2 ~source:"dir:/x"));
+      (List.length (Store.source_files st ~workspace:other ~source:"dir:/x"));
     (* the extracted text: shared by content *)
     Store.save_doc_text st hash "the text" "plaintext";
     check Alcotest.bool "shared text" true (Store.get_doc_text st hash = Some "the text")));
@@ -837,7 +838,8 @@ let watcher env = [
     let src workspace name =
       match Source.of_spec ~env ~data_dir ("dir:" ^ dir name ^ "?interval=1") with
       | Ok s -> { s with workspace } | Error e -> Alcotest.fail e in
-    let one = src default_workspace "one" and two = src 2 "two" in
+    let other = WorkspaceId 2 in
+    let one = src default_workspace "one" and two = src other "two" in
     List.iter (fun d -> Out_channel.with_open_bin (Filename.concat (dir d) "a.txt")
                           (fun oc -> output_string oc "the same text")) ["one"; "two"];
     with_store @@ fun store ->
@@ -852,10 +854,10 @@ let watcher env = [
     Eio.Fiber.first (fun () -> Watcher.run w ~clock ~paused:(ref false)) (fun () ->
       wait 100 (fun () -> List.length !queued = 2);
       let id workspace = Option.get (Store.get_doc_id store ~workspace (Watcher.hash_file (Filename.concat (dir "one") "a.txt"))) in
-      check Alcotest.bool "two documents" true (id default_workspace <> id 2);
+      check Alcotest.bool "two documents" true (id default_workspace <> id other);
       (* the second workspace's folder goes: only its document is removed *)
-      check Alcotest.bool "removed" true (Watcher.remove_source w ~workspace:2 two.name);
-      check Alcotest.bool "its doc removed" true (Store.get_doc_status store (id 2) = Some Doc_status.Removed);
+      check Alcotest.bool "removed" true (Watcher.remove_source w ~workspace:other two.name);
+      check Alcotest.bool "its doc removed" true (Store.get_doc_status store (id other) = Some Doc_status.Removed);
       check Alcotest.bool "the other stays" true (Store.get_doc_status store (id default_workspace) <> Some Doc_status.Removed)));
 
   case "a source added at run time is watched; removed, its docs are too" (fun () ->
