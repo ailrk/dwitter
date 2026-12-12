@@ -38,14 +38,6 @@ type broker = {
 
 let subscriber_capacity = 64
 
-(* The workspace a request is about: ?workspace=<id>, else Default (so
-   clients that don't know workspaces see what they always saw; for a bot,
-   the router names its token's workspace). *)
-let workspace_of (req : Http_server.request) =
-  match Option.bind (List.assoc_opt "workspace" req.query) int_of_string_opt with
-  | Some n -> WorkspaceId n
-  | None -> default_workspace
-
 let make_broker () = { subs = []; mutex = Eio.Mutex.create () }
 
 let subscribe broker sub =
@@ -253,8 +245,7 @@ let broadcast_item broker store ~item_type id =
    live events the replay already covered are skipped. *)
 let replay_batch = 100
 
-let handle_sse ~store broker flow (req : Http_server.request) =
-  let workspace = workspace_of req in
+let handle_sse ~workspace ~store broker flow (req : Http_server.request) =
   let resume = Option.bind (List.assoc_opt "last-event-id" req.headers)
                  (fun s -> Store.Cursor.of_string (String.trim s)) in
   let headers =
@@ -375,8 +366,7 @@ let handle_stats ~status_cache ~llm_status ~source_status flow =
   ] |> Yojson.Basic.to_string in
   Http_server.write_json flow 200 json
 
-let handle_jobs ~status_cache ~llm_active_docs ~serve_mode flow req =
-  let workspace = workspace_of req in
+let handle_jobs ~workspace ~status_cache ~llm_active_docs ~serve_mode flow =
   let rows = List.filter (fun (r : Store.doc_status_row) -> r.workspace = workspace) status_cache.jobs in
   let active = !llm_active_docs in
   let jobs =
@@ -398,7 +388,7 @@ let max_page = 100
    Paging: ?offset=N (web UI), or ?before=<cursor> for older items, or
    ?after=<cursor> for items published since, oldest first (bots catching
    up).  Filters: type=dweet|synthesis, tags=a,b, docs=name,... *)
-let handle_feed ~store flow (req : Http_server.request) =
+let handle_feed ~workspace ~store flow (req : Http_server.request) =
   let q k = List.assoc_opt k req.query in
   let int_param k def = match q k with
     | None   -> Ok def
@@ -439,7 +429,7 @@ let handle_feed ~store flow (req : Http_server.request) =
                     (Store.doc_source_names store) in
     let items =
       if labels <> [] && sources = [] then []   (* no such source: nothing, not everything *)
-      else Store.get_feed store ?cursor ~workspace:(workspace_of req) ~limit:(min limit max_page)
+      else Store.get_feed store ?cursor ~workspace ~limit:(min limit max_page)
              ~offset:(if cursor = None then offset else 0)
              ~item_type ~tags:(split_csv (q "tags")) ~docs:(split_csv (q "docs")) ~sources () in
     Http_server.write_json flow 200
@@ -505,9 +495,9 @@ let find_source (c : ctx) workspace name =
 (* PUT /api/sources/upload?source=NAME&file=FILE_NAME, the file as the body
    (streamed to its destination, never held in memory).  The watcher picks
    the file up on its source's next listing. *)
-let handle_upload (c : ctx) flow (req : Http_server.request) =
+let handle_upload ~workspace (c : ctx) flow (req : Http_server.request) =
   let q k = Option.value ~default:"" (List.assoc_opt k req.query) in
-  match find_source c (workspace_of req) (q "source") with
+  match find_source c workspace (q "source") with
   | None -> json_error flow 404 "no such source"
   | Some { src_upload = None; _ } -> json_error flow 400 "this source takes no uploads"
   | Some { src_upload = Some upload; _ } ->
@@ -531,8 +521,7 @@ let handle_upload (c : ctx) flow (req : Http_server.request) =
 
 (* GET /api/sources: each source as /api/stats has it, plus whether the
    admin UI may remove it (it was added there). *)
-let handle_sources (c : ctx) flow req =
-  let workspace = workspace_of req in
+let handle_sources ~workspace (c : ctx) flow =
   let added = List.filter_map (fun (w, name, _) -> if w = workspace then Some name else None)
                 (Store.added_sources c.store) in
   let sources = List.map (function
@@ -546,9 +535,9 @@ let handle_sources (c : ctx) flow req =
     ("sources",    `List sources)]))
 
 (* GET /api/sources/files?source=NAME *)
-let handle_source_files (c : ctx) flow (req : Http_server.request) =
+let handle_source_files ~workspace (c : ctx) flow (req : Http_server.request) =
   let source = Option.value ~default:"" (List.assoc_opt "source" req.query) in
-  let files = Store.source_files c.store ~workspace:(workspace_of req) ~source in
+  let files = Store.source_files c.store ~workspace ~source in
   Http_server.write_json flow 200 (Yojson.Basic.to_string (`List (List.map (fun (f : Store.source_file) ->
     `Assoc [("name",   `String f.sf_name);
             ("doc_id", `Int f.sf_doc_id);
@@ -556,7 +545,7 @@ let handle_source_files (c : ctx) flow (req : Http_server.request) =
             ("posts",  `Int f.sf_posts)]) files)))
 
 (* POST /api/sources/feed, the feed's URL as the body. *)
-let handle_add_feed (c : ctx) flow (req : Http_server.request) =
+let handle_add_feed ~workspace (c : ctx) flow (req : Http_server.request) =
   let url = String.trim (req.body ()) in
   (* a fragment never reaches the server; in a spec, dwitter's own
      parameters follow '#' *)
@@ -564,14 +553,14 @@ let handle_add_feed (c : ctx) flow (req : Http_server.request) =
   if url = "" || String.exists (fun ch -> ch = ' ' || Char.code ch < 32) url then
     json_error flow 400 "paste the feed's link"
   else
-    ask c flow (fun reply -> Types.Add_source { workspace = workspace_of req; spec = "rss:" ^ url; reply }) (function
+    ask c flow (fun reply -> Types.Add_source { workspace; spec = "rss:" ^ url; reply }) (function
       | Ok name -> Http_server.write_json flow 200 (Yojson.Basic.to_string (`Assoc [("name", `String name)]))
       | Error e -> json_error flow 400 e)
 
 (* POST /api/sources/remove?source=NAME *)
-let handle_remove_source (c : ctx) flow (req : Http_server.request) =
+let handle_remove_source ~workspace (c : ctx) flow (req : Http_server.request) =
   let name = Option.value ~default:"" (List.assoc_opt "source" req.query) in
-  ask c flow (fun reply -> Types.Remove_source { workspace = workspace_of req; name; reply }) (function
+  ask c flow (fun reply -> Types.Remove_source { workspace; name; reply }) (function
     | Ok ()   -> Http_server.write_json flow 200 {|{"ok":true}|}
     | Error e -> json_error flow 400 e)
 
@@ -769,9 +758,9 @@ let handle_member_action (c : ctx) flow req (actor : who) action =
       | `Set    -> let* a = access_param f in Workspace.set_member c.store workspace ~user a
       | `Remove -> Workspace.remove_member c.store workspace ~user))
 
-let handle_filter_search ~store ~filter_cache flow (req : Http_server.request) =
+let handle_filter_search ~workspace ~store ~filter_cache flow (req : Http_server.request) =
   let q = List.assoc_opt "q" req.query |> Option.value ~default:"" in
-  let hits = Store.search_filters store ~cache:filter_cache ~workspace:(workspace_of req)
+  let hits = Store.search_filters store ~cache:filter_cache ~workspace
                ~source_label:Source.label ~query:q in
   let strings l = `List (List.map (fun s -> `String s) l) in
   let json = `Assoc [
@@ -781,8 +770,8 @@ let handle_filter_search ~store ~filter_cache flow (req : Http_server.request) =
   ] |> Yojson.Basic.to_string in
   Http_server.write_json flow 200 json
 
-let handle_random ~store flow req =
-  match Store.random_feed_item ~workspace:(workspace_of req) store with
+let handle_random ~workspace ~store flow =
+  match Store.random_feed_item ~workspace store with
   | None    -> Http_server.write_json flow 200 "null"
   | Some fi -> Http_server.write_json flow 200 (feed_item_to_json fi)
 
@@ -961,11 +950,12 @@ let handle_audit (c : ctx) flow (req : Http_server.request) (actor : who) =
    /login. *)
 let route ~env (c : ctx) flow (req : Http_server.request) =
   let who = Auth.who c.auth ~session:(get_cookie req "authId") ~bearer:(bearer_token req) in
-  (* a bot's token is for one workspace: what it asks about, unless named *)
-  let req = match who with
-    | Some { reach = Only (WorkspaceId n, _); _ } when not (List.mem_assoc "workspace" req.query) ->
-      { req with query = ("workspace", string_of_int n) :: req.query }
-    | _ -> req in
+  (* The workspace the request is about: ?workspace=<id>, else the caller's
+     own (Policy.home).  Resolved once, here: the guard checks it and the
+     handler serves it. *)
+  let workspace = match Option.bind (List.assoc_opt "workspace" req.query) int_of_string_opt with
+    | Some n -> WorkspaceId n
+    | None -> Policy.home who in
   let has_users = Auth.has_users c.auth in
   let deny_api ?(why = "not allowed") () = match who with
     | _ when not has_users -> json_error flow 403 "no owner yet: open /admin to set one up"
@@ -993,7 +983,7 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
     about ws;
     if allows need ws then f ()
     else deny_api ~why:(Printf.sprintf "this needs %s access to the workspace" (Access.to_string need)) () in
-  let in_workspace need f = in_ws need (workspace_of req) f in
+  let in_workspace need f = in_ws need workspace f in
   let on_doc need f = match Option.bind (doc_id_param req) (Store.doc_workspace c.store) with
     | Some ws -> in_ws need ws f
     | None -> json_error flow 404 "no such doc" in
@@ -1005,7 +995,7 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   (* The feed page, for a workspace one may read; without ?workspace=, the
      first one may read *)
   let feed_page () =
-    if allows Access.Reader (workspace_of req) then page "/index.html"
+    if allows Access.Reader workspace then page "/index.html"
     else match List.assoc_opt "workspace" req.query, Policy.workspaces_of c.store who, panel, who with
       | None, (WorkspaceId n, _) :: _, _, _ -> Http_server.write_redirect flow (Printf.sprintf "/?workspace=%d" n)
       | _, _, _, None -> deny_page ()
@@ -1017,10 +1007,10 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   let dispatch () = match req.meth, req.path with
   (* A workspace's feed: for whoever may read it *)
   | "GET",  ("/" | "/index.html") -> feed_page ()
-  | "GET",  "/api/feed"          -> in_workspace Reader (fun () -> handle_feed          ~store:c.store flow req)
-  | "GET",  "/api/stream"        -> in_workspace Reader (fun () -> handle_sse           ~store:c.store c.broker flow req)
-  | "GET",  "/api/random"        -> in_workspace Reader (fun () -> handle_random        ~store:c.store flow req)
-  | "GET",  "/api/filter-search" -> in_workspace Reader (fun () -> handle_filter_search ~store:c.store ~filter_cache:c.filter_cache flow req)
+  | "GET",  "/api/feed"          -> in_workspace Reader (fun () -> handle_feed ~workspace          ~store:c.store flow req)
+  | "GET",  "/api/stream"        -> in_workspace Reader (fun () -> handle_sse ~workspace           ~store:c.store c.broker flow req)
+  | "GET",  "/api/random"        -> in_workspace Reader (fun () -> handle_random ~workspace        ~store:c.store flow)
+  | "GET",  "/api/filter-search" -> in_workspace Reader (fun () -> handle_filter_search ~workspace ~store:c.store ~filter_cache:c.filter_cache flow req)
   | "GET",  "/api/item"          -> on_item Reader (fun fi -> Http_server.write_json flow 200 (feed_item_to_json fi))
   (* Signing in *)
   | "GET",  "/login" when not has_users -> Http_server.write_redirect flow "/setup"
@@ -1071,17 +1061,17 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "POST", "/api/strategy"     -> instance_api (fun () -> handle_set_strategy ~strategy_ref:c.ctl.strategy flow req)
   | "POST", "/api/retry" when not (List.mem_assoc "id" req.query) -> instance_api (fun () -> handle_retry c flow req)
   (* A workspace's pipeline: its managers *)
-  | "GET",  "/api/jobs"         -> in_workspace Manager (fun () -> handle_jobs ~status_cache:c.status_cache ~llm_active_docs:c.ctl.llm_active_docs ~serve_mode:c.serve_mode flow req)
+  | "GET",  "/api/jobs"         -> in_workspace Manager (fun () -> handle_jobs ~workspace ~status_cache:c.status_cache ~llm_active_docs:c.ctl.llm_active_docs ~serve_mode:c.serve_mode flow)
   | "POST", "/api/bump"         -> on_doc Manager (fun () -> handle_boost c flow req Boost.Up)
   | "POST", "/api/drop"         -> on_doc Manager (fun () -> handle_boost c flow req Boost.Down)
   | "POST", "/api/reset-boost"  -> on_doc Manager (fun () -> handle_boost c flow req Boost.Normal)
   | "POST", "/api/retry"        -> on_doc Manager (fun () -> handle_retry c flow req)
   (* Its sources: listed and uploaded to by editors, changed by managers *)
-  | "GET",  "/api/sources"       -> in_workspace Editor  (fun () -> handle_sources c flow req)
-  | "GET",  "/api/sources/files" -> in_workspace Editor  (fun () -> handle_source_files c flow req)
-  | "PUT",  "/api/sources/upload" -> in_workspace Editor (fun () -> handle_upload c flow req)
-  | "POST", "/api/sources/feed"  -> in_workspace Manager (fun () -> handle_add_feed c flow req)
-  | "POST", "/api/sources/remove" -> in_workspace Manager (fun () -> handle_remove_source c flow req)
+  | "GET",  "/api/sources"       -> in_workspace Editor  (fun () -> handle_sources ~workspace c flow)
+  | "GET",  "/api/sources/files" -> in_workspace Editor  (fun () -> handle_source_files ~workspace c flow req)
+  | "PUT",  "/api/sources/upload" -> in_workspace Editor (fun () -> handle_upload ~workspace c flow req)
+  | "POST", "/api/sources/feed"  -> in_workspace Manager (fun () -> handle_add_feed ~workspace c flow req)
+  | "POST", "/api/sources/remove" -> in_workspace Manager (fun () -> handle_remove_source ~workspace c flow req)
   (* Its posts: flagged by editors *)
   | "POST", "/api/flag"         -> on_item Editor (fun _ -> handle_flag c ~store:c.store flow req)
   (* Anything else under /api is a JSON error, never a static file *)

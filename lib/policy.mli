@@ -13,6 +13,11 @@ open Types
 val access        : Store.t -> who option -> workspace_id -> Access.t option
 val workspaces_of : Store.t -> who option -> (workspace_id * Access.t) list   (* not deleted *)
 
+(* The workspace a request from [who] is about when it names none: a bot's
+   token's; anyone else's, Default (what clients that don't know
+   workspaces always saw). *)
+val home : who option -> workspace_id
+
 (* The admin panel: whoever manages accounts, or edits or runs a workspace. *)
 val may_use_panel : Store.t -> who -> bool
 

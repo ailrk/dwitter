@@ -23,6 +23,10 @@ let access store (who : who option) workspace =
 let workspaces_of store who =
   List.filter_map (fun (id, _) -> Option.map (fun a -> (id, a)) (access store who id)) (Store.workspaces store)
 
+let home (who : who option) = match who with
+  | Some { reach = Only (workspace, _); _ } -> workspace
+  | _ -> default_workspace
+
 (* [w] has at least [level] in some workspace *)
 let reaches store w level =
   List.exists (fun (_, a) -> Access.at_least a level) (workspaces_of store (Some w))
