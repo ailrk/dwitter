@@ -337,19 +337,23 @@ let doc_status_to_json ~llm_active (r : Store.doc_status_row) =
   ] |> Yojson.Basic.to_string
 
 (* Configured sources with their docs; in serve mode (nothing watched) the
-   sources the docs came from. *)
-let sources_json ~(source_status : source_status list) (s : Store.stats) =
-  let docs name = Option.value ~default:0 (List.assoc_opt name s.docs_by_source) in
+   sources the docs came from.  [workspace]: that workspace's only; without,
+   every workspace's (the instance's stats). *)
+let sources_json ?workspace ~(source_status : source_status list) (s : Store.stats) =
+  let docs w name = Option.value ~default:0 (List.assoc_opt (w, name) s.docs_by_source) in
+  let mine w = workspace = None || workspace = Some w in
+  let ws_field (WorkspaceId n) = ("workspace", `Int n) in
   match source_status with
   | [] ->
-    List.filter_map (fun (name, n) ->
-      if name = "" then None
-      else Some (`Assoc [("name", `String name); ("docs", `Int n); ("watched", `Bool false)]))
+    List.filter_map (fun ((w, name), n) ->
+      if name = "" || not (mine w) then None
+      else Some (`Assoc [("name", `String name); ws_field w; ("docs", `Int n); ("watched", `Bool false)]))
       s.docs_by_source
   | l ->
     List.map (fun st -> `Assoc [
       ("name",     `String st.src_name);
-      ("docs",     `Int (docs st.src_name));
+      ws_field st.src_workspace;
+      ("docs",     `Int (docs st.src_workspace st.src_name));
       ("watched",  `Bool true);
       ("interval", `Float st.src_interval);
       ("keeps",    `Bool st.src_keeps);
@@ -546,7 +550,7 @@ let handle_sources (c : ctx) flow req =
     | `Assoc fields ->
       let name = match List.assoc_opt "name" fields with Some (`String n) -> n | _ -> "" in
       `Assoc (("removable", `Bool (List.mem name added)) :: fields)
-    | j -> j) (sources_json ~source_status:(workspace_sources c workspace) c.status_cache.stats_data) in
+    | j -> j) (sources_json ~workspace ~source_status:(workspace_sources c workspace) c.status_cache.stats_data) in
   Http_server.write_json flow 200 (Yojson.Basic.to_string (`Assoc [
     ("serve_mode", `Bool c.serve_mode);
     ("max_upload", `Int max_upload);

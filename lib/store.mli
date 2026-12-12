@@ -344,7 +344,7 @@ type stats = {
   dweet_posted   : int;
   dweet_flagged  : int;
   synth_count    : int;
-  docs_by_source : (string * int) list;   (* source name -> docs not removed *)
+  docs_by_source : ((workspace_id * string) * int) list;   (* (workspace, source name) -> docs not removed *)
 }
 
 val empty_stats : stats

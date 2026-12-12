@@ -1630,7 +1630,7 @@ type stats = {
   dweet_posted   : int;
   dweet_flagged  : int;
   synth_count    : int;
-  docs_by_source : (string * int) list;   (* source name -> docs not removed *)
+  docs_by_source : ((workspace_id * string) * int) list;   (* (workspace, source name) -> docs not removed *)
 }
 
 let empty_stats = {
@@ -1642,8 +1642,9 @@ let empty_stats = {
 
 let docs_by_source store =
   query store
-    "SELECT source, COUNT(*) FROM docs WHERE status <> 'removed' GROUP BY source ORDER BY source"
-    (fun s -> (text_col s 0, int_col s 1))
+    {|SELECT workspace_id, source, COUNT(*) FROM docs WHERE status <> 'removed'
+      GROUP BY workspace_id, source ORDER BY workspace_id, source|}
+    (fun s -> ((WorkspaceId (int_col s 0), text_col s 1), int_col s 2))
 
 let get_stats store =
   (* 5 single-pass scans instead of 13 scalar subqueries *)
