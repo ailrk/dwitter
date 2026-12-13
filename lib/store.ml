@@ -220,29 +220,37 @@ let bool_value b = Int (if b then 1 else 0)
 let ws (WorkspaceId w) = Int w
 
 let fail store sql rc =
-  failwith (Printf.sprintf "SQLite %s: %s, in: %s" (Sqlite3.Rc.to_string rc)
-              (Sqlite3.errmsg store.db) (Util.clip 160 (String.trim sql)))
+  let message = Sqlite3.errmsg store.db in
+  failwith (Printf.sprintf "SQLite %s: %s, in: %s" (Sqlite3.Rc.to_string rc) message (Util.clip 160 (String.trim sql)))
 
 let with_stmt store sql args f =
   let stmt = Sqlite3.prepare store.db sql in
-  Fun.protect ~finally:(fun () -> ignore (Sqlite3.finalize stmt)) (fun () ->
-    List.iteri (fun i v ->
-      let rc = match v with
-        | Int n   -> Sqlite3.bind_int stmt (i + 1) n
-        | Text s  -> Sqlite3.bind_text stmt (i + 1) s
-        | Float f -> Sqlite3.bind_double stmt (i + 1) f
-        | Null    -> Sqlite3.bind stmt (i + 1) Sqlite3.Data.NULL in
-      if rc <> Sqlite3.Rc.OK then fail store sql rc) args;
-    f stmt)
+  let bind i value =
+    let position = i + 1 in
+    let rc =
+      match value with
+      | Int n -> Sqlite3.bind_int stmt position n
+      | Text s -> Sqlite3.bind_text stmt position s
+      | Float f -> Sqlite3.bind_double stmt position f
+      | Null -> Sqlite3.bind stmt position Sqlite3.Data.NULL
+    in
+    if rc <> Sqlite3.Rc.OK then fail store sql rc
+  in
+  let run () =
+    List.iteri bind args;
+    f stmt
+  in
+  Fun.protect ~finally:(fun () -> ignore (Sqlite3.finalize stmt)) run
 
 (* Run [sql] to completion; rows it returns are ignored. *)
 let exec ?(args = []) store sql =
-  with_stmt store sql args (fun stmt ->
-    let rec go () = match Sqlite3.step stmt with
-      | Sqlite3.Rc.DONE -> ()
-      | Sqlite3.Rc.ROW  -> go ()
-      | rc -> fail store sql rc in
-    go ())
+  let rec to_the_end stmt =
+    match Sqlite3.step stmt with
+    | Sqlite3.Rc.DONE -> ()
+    | Sqlite3.Rc.ROW -> to_the_end stmt
+    | rc -> fail store sql rc
+  in
+  with_stmt store sql args to_the_end
 
 (* Rows changed by the last [exec]. *)
 let changes store = Sqlite3.changes store.db
@@ -251,24 +259,28 @@ let last_id store = Int64.to_int (Sqlite3.last_insert_rowid store.db)
 
 (* Every row, read by [row]. *)
 let query ?(args = []) store sql row =
-  with_stmt store sql args (fun stmt ->
-    let rec go acc = match Sqlite3.step stmt with
-      | Sqlite3.Rc.ROW  -> go (row stmt :: acc)
-      | Sqlite3.Rc.DONE -> List.rev acc
-      | rc -> fail store sql rc in
-    go [])
+  let rec rows stmt found =
+    match Sqlite3.step stmt with
+    | Sqlite3.Rc.ROW -> rows stmt (row stmt :: found)
+    | Sqlite3.Rc.DONE -> List.rev found
+    | rc -> fail store sql rc
+  in
+  with_stmt store sql args (fun stmt -> rows stmt [])
 
 (* The first row, if any. *)
 let query_one ?(args = []) store sql row =
-  with_stmt store sql args (fun stmt ->
+  let first stmt =
     match Sqlite3.step stmt with
-    | Sqlite3.Rc.ROW  -> Some (row stmt)
+    | Sqlite3.Rc.ROW -> Some (row stmt)
     | Sqlite3.Rc.DONE -> None
-    | rc -> fail store sql rc)
+    | rc -> fail store sql rc
+  in
+  with_stmt store sql args first
 
 (* The first column of the first row, as an int (0 when there is none). *)
 let count ?args store sql =
-  Option.value ~default:0 (query_one ?args store sql (fun s -> Sqlite3.column_int s 0))
+  query_one ?args store sql (fun s -> Sqlite3.column_int s 0)
+  |> Option.value ~default:0
 
 let exists ?args store sql = query_one ?args store sql ignore <> None
 
@@ -293,8 +305,7 @@ let float_opt_col s i =
 let exec_exn db sql =
   match Sqlite3.exec db sql with
   | Sqlite3.Rc.OK -> ()
-  | rc -> failwith (Printf.sprintf "SQLite %s failed: %s (%s)" sql
-                      (Sqlite3.Rc.to_string rc) (Sqlite3.errmsg db))
+  | rc -> failwith (Printf.sprintf "SQLite %s failed: %s (%s)" sql (Sqlite3.Rc.to_string rc) (Sqlite3.errmsg db))
 
 let open_db path =
   let db = Sqlite3.db_open path in
@@ -321,28 +332,35 @@ let open_db path =
    inside this transaction and a ROLLBACK would silently discard them.
    Keep bodies to plain store calls. *)
 let with_transaction store f =
-  if store.in_txn then
-    failwith "Store.with_transaction: nested transaction on shared connection";
-  exec_exn store.db "BEGIN";
-  store.in_txn <- true;
   let rollback () =
     (try exec_exn store.db "ROLLBACK" with _ -> ());
     store.in_txn <- false
   in
+  let commit result =
+    match exec_exn store.db "COMMIT" with
+    | () ->
+        store.in_txn <- false;
+        result
+    | exception e ->
+        rollback ();
+        raise e
+  in
+  if store.in_txn then failwith "Store.with_transaction: nested transaction on shared connection";
+  exec_exn store.db "BEGIN";
+  store.in_txn <- true;
   match f () with
-  | exception e -> rollback (); raise e
-  | v ->
-    (match exec_exn store.db "COMMIT" with
-     | () -> store.in_txn <- false; v
-     | exception e -> rollback (); raise e)
+  | exception e ->
+      rollback ();
+      raise e
+  | result -> commit result
 
-let tags_to_json tags =
-  `List (List.map (fun s -> `String s) tags) |> Yojson.Basic.to_string
+let tags_to_json tags = Yojson.Basic.to_string (`List (List.map (fun s -> `String s) tags))
 
 let tags_of_json s =
-  try Yojson.Basic.from_string s
-      |> Yojson.Basic.Util.to_list
-      |> List.map Yojson.Basic.Util.to_string
+  try
+    Yojson.Basic.from_string s
+    |> Yojson.Basic.Util.to_list
+    |> List.map Yojson.Basic.Util.to_string
   with _ -> []
 
 let col_diagram stmt n =
@@ -351,8 +369,10 @@ let col_diagram stmt n =
   | _ -> None
 
 let doc_of_cols stmt i =
-  { file_name = text_col stmt i; file_path = text_col stmt (i + 1);
-    hash = DocHash (text_col stmt (i + 2)) }
+  { file_name = text_col stmt i
+  ; file_path = text_col stmt (i + 1)
+  ; hash      = DocHash (text_col stmt (i + 2))
+  }
 
 (* --- Docs --- *)
 
@@ -360,11 +380,17 @@ let doc_of_cols stmt i =
    that already exists is a no-op.  Everything else addresses a doc by id.
    Name/path changes go through [set_doc_location]. *)
 let insert_doc store ~workspace ~source (doc : doc) =
-  let (DocHash h) = doc.hash in
+  let (DocHash hash) = doc.hash in
   exec store
     "INSERT OR IGNORE INTO docs (workspace_id, file_name, file_path, hash, source, created_at) VALUES (?,?,?,?,?,?)"
-    ~args:[ws workspace; Text doc.file_name; Text doc.file_path; Text h; Text source;
-           Float (Unix.gettimeofday ())]
+    ~args:
+      [ ws workspace
+      ; Text doc.file_name
+      ; Text doc.file_path
+      ; Text hash
+      ; Text source
+      ; Float (Unix.gettimeofday ())
+      ]
 
 (* Point a doc at a new name/path (the source was renamed/moved).
    dweets/syntheses reference docs by id, so they follow automatically. *)
@@ -404,18 +430,23 @@ let new_pois_this_pass store doc_id =
 
 let insert_task store ~doc_id ~(kind : Task.kind) =
   let now = Unix.gettimeofday () in
-  exec store {|INSERT INTO tasks (doc_id, kind, payload, status, created_at, updated_at)
-               VALUES (?,?,?,'pending',?,?)|}
-    ~args:[Int doc_id; Text (Task.kind_name kind); Text (Task.payload_of_kind kind);
-           Float now; Float now];
+  exec store
+    {|INSERT INTO tasks (doc_id, kind, payload, status, created_at, updated_at)
+      VALUES (?,?,?,'pending',?,?)|}
+    ~args:
+      [ Int doc_id
+      ; Text (Task.kind_name kind)
+      ; Text (Task.payload_of_kind kind)
+      ; Float now
+      ; Float now
+      ];
   last_id store
 
 (* Insert many tasks for one doc atomically. Returns ids in input order. The
    transaction body is pure SQLite — it cannot yield to other fibers. *)
 let insert_tasks store ~doc_id (kinds : Task.kind list) =
-  if kinds = [] then []
-  else with_transaction store (fun () ->
-    List.map (fun kind -> insert_task store ~doc_id ~kind) kinds)
+  let insert_all () = List.map (fun kind -> insert_task store ~doc_id ~kind) kinds in
+  if kinds = [] then [] else with_transaction store insert_all
 
 let set_task_status store id status =
   exec store "UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?"
@@ -428,18 +459,20 @@ let mark_task_done store id = set_task_status store id Task.Status.Done
    task goes back to 'pending' (caller re-queues it after a backoff), otherwise
    it is parked in the dead-letter queue as 'failed'.
    Returns [`Retry attempts] or [`Dead]. *)
-let record_task_failure store id msg =
-  query_one store
-    {|UPDATE tasks
-      SET attempts   = attempts + 1,
-          status     = CASE WHEN attempts + 1 < ? THEN 'pending' ELSE 'failed' END,
-          error      = ?,
-          updated_at = ?
-      WHERE id = ?
-      RETURNING attempts, status|}
-    ~args:[Int max_task_attempts; Text msg; Float (Unix.gettimeofday ()); Int id]
-    (fun s -> (int_col s 0, text_col s 1))
-  |> function
+let record_task_failure store id message =
+  let outcome =
+    query_one store
+      {|UPDATE tasks
+        SET attempts   = attempts + 1,
+            status     = CASE WHEN attempts + 1 < ? THEN 'pending' ELSE 'failed' END,
+            error      = ?,
+            updated_at = ?
+        WHERE id = ?
+        RETURNING attempts, status|}
+      ~args:[ Int max_task_attempts; Text message; Float (Unix.gettimeofday ()); Int id ]
+      (fun s -> (int_col s 0, text_col s 1))
+  in
+  match outcome with
   | Some (attempts, status) when status = Task.Status.(to_string Pending) -> `Retry attempts
   | _ -> `Dead
 
@@ -471,17 +504,24 @@ let pending_task_count store doc_id =
 (* Stored tasks matching [where], with their docs, as queue entries.  A row
    whose kind or payload no longer parses is reported and skipped. *)
 let load_tasks ?args store ~where =
-  query ?args store (Printf.sprintf {|
-    SELECT t.id, t.doc_id, t.kind, t.payload, d.file_name, d.file_path, d.hash
-    FROM tasks t
-    JOIN docs d ON d.id = t.doc_id
-    WHERE %s
-    ORDER BY t.id|} where)
-    (fun s ->
-       let id = int_col s 0 and name = text_col s 2 in
-       match Task.kind_of_name_payload name (text_col s 3) with
-       | None -> Printf.eprintf "  task %d: unknown kind or payload '%s', skipped\n%!" id name; None
-       | Some kind -> Some { Task.id; doc = doc_of_cols s 4; doc_id = int_col s 1; kind })
+  let sql =
+    Printf.sprintf
+      {|SELECT t.id, t.doc_id, t.kind, t.payload, d.file_name, d.file_path, d.hash
+        FROM tasks t JOIN docs d ON d.id = t.doc_id
+        WHERE %s
+        ORDER BY t.id|}
+      where
+  in
+  let task s =
+    let id = int_col s 0 in
+    let name = text_col s 2 in
+    match Task.kind_of_name_payload name (text_col s 3) with
+    | Some kind -> Some { Task.id; doc = doc_of_cols s 4; doc_id = int_col s 1; kind }
+    | None ->
+        Printf.eprintf "  task %d: unknown kind or payload '%s', skipped\n%!" id name;
+        None
+  in
+  query ?args store sql task
   |> List.filter_map Fun.id
 
 let load_pending_tasks store = load_tasks store ~where:"t.status = 'pending'"
@@ -491,17 +531,27 @@ let load_pending_tasks store = load_tasks store ~where:"t.status = 'pending'"
    task.  Returns the requeued tasks, for the in-memory queue. *)
 let requeue_failed store ~doc_id =
   let where = "t.status = 'failed' AND d.status <> 'removed'" in
-  with_transaction store (fun () ->
-    let tasks = match doc_id with
-      | None   -> load_tasks store ~where
-      | Some d -> load_tasks store ~where:(where ^ " AND t.doc_id = ?") ~args:[Int d] in
+  let failed () =
+    match doc_id with
+    | None -> load_tasks store ~where
+    | Some d -> load_tasks store ~where:(where ^ " AND t.doc_id = ?") ~args:[ Int d ]
+  in
+  let requeue () =
+    let tasks = failed () in
     let now = Unix.gettimeofday () in
-    List.iter (fun (t : Task.t) ->
+    let fresh (t : Task.t) =
       exec store "UPDATE tasks SET status='pending', attempts=0, error='', updated_at=? WHERE id=?"
-        ~args:[Float now; Int t.id]) tasks;
-    List.sort_uniq compare (List.map (fun (t : Task.t) -> t.doc_id) tasks)
-    |> List.iter (fun d -> exec store "UPDATE docs SET status = 'processing' WHERE id = ?" ~args:[Int d]);
-    tasks)
+        ~args:[ Float now; Int t.id ]
+    in
+    let processing doc_id = exec store "UPDATE docs SET status = 'processing' WHERE id = ?" ~args:[ Int doc_id ] in
+    List.iter fresh tasks;
+    tasks
+    |> List.map (fun (t : Task.t) -> t.doc_id)
+    |> List.sort_uniq compare
+    |> List.iter processing;
+    tasks
+  in
+  with_transaction store requeue
 
 (* Extracted texts of [hashes] (a query) that no doc holds any more: a text
    is shared by every workspace holding the file. *)
@@ -864,22 +914,36 @@ type source_entry = {
 }
 
 let load_source_entries store ~workspace ~source =
+  let entry s =
+    { se_id          = text_col s 0
+    ; se_name        = text_col s 1
+    ; se_fingerprint = text_col s 2
+    ; se_hash        = DocHash (text_col s 3)
+    ; se_path        = text_col s 4
+    }
+  in
   query store
     "SELECT entry_id, name, fingerprint, hash, path FROM source_entries WHERE workspace_id = ? AND source = ?"
-    ~args:[ws workspace; Text source]
-    (fun s -> { se_id = text_col s 0; se_name = text_col s 1; se_fingerprint = text_col s 2;
-                se_hash = DocHash (text_col s 3); se_path = text_col s 4 })
+    ~args:[ ws workspace; Text source ]
+    entry
 
 let save_source_entry store ~workspace ~source (e : source_entry) =
-  let (DocHash h) = e.se_hash in
+  let (DocHash hash) = e.se_hash in
   exec store
     {|INSERT INTO source_entries (workspace_id, source, entry_id, name, fingerprint, hash, path)
       VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (workspace_id, source, entry_id) DO UPDATE SET
         name = excluded.name, fingerprint = excluded.fingerprint,
         hash = excluded.hash, path = excluded.path|}
-    ~args:[ws workspace; Text source; Text e.se_id; Text e.se_name; Text e.se_fingerprint; Text h;
-           Text e.se_path]
+    ~args:
+      [ ws workspace
+      ; Text source
+      ; Text e.se_id
+      ; Text e.se_name
+      ; Text e.se_fingerprint
+      ; Text hash
+      ; Text e.se_path
+      ]
 
 let delete_source_entry store ~workspace ~source ~entry_id =
   exec store "DELETE FROM source_entries WHERE workspace_id = ? AND source = ? AND entry_id = ?"
@@ -895,13 +959,19 @@ type source_file = {
 }
 
 let source_files store ~workspace ~source =
+  let file s =
+    { sf_name   = text_col s 0
+    ; sf_doc_id = int_col s 1
+    ; sf_status = Doc_status.of_string (text_col s 2)
+    ; sf_posts  = int_col s 3
+    }
+  in
   query store
     {|SELECT e.name, d.id, d.status, (SELECT COUNT(*) FROM dweets w WHERE w.doc_id = d.id)
       FROM source_entries e JOIN docs d ON d.workspace_id = e.workspace_id AND d.hash = e.hash
       WHERE e.workspace_id = ? AND e.source = ? ORDER BY e.rowid DESC|}
-    ~args:[ws workspace; Text source]
-    (fun s -> { sf_name = text_col s 0; sf_doc_id = int_col s 1;
-                sf_status = Doc_status.of_string (text_col s 2); sf_posts = int_col s 3 })
+    ~args:[ ws workspace; Text source ]
+    file
 
 (* --- Garbage collection: what Liveness traces from, what Gc deletes ---
    The rules for what may be deleted live in Liveness; these are only its
@@ -919,20 +989,33 @@ type root_task = {
 (* Every task not done (pending, running, failed, cancelled), of every doc or
    of the doc with [hash]. *)
 let root_tasks ?hash store =
-  let where, args = match hash with
-    | Some (DocHash h) -> " AND d.hash = ?", [Text h]
-    | None -> "", [] in
-  query store
-    ({|SELECT d.id, d.hash, EXISTS (SELECT 1 FROM doc_texts x WHERE x.doc_hash = d.hash),
-              k.kind, k.payload, k.status
-       FROM tasks k JOIN docs d ON d.id = k.doc_id
-       WHERE k.status <> 'done'|} ^ where) ~args
-    (fun s -> (int_col s 0, text_col s 1, int_col s 2 = 1, text_col s 3, text_col s 4, text_col s 5))
-  |> List.filter_map (fun (id, h, has_text, kind, payload, status) ->
-       match Task.kind_of_name_payload kind payload, Task.Status.of_string status with
-       | Some rt_kind, Some rt_status ->
-         Some { rt_doc_id = id; rt_hash = DocHash h; rt_has_text = has_text; rt_kind; rt_status }
-       | _ -> None)
+  let one_doc, args =
+    match hash with
+    | Some (DocHash h) -> (" AND d.hash = ?", [ Text h ])
+    | None -> ("", [])
+  in
+  let sql =
+    {|SELECT d.id, d.hash, EXISTS (SELECT 1 FROM doc_texts x WHERE x.doc_hash = d.hash),
+             k.kind, k.payload, k.status
+      FROM tasks k JOIN docs d ON d.id = k.doc_id
+      WHERE k.status <> 'done'|}
+    ^ one_doc
+  in
+  (* a row whose kind, payload or status no longer parses is skipped *)
+  let root s =
+    match Task.kind_of_name_payload (text_col s 3) (text_col s 4), Task.Status.of_string (text_col s 5) with
+    | Some rt_kind, Some rt_status ->
+        Some
+          { rt_doc_id   = int_col s 0
+          ; rt_hash     = DocHash (text_col s 1)
+          ; rt_has_text = bool_col s 2
+          ; rt_kind
+          ; rt_status
+          }
+    | _ -> None
+  in
+  query store sql ~args root
+  |> List.filter_map Fun.id
 
 (* Local files of the entries holding a doc's content, in its workspace. *)
 let entry_paths store doc_id =
@@ -981,7 +1064,13 @@ let delete_doc_pages store doc_id =
    A removed doc something refers to keeps its row (its posts name it).
    -> docs deleted *)
 let evict_removed_docs store ~before =
-  with_transaction store (fun () ->
+  let delete_evicted () =
+    exec store "DELETE FROM tasks WHERE doc_id IN (SELECT id FROM evict)";
+    exec store "DELETE FROM doc_pages WHERE doc_id IN (SELECT id FROM evict)";
+    exec store "DELETE FROM docs WHERE id IN (SELECT id FROM evict)";
+    delete_unused_texts store "SELECT hash FROM evict"
+  in
+  let evict () =
     exec store {|CREATE TEMP TABLE IF NOT EXISTS evict (id INTEGER PRIMARY KEY, hash TEXT)|};
     exec store "DELETE FROM evict";
     exec store
@@ -991,15 +1080,12 @@ let evict_removed_docs store ~before =
           AND NOT EXISTS (SELECT 1 FROM dweets w WHERE w.doc_id = d.id)
           -- uncorrelated: the syntheses' doc ids are read once, not per doc
           AND d.id NOT IN (SELECT j.value FROM syntheses s, json_each(s.source_doc_ids) j)|}
-      ~args:[Float before];
-    let n = count store "SELECT COUNT(*) FROM evict" in
-    if n > 0 then begin
-      exec store "DELETE FROM tasks WHERE doc_id IN (SELECT id FROM evict)";
-      exec store "DELETE FROM doc_pages WHERE doc_id IN (SELECT id FROM evict)";
-      exec store "DELETE FROM docs WHERE id IN (SELECT id FROM evict)";
-      delete_unused_texts store "SELECT hash FROM evict"
-    end;
-    n)
+      ~args:[ Float before ];
+    let evicted = count store "SELECT COUNT(*) FROM evict" in
+    if evicted > 0 then delete_evicted ();
+    evicted
+  in
+  with_transaction store evict
 
 (* --- Free space in the database file ---
    Deleted rows leave free pages, which SQLite reuses but never returns to
@@ -1025,12 +1111,13 @@ let reclaim_free_space store ~max_pages =
 (* Forget entries of sources that are no longer configured: [sources] are
    (workspace, name). *)
 let delete_source_entries_except store ~sources =
+  let placeholders = sources |> List.map (fun _ -> "(?, ?)") |> String.concat "," in
+  let args = List.concat_map (fun (w, name) -> [ ws w; Text name ]) sources in
   if sources = [] then exec store "DELETE FROM source_entries"
   else
     exec store
-      (Printf.sprintf "DELETE FROM source_entries WHERE (workspace_id, source) NOT IN (%s)"
-         (String.concat "," (List.map (fun _ -> "(?, ?)") sources)))
-      ~args:(List.concat_map (fun (w, s) -> [ws w; Text s]) sources)
+      (Printf.sprintf "DELETE FROM source_entries WHERE (workspace_id, source) NOT IN (%s)" placeholders)
+      ~args
 
 (* --- Doc lifecycle ---
    A doc is 'removed' when no source holds its content any more.  Its pending
@@ -1043,13 +1130,14 @@ let get_doc_status store doc_id =
 
 (* Returns the number of tasks cancelled. *)
 let mark_doc_removed store doc_id =
-  with_transaction store (fun () ->
+  let remove () =
     exec store "UPDATE docs SET status = 'removed', removed_at = ? WHERE id = ?"
-      ~args:[Float (Unix.gettimeofday ()); Int doc_id];
-    exec store
-      "UPDATE tasks SET status = 'cancelled', updated_at = unixepoch() \
-       WHERE doc_id = ? AND status = 'pending'" ~args:[Int doc_id];
-    changes store)
+      ~args:[ Float (Unix.gettimeofday ()); Int doc_id ];
+    exec store "UPDATE tasks SET status = 'cancelled', updated_at = unixepoch() WHERE doc_id = ? AND status = 'pending'"
+      ~args:[ Int doc_id ];
+    changes store
+  in
+  with_transaction store remove
 
 (* Put a task back to 'pending' without charging an attempt (the backend was
    down, not the task's fault). *)
@@ -1066,28 +1154,34 @@ let mark_task_dead store id msg =
    shows as failed, and retrying it counts the pages again and OCRs them all
    (e.g. after switching the OCR model). *)
 let reset_ocr_as_failed store doc_id ~error =
-  with_transaction store (fun () ->
-    exec store "DELETE FROM doc_pages WHERE doc_id = ?" ~args:[Int doc_id];
-    exec store "DELETE FROM tasks WHERE doc_id = ? AND kind = ?"
-      ~args:[Int doc_id; Text Task.Name.ocr_page];
+  let reset () =
     let now = Unix.gettimeofday () in
+    exec store "DELETE FROM doc_pages WHERE doc_id = ?" ~args:[ Int doc_id ];
+    exec store "DELETE FROM tasks WHERE doc_id = ? AND kind = ?" ~args:[ Int doc_id; Text Task.Name.ocr_page ];
     exec store
       {|INSERT INTO tasks (doc_id, kind, payload, status, error, attempts, created_at, updated_at)
         VALUES (?, ?, ?, 'failed', ?, ?, ?, ?)|}
-      ~args:[Int doc_id; Text (Task.kind_name Task.Render); Text (Task.payload_of_kind Task.Render);
-             Text error; Int max_task_attempts; Float now; Float now])
+      ~args:
+        [ Int doc_id
+        ; Text (Task.kind_name Task.Render)
+        ; Text (Task.payload_of_kind Task.Render)
+        ; Text error
+        ; Int max_task_attempts
+        ; Float now
+        ; Float now
+        ]
+  in
+  with_transaction store reset
 
 let mark_task_cancelled store id = set_task_status store id Task.Status.Cancelled
 
 (* Undo [mark_doc_removed].  Returns the requeued tasks (push them onto the
    in-memory queue); the doc's status reflects what is left to do. *)
 let revive_doc store doc_id =
-  with_transaction store (fun () ->
-    let tasks = load_tasks store ~where:"t.status = 'cancelled' AND t.doc_id = ?"
-        ~args:[Int doc_id] in
-    exec store
-      "UPDATE tasks SET status = 'pending', updated_at = unixepoch() \
-       WHERE doc_id = ? AND status = 'cancelled'" ~args:[Int doc_id];
+  let revive () =
+    let tasks = load_tasks store ~where:"t.status = 'cancelled' AND t.doc_id = ?" ~args:[ Int doc_id ] in
+    exec store "UPDATE tasks SET status = 'pending', updated_at = unixepoch() WHERE doc_id = ? AND status = 'cancelled'"
+      ~args:[ Int doc_id ];
     exec store
       {|UPDATE docs SET status = CASE
           WHEN EXISTS (SELECT 1 FROM tasks WHERE doc_id = ?1 AND status IN ('pending','running'))
@@ -1096,8 +1190,11 @@ let revive_doc store doc_id =
             THEN 'failed'
           ELSE 'done' END,
         removed_at = NULL
-        WHERE id = ?1|} ~args:[Int doc_id];
-    tasks)
+        WHERE id = ?1|}
+      ~args:[ Int doc_id ];
+    tasks
+  in
+  with_transaction store revive
 
 (* (id, workspace, hash, source) of every doc not yet marked removed. *)
 let live_docs store =
@@ -1107,8 +1204,11 @@ let live_docs store =
 (* --- POIs --- *)
 
 let poi_of_cols s i =
-  { fact = text_col s i; why = text_col s (i + 1); hook = text_col s (i + 2);
-    tags = tags_of_json (text_col s (i + 3)) }
+  { fact = text_col s i
+  ; why  = text_col s (i + 1)
+  ; hook = text_col s (i + 2)
+  ; tags = tags_of_json (text_col s (i + 3))
+  }
 
 (* Within the same (doc, chunk_idx), if an existing POI has a similar fact,
    merge it (pick longer fields, union tags) and return None.
@@ -1116,20 +1216,33 @@ let poi_of_cols s i =
 let insert_poi_merge store doc_id chunk_idx (p : poi) =
   let candidates =
     query store "SELECT id, fact, why, hook, tags FROM pois WHERE doc_id = ? AND chunk_idx = ?"
-      ~args:[Int doc_id; Int chunk_idx] (fun s -> (int_col s 0, poi_of_cols s 1)) in
-  match List.find_opt (fun (_, q) -> Generate.similar p.fact q.fact) candidates with
-  | Some (existing_id, existing_poi) ->
-    let merged = Generate.merge_pois existing_poi p in
+      ~args:[ Int doc_id; Int chunk_idx ]
+      (fun s -> (int_col s 0, poi_of_cols s 1))
+  in
+  let merge (id, existing) =
+    let merged = Generate.merge_pois existing p in
     exec store "UPDATE pois SET fact=?, why=?, hook=?, tags=? WHERE id=?"
-      ~args:[Text merged.fact; Text merged.why; Text merged.hook;
-             Text (tags_to_json merged.tags); Int existing_id];
-    None
+      ~args:[ Text merged.fact; Text merged.why; Text merged.hook; Text (tags_to_json merged.tags); Int id ]
+  in
+  let insert () =
+    exec store "INSERT INTO pois (doc_id, chunk_idx, fact, why, hook, tags, created_at) VALUES (?,?,?,?,?,?,?)"
+      ~args:
+        [ Int doc_id
+        ; Int chunk_idx
+        ; Text p.fact
+        ; Text p.why
+        ; Text p.hook
+        ; Text (tags_to_json p.tags)
+        ; Float (Unix.gettimeofday ())
+        ];
+    last_id store
+  in
+  match List.find_opt (fun (_, (other : poi)) -> Generate.similar p.fact other.fact) candidates with
+  | Some found ->
+      merge found;
+      None
   | None ->
-    exec store
-      "INSERT INTO pois (doc_id, chunk_idx, fact, why, hook, tags, created_at) VALUES (?,?,?,?,?,?,?)"
-      ~args:[Int doc_id; Int chunk_idx; Text p.fact; Text p.why; Text p.hook;
-             Text (tags_to_json p.tags); Float (Unix.gettimeofday ())];
-    Some (last_id store)
+      Some (insert ())
 
 let get_poi_by_id store id =
   query_one store "SELECT fact, why, hook, tags FROM pois WHERE id = ? LIMIT 1" ~args:[Int id]
@@ -1147,21 +1260,24 @@ let mark_pois_synthesized store ids =
 (* The existing synthesis sharing the most POIs with [ids]:
    Some (synthesis id, shared count), or None if none shares any. *)
 let max_synthesis_overlap store ids =
+  let placeholders = ids |> List.map (fun _ -> "?") |> String.concat "," in
+  let sql =
+    Printf.sprintf
+      {|SELECT s.id, COUNT(*) FROM syntheses s, json_each(s.source_pois) j
+        WHERE j.value IN (%s) GROUP BY s.id ORDER BY 2 DESC LIMIT 1|}
+      placeholders
+  in
   if ids = [] then None
-  else
-    query_one store
-      (Printf.sprintf
-         {|SELECT s.id, COUNT(*) FROM syntheses s, json_each(s.source_pois) j
-           WHERE j.value IN (%s) GROUP BY s.id ORDER BY 2 DESC LIMIT 1|}
-         (String.concat "," (List.map (fun _ -> "?") ids)))
-      ~args:(List.map (fun i -> Int i) ids)
-      (fun s -> (int_col s 0, int_col s 1))
+  else query_one store sql ~args:(List.map (fun i -> Int i) ids) (fun s -> (int_col s 0, int_col s 1))
 
 let add_poi_correction store poi_id correction =
-  let cur = query_one store "SELECT COALESCE(corrections, '[]') FROM pois WHERE id = ? LIMIT 1"
-      ~args:[Int poi_id] (fun s -> tags_of_json (text_col s 0)) in
+  let current =
+    query_one store "SELECT COALESCE(corrections, '[]') FROM pois WHERE id = ? LIMIT 1" ~args:[ Int poi_id ]
+      (fun s -> tags_of_json (text_col s 0))
+    |> Option.value ~default:[]
+  in
   exec store "UPDATE pois SET corrections = ? WHERE id = ?"
-    ~args:[Text (tags_to_json (Option.value ~default:[] cur @ [correction])); Int poi_id]
+    ~args:[ Text (tags_to_json (current @ [ correction ])); Int poi_id ]
 
 let get_chunk_corrections store doc_id chunk_idx =
   query store {|SELECT corrections FROM pois
@@ -1172,24 +1288,24 @@ let get_chunk_corrections store doc_id chunk_idx =
 (* Flag a dweet: change its status, store the correction on its source POI,
    and mark the doc for recompile on the next watcher tick. *)
 let flag_dweet store dweet_id comment =
-  let poi_id = query_one store "SELECT poi_id FROM dweets WHERE id = ? LIMIT 1" ~args:[Int dweet_id]
-      (fun s -> match Sqlite3.column s 0 with
-         | Sqlite3.Data.INT i -> Some (Int64.to_int i)
-         | _ -> None) |> Option.join in
-  exec store "UPDATE dweets SET status = 'flagged' WHERE id = ?" ~args:[Int dweet_id];
-  Option.iter (fun poi_id ->
+  let poi_id =
+    query_one store "SELECT poi_id FROM dweets WHERE id = ? LIMIT 1" ~args:[ Int dweet_id ] (fun s -> int_opt_col s 0)
+    |> Option.join
+  in
+  let correct poi_id =
     if String.trim comment <> "" then add_poi_correction store poi_id comment;
-    exec store
-      {|UPDATE docs SET needs_recompile = 1
-        WHERE id = (SELECT doc_id FROM pois WHERE id = ?)|} ~args:[Int poi_id]) poi_id
+    exec store "UPDATE docs SET needs_recompile = 1 WHERE id = (SELECT doc_id FROM pois WHERE id = ?)"
+      ~args:[ Int poi_id ]
+  in
+  exec store "UPDATE dweets SET status = 'flagged' WHERE id = ?" ~args:[ Int dweet_id ];
+  Option.iter correct poi_id
 
 let docs_needing_recompile store =
   query store "SELECT id, file_name, file_path, hash FROM docs WHERE needs_recompile = 1"
     (fun s -> (int_col s 0, doc_of_cols s 1))
 
-let set_needs_recompile store doc_id v =
-  exec store "UPDATE docs SET needs_recompile = ? WHERE id = ?"
-    ~args:[Int (if v then 1 else 0); Int doc_id]
+let set_needs_recompile store doc_id on =
+  exec store "UPDATE docs SET needs_recompile = ? WHERE id = ?" ~args:[ bool_value on; Int doc_id ]
 
 let set_doc_boost store doc_id (b : Boost.t) =
   exec store "UPDATE docs SET boost = ? WHERE id = ?" ~args:[Int (Boost.to_int b); Int doc_id]
@@ -1202,9 +1318,8 @@ let set_doc_lang store doc_id lang =
   exec store "UPDATE docs SET lang = ? WHERE id = ?" ~args:[Text lang; Int doc_id]
 
 let get_doc_lang store doc_id =
-  Option.value ~default:"en"
-    (query_one store "SELECT lang FROM docs WHERE id = ? LIMIT 1" ~args:[Int doc_id]
-       (fun s -> text_col s 0))
+  query_one store "SELECT lang FROM docs WHERE id = ? LIMIT 1" ~args:[ Int doc_id ] (fun s -> text_col s 0)
+  |> Option.value ~default:"en"
 
 (* --- Synthesis candidates --- *)
 
@@ -1240,19 +1355,21 @@ let find_same_doc_companions store poi_id ~limit =
 
 (* --- Syntheses --- *)
 
-let pois_to_json ids =
-  `List (List.map (fun i -> `Int i) ids) |> Yojson.Basic.to_string
+let pois_to_json ids = Yojson.Basic.to_string (`List (List.map (fun i -> `Int i) ids))
 
 let pois_of_json s =
-  try Yojson.Basic.from_string s
-      |> Yojson.Basic.Util.to_list
-      |> List.map Yojson.Basic.Util.to_int
+  try
+    Yojson.Basic.from_string s
+    |> Yojson.Basic.Util.to_list
+    |> List.map Yojson.Basic.Util.to_int
   with _ -> []
 
 let insert_item_tags store item_type item_id tags =
-  List.iter (fun tag ->
+  let insert tag =
     exec store "INSERT INTO feed_tags(item_type, item_id, tag) VALUES (?,?,?)"
-      ~args:[Text item_type; Int item_id; Text (String.lowercase_ascii tag)]) tags
+      ~args:[ Text item_type; Int item_id; Text (String.lowercase_ascii tag) ]
+  in
+  List.iter insert tags
 
 (* SQL expression: JSON array of current doc names for a synthesis row
    aliased [alias] (syntheses store doc ids, names live in docs). *)
@@ -1262,10 +1379,17 @@ let synth_doc_names alias =
         FROM json_each(%s.source_doc_ids) j JOIN docs dd ON dd.id = j.value)|} alias
 
 let insert_synthesis store ~source_pois ~source_doc_ids ~source_docs (s : synthesis) =
-  exec store {|INSERT INTO syntheses (content, tags, source_pois, source_doc_ids, created_at, diagram)
-               VALUES (?,?,?,?,?,?)|}
-    ~args:[Text s.content; Text (tags_to_json s.tags); Text (pois_to_json source_pois);
-           Text (pois_to_json source_doc_ids); Float s.created_at; text_opt s.diagram];
+  exec store
+    {|INSERT INTO syntheses (content, tags, source_pois, source_doc_ids, created_at, diagram)
+      VALUES (?,?,?,?,?,?)|}
+    ~args:
+      [ Text s.content
+      ; Text (tags_to_json s.tags)
+      ; Text (pois_to_json source_pois)
+      ; Text (pois_to_json source_doc_ids)
+      ; Float s.created_at
+      ; text_opt s.diagram
+      ];
   let id = last_id store in
   insert_item_tags store "synthesis" id s.tags;
   { s with id; source_pois; source_docs }
@@ -1274,23 +1398,37 @@ let insert_synthesis store ~source_pois ~source_doc_ids ~source_docs (s : synthe
 
 (* id, content, tags, doc name, created_at, diagram *)
 let dweet_of_cols s =
-  { id = int_col s 0; content = text_col s 1; tags = tags_of_json (text_col s 2);
-    source_doc = text_col s 3; created_at = float_col s 4; diagram = col_diagram s 5;
-    doc_position = None }
+  { id           = int_col s 0
+  ; content      = text_col s 1
+  ; tags         = tags_of_json (text_col s 2)
+  ; source_doc   = text_col s 3
+  ; created_at   = float_col s 4
+  ; diagram      = col_diagram s 5
+  ; doc_position = None
+  }
 
+(* How far into its doc a POI's chunk is, 0 to 1. *)
 let get_poi_doc_position store poi_id =
   query_one store
     {|SELECT CAST(p.chunk_idx AS REAL) /
              CAST((SELECT MAX(p2.chunk_idx)+1 FROM pois p2 WHERE p2.doc_id=p.doc_id) AS REAL)
-      FROM pois p WHERE p.id = ?|} ~args:[Int poi_id]
-    (fun s -> match Sqlite3.column s 0 with Sqlite3.Data.FLOAT f -> Some f | _ -> None)
+      FROM pois p WHERE p.id = ?|}
+    ~args:[ Int poi_id ]
+    (fun s -> float_opt_col s 0)
   |> Option.join
 
 let insert_dweet store ~poi_id ~doc_id (d : dweet) =
-  exec store {|INSERT OR IGNORE INTO dweets (poi_id, content, tags, doc_id, created_at, diagram)
-               VALUES (?,?,?,?,?,?)|}
-    ~args:[Int poi_id; Text d.content; Text (tags_to_json d.tags); Int doc_id;
-           Float d.created_at; text_opt d.diagram];
+  exec store
+    {|INSERT OR IGNORE INTO dweets (poi_id, content, tags, doc_id, created_at, diagram)
+      VALUES (?,?,?,?,?,?)|}
+    ~args:
+      [ Int poi_id
+      ; Text d.content
+      ; Text (tags_to_json d.tags)
+      ; Int doc_id
+      ; Float d.created_at
+      ; text_opt d.diagram
+      ];
   let id = last_id store in
   insert_item_tags store "dweet" id d.tags;
   { d with id; doc_position = get_poi_doc_position store poi_id }
@@ -1302,12 +1440,13 @@ let insert_dweet store ~poi_id ~doc_id (d : dweet) =
    or None if the match fails.  Consecutive matched characters earn a run bonus
    so "qt" scores higher against "quantum" than "squat". *)
 let fuzzy_char pat str =
-  let pn = String.length pat and sn = String.length str in
+  let pn = String.length pat in
+  let sn = String.length str in
   let rec go pi si score run =
     if pi = pn then Some score
     else if si = sn then None
-    else if pat.[pi] = str.[si] then go (pi+1) (si+1) (score + 1 + run) (run + 1)
-    else                              go pi     (si+1) score              0
+    else if pat.[pi] = str.[si] then go (pi + 1) (si + 1) (score + 1 + run) (run + 1)
+    else go pi (si + 1) score 0
   in
   go 0 0 0 0
 
@@ -1315,17 +1454,13 @@ let fuzzy_char pat str =
    in [target].  Word order in the query does not matter.  Returns combined
    score or None if any word fails to match. *)
 let fuzzy_score query target =
-  let t = String.lowercase_ascii target in
-  let words = String.split_on_char ' ' (String.lowercase_ascii (String.trim query))
-              |> List.filter (fun s -> String.length s > 0) in
-  List.fold_left (fun acc word ->
-    match acc with
-    | None -> None
-    | Some total ->
-      match fuzzy_char word t with
-      | None   -> None
-      | Some s -> Some (total + s)
-  ) (Some 0) words
+  let target = String.lowercase_ascii target in
+  let add total word = Option.bind total (fun total -> Option.map (( + ) total) (fuzzy_char word target)) in
+  String.trim query
+  |> String.lowercase_ascii
+  |> String.split_on_char ' '
+  |> List.filter (( <> ) "")
+  |> List.fold_left add (Some 0)
 
 let filter_cache_ttl = 60.0
 
@@ -1340,43 +1475,50 @@ type filter_hits = {
 (* Load all distinct doc names, tags and source labels from the DB (no
    caching here).  [source_label]: how a source's name is shown. *)
 let load_filter_candidates store ~workspace ~source_label =
-  let w = [ws workspace] in
-  let docs = query store ~args:w
+  let texts sql = query store sql ~args:[ ws workspace ] (fun s -> text_col s 0) in
+  let docs =
+    texts
       {|SELECT DISTINCT dc.file_name FROM dweets d JOIN docs dc ON dc.id = d.doc_id
-        WHERE d.status IN ('posted','queued') AND dc.workspace_id = ?|} (fun s -> text_col s 0) in
-  let tags = query store ~args:w
+        WHERE d.status IN ('posted','queued') AND dc.workspace_id = ?|}
+  in
+  let tags =
+    texts
       {|SELECT DISTINCT je.value FROM dweets d JOIN docs dc ON dc.id = d.doc_id, json_each(d.tags) AS je
-        WHERE d.status IN ('posted','queued') AND dc.workspace_id = ?|} (fun s -> text_col s 0) in
+        WHERE d.status IN ('posted','queued') AND dc.workspace_id = ?|}
+  in
   (* every source holding a doc, posts or not yet: searching for one (or for
      its kind) finds it as soon as it is added *)
-  let sources = query store ~args:w
-      "SELECT DISTINCT source FROM docs WHERE status <> 'removed' AND source <> '' AND workspace_id = ?"
-      (fun s -> text_col s 0) in
+  let sources =
+    texts "SELECT DISTINCT source FROM docs WHERE status <> 'removed' AND source <> '' AND workspace_id = ?"
+  in
   (* reversed: equal fuzzy scores keep the order the search has always used *)
-  { hit_docs = List.rev docs; hit_tags = List.rev tags;
-    hit_sources = List.sort_uniq compare (List.map source_label sources) }
+  { hit_docs    = List.rev docs
+  ; hit_tags    = List.rev tags
+  ; hit_sources = List.sort_uniq compare (List.map source_label sources)
+  }
 
 let search_filters store ~cache ~workspace ~source_label ~query =
-  if String.trim query = "" then { hit_docs = []; hit_tags = []; hit_sources = [] }
-  else begin
+  let candidates () =
     let now = Unix.gettimeofday () in
-    let all =
-      match !cache with
-      | Some (ts, w, all) when w = workspace && now -. ts < filter_cache_ttl -> all
-      | _ ->
+    match !cache with
+    | Some (at, w, all) when w = workspace && now -. at < filter_cache_ttl -> all
+    | _ ->
         let all = load_filter_candidates store ~workspace ~source_label in
         cache := Some (now, workspace, all);
         all
-    in
-    let top_n n xs =
-      List.filter_map (fun x ->
-        Option.map (fun s -> (s, x)) (fuzzy_score query x)) xs
-      |> List.sort (fun (a, _) (b, _) -> compare b a)
-      |> List.filteri (fun i _ -> i < n)
-      |> List.map snd
-    in
-    { hit_docs = top_n 15 all.hit_docs; hit_tags = top_n 15 all.hit_tags;
-      hit_sources = top_n 15 all.hit_sources }
+  in
+  (* the [n] best matches, best first *)
+  let top n candidates =
+    candidates
+    |> List.filter_map (fun x -> Option.map (fun score -> (score, x)) (fuzzy_score query x))
+    |> List.sort (fun (a, _) (b, _) -> compare b a)
+    |> List.filteri (fun i _ -> i < n)
+    |> List.map snd
+  in
+  if String.trim query = "" then { hit_docs = []; hit_tags = []; hit_sources = [] }
+  else begin
+    let all = candidates () in
+    { hit_docs = top 15 all.hit_docs; hit_tags = top 15 all.hit_tags; hit_sources = top 15 all.hit_sources }
   end
 
 (* Names of the sources docs are in: for turning a label back into them. *)
@@ -1390,6 +1532,7 @@ let doc_source_names store =
    is in a workspace not deleted; [live_synthesis]: so are a synthesis's. *)
 let live_doc alias =
   Printf.sprintf "%s.workspace_id IN (SELECT id FROM workspaces WHERE deleted_at IS NULL)" alias
+
 let live_synthesis =
   {|NOT EXISTS (SELECT 1 FROM json_each(s.source_doc_ids) j JOIN docs dd ON dd.id = j.value
                 JOIN workspaces w ON w.id = dd.workspace_id WHERE w.deleted_at IS NOT NULL)|}
@@ -1612,86 +1755,77 @@ let feed_item_of_row stmt =
    - [`After c]:  items newer than c, OLDEST first (catching up in order);
    - [None]: from the newest, skipping [offset] (the web UI's paging). *)
 let get_feed store ?cursor ?workspace ~limit ~offset ~item_type ~tags ~docs ?(sources = []) () =
-  (* Each tag becomes a JOIN against the indexed junction table — O(log n) per tag
-     instead of a full-scan json_each correlated subquery. *)
-  let dweet_tag_joins =
-    List.mapi (fun i _ ->
-      Printf.sprintf "JOIN feed_tags ft%d ON ft%d.item_type='dweet' AND ft%d.item_id=d.id AND ft%d.tag=?" i i i i
-    ) tags |> String.concat " "
+  let placeholders xs = xs |> List.map (fun _ -> "?") |> String.concat ", " in
+  (* " AND (c OR c ...)", one [clause] per item of [xs]; "" when none *)
+  let any_of xs clause =
+    if xs = [] then "" else " AND (" ^ String.concat " OR " (List.map (fun _ -> clause) xs) ^ ")"
   in
-  let synth_tag_joins =
-    List.mapi (fun i _ ->
-      Printf.sprintf "JOIN feed_tags ft%d ON ft%d.item_type='synthesis' AND ft%d.item_id=s.id AND ft%d.tag=?" i i i i
-    ) tags |> String.concat " "
+  let when_given present clause = if present then clause else "" in
+  (* Each tag becomes a JOIN against the indexed junction table — O(log n)
+     per tag instead of a full-scan json_each correlated subquery. *)
+  let tag_joins item_type id_column =
+    tags
+    |> List.mapi (fun i _ ->
+           Printf.sprintf "JOIN feed_tags ft%d ON ft%d.item_type='%s' AND ft%d.item_id=%s AND ft%d.tag=?"
+             i i item_type i id_column i)
+    |> String.concat " "
   in
-  let dweet_doc_clause =
-    if docs = [] then ""
-    else " AND (" ^
-      String.concat " OR " (List.map (fun _ -> "dc.file_name LIKE ?") docs) ^ ")"
+  (* a synthesis matches when one of its docs does *)
+  let in_synth_docs condition =
+    Printf.sprintf {|EXISTS (SELECT 1 FROM json_each(s.source_doc_ids) j JOIN docs dd ON dd.id = j.value WHERE %s)|}
+      condition
   in
-  let synth_doc_clause =
-    if docs = [] then ""
-    else " AND (" ^
-      String.concat " OR " (List.map (fun _ ->
-        {|EXISTS (SELECT 1 FROM json_each(s.source_doc_ids) j
-                  JOIN docs dd ON dd.id = j.value WHERE dd.file_name LIKE ?)|}) docs) ^ ")"
+  (* [sources]: source names; [workspace]: only items made in it *)
+  let dweets =
+    Printf.sprintf "%s %s WHERE d.status='posted' AND %s%s%s%s" feed_dweet_select (tag_joins "dweet" "d.id")
+      (live_doc "dc")
+      (any_of docs "dc.file_name LIKE ?")
+      (when_given (sources <> []) (Printf.sprintf " AND dc.source IN (%s)" (placeholders sources)))
+      (when_given (workspace <> None) " AND dc.workspace_id = ?")
   in
-  (* [sources]: source names; an item matches when one of its docs is in one *)
-  let in_sources = String.concat ", " (List.map (fun _ -> "?") sources) in
-  let dweet_source_clause =
-    if sources = [] then "" else Printf.sprintf " AND dc.source IN (%s)" in_sources in
-  let synth_source_clause =
-    if sources = [] then ""
-    else Printf.sprintf {| AND EXISTS (SELECT 1 FROM json_each(s.source_doc_ids) j
-                                      JOIN docs dd ON dd.id = j.value WHERE dd.source IN (%s))|} in_sources in
-  (* [workspace]: only items made in it *)
-  let dweet_ws_clause = if workspace = None then "" else " AND dc.workspace_id = ?" in
-  let synth_ws_clause =
-    if workspace = None then ""
-    else {| AND EXISTS (SELECT 1 FROM json_each(s.source_doc_ids) j
-                        JOIN docs dd ON dd.id = j.value WHERE dd.workspace_id = ?)|} in
-  let dweet_q = match item_type with
-    | Some "synthesis" -> None
-    | _ -> Some (Printf.sprintf "%s %s WHERE d.status='posted' AND %s%s%s%s"
-                   feed_dweet_select dweet_tag_joins (live_doc "dc") dweet_doc_clause dweet_source_clause
-                   dweet_ws_clause)
+  let syntheses =
+    Printf.sprintf "%s %s WHERE %s%s%s%s" (feed_synth_select ()) (tag_joins "synthesis" "s.id") live_synthesis
+      (any_of docs (in_synth_docs "dd.file_name LIKE ?"))
+      (when_given (sources <> []) (" AND " ^ in_synth_docs (Printf.sprintf "dd.source IN (%s)" (placeholders sources))))
+      (when_given (workspace <> None) (" AND " ^ in_synth_docs "dd.workspace_id = ?"))
   in
-  let synth_q = match item_type with
-    | Some "dweet" -> None
-    | _ -> Some (Printf.sprintf "%s %s WHERE %s%s%s%s"
-                   (feed_synth_select ()) synth_tag_joins live_synthesis synth_doc_clause synth_source_clause
-                   synth_ws_clause)
+  let parts =
+    match item_type with
+    | Some "dweet" -> [ dweets ]
+    | Some "synthesis" -> [ syntheses ]
+    | _ -> [ dweets; syntheses ]
   in
-  let parts = List.filter_map Fun.id [dweet_q; synth_q] in
-  if parts = [] then []
-  else
-    let where, order = match cursor with
-      | None             -> "",                                          "DESC"
-      | Some (`Before _) -> " WHERE (created_at, type, id) < (?, ?, ?)", "DESC"
-      | Some (`After _)  -> " WHERE (created_at, type, id) > (?, ?, ?)", "ASC"
-    in
-    let order_by = Printf.sprintf " ORDER BY created_at %s, type %s, id %s" order order order in
-    (* Each part (dweets, syntheses) is cut to its first [offset + limit]
-       items in feed order before they are merged: the page is among them,
-       and each part walks its time index and stops, so the costlier
-       columns are computed for those rows only, not the whole feed.
-       Within a part [type] is one value: ordering by it there too would
-       stop SQLite from using the index. *)
-    let part_order_by = Printf.sprintf " ORDER BY created_at %s, id %s" order order in
-    let part sql = Printf.sprintf "SELECT * FROM (SELECT * FROM (%s)%s%s LIMIT ?)" sql where part_order_by in
-    let sql = Printf.sprintf "SELECT * FROM (%s)%s LIMIT ? OFFSET ?"
-        (String.concat " UNION ALL " (List.map part parts)) order_by in
-    let filter_args =
-      List.map (fun t -> Text (String.lowercase_ascii t)) tags
-      @ List.map (fun d -> Text ("%" ^ d ^ "%")) docs
-      @ List.map (fun s -> Text s) sources
-      @ (match workspace with Some w -> [ws w] | None -> []) in
-    let cursor_args = match cursor with
-      | Some (`Before (t, ty, id) | `After (t, ty, id)) -> [Float t; Text ty; Int id]
-      | None -> [] in
-    let part_args = filter_args @ cursor_args @ [Int (offset + limit)] in
-    query store sql feed_item_of_row
-      ~args:(List.concat_map (fun _ -> part_args) parts @ [Int limit; Int offset])
+  let where, order =
+    match cursor with
+    | None -> ("", "DESC")
+    | Some (`Before _) -> (" WHERE (created_at, type, id) < (?, ?, ?)", "DESC")
+    | Some (`After _) -> (" WHERE (created_at, type, id) > (?, ?, ?)", "ASC")
+  in
+  let order_by = Printf.sprintf " ORDER BY created_at %s, type %s, id %s" order order order in
+  (* Each part (dweets, syntheses) is cut to its first [offset + limit]
+     items in feed order before they are merged: the page is among them,
+     and each part walks its time index and stops, so the costlier
+     columns are computed for those rows only, not the whole feed.
+     Within a part [type] is one value: ordering by it there too would
+     stop SQLite from using the index. *)
+  let part_order_by = Printf.sprintf " ORDER BY created_at %s, id %s" order order in
+  let cut sql = Printf.sprintf "SELECT * FROM (SELECT * FROM (%s)%s%s LIMIT ?)" sql where part_order_by in
+  let sql =
+    Printf.sprintf "SELECT * FROM (%s)%s LIMIT ? OFFSET ?" (String.concat " UNION ALL " (List.map cut parts)) order_by
+  in
+  let filter_args =
+    List.map (fun t -> Text (String.lowercase_ascii t)) tags
+    @ List.map (fun d -> Text ("%" ^ d ^ "%")) docs
+    @ List.map (fun s -> Text s) sources
+    @ Option.to_list (Option.map ws workspace)
+  in
+  let cursor_args =
+    match cursor with
+    | Some (`Before (t, ty, id) | `After (t, ty, id)) -> [ Float t; Text ty; Int id ]
+    | None -> []
+  in
+  let part_args = filter_args @ cursor_args @ [ Int (offset + limit) ] in
+  query store sql feed_item_of_row ~args:(List.concat_map (fun _ -> part_args) parts @ [ Int limit; Int offset ])
 
 let random_feed_item ?workspace store =
   let in_ws = match workspace with Some _ -> " WHERE workspace = ?" | None -> "" in
