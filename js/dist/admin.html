@@ -96,7 +96,7 @@
 }
 
 .sort-btn, .strategy-btn, .pause-btn,
-.src-btn, .pipeline-search, .src-input {
+.src-btn, .src-input {
   font-family: var(--sans);
   font-size: 13px;
   padding: 5px 12px;
@@ -180,29 +180,7 @@ select.src-input, input[type=number].src-input { cursor: pointer; }
   font-size: 13px;
   color: var(--faint);
 }
-.src-head .source-badge { font-size: 11px; }
-.src-msg { margin-top: 8px; min-height: 1em; }
-.src-state { margin-top: 6px; }
-.stat-row .src-state { margin-top: 0; white-space: nowrap; }
-.uploads .stat-row .src-state { overflow: hidden; text-overflow: ellipsis; max-width: 65%; }
-.src-msg.error, .src-state.error { color: var(--warn); }
-.src-state.ok { color: var(--accent); }
-.src-msg.ok { color: var(--accent); }
-.user-role { flex: 0 0 auto; width: auto; }
-.user-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; flex-shrink: 0; }
-/* what one may do (body classes, set from /api/me and the workspace shown) */
-body:not(.is-owner) .owner-only, body:not(.can-manage) .manager-only,
-body:not(.can-edit) .editor-only, body:not(.can-read) .reader-only,
-body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only { display: none !important; }
-.ws-weight { width: 4.5em; }
-.members {
-  margin-top: 12px;
-  padding: 12px 14px;
-  border-top: 1px solid var(--line-soft);
-  background: var(--paper-2);
-  border-radius: 8px;
-}
-
+.src-head 
 .ws-list-grid {
   display: flex;
   flex-direction: column;
@@ -361,26 +339,7 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 
 /* ---- Pipeline ---- */
 
-.pipeline-header {
-  position: sticky;
-  top: var(--header-h, 56px);
-  z-index: 9;
-  background: var(--header-bg);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  border-bottom: 1px solid var(--line);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 24px;
-}
 
-.pipeline-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
 
 .pipeline-ctrl-group {
   display: inline-flex;
@@ -403,84 +362,15 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   cursor: pointer;
 }
 
-.pipeline-pause-banner {
-  display: none;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 24px;
-  background: var(--warn-bg);
-  color: var(--warn-ink);
-  border-bottom: 1px solid var(--warn-line);
-  font-family: var(--sans);
-  font-size: 13px;
-}
-.pipeline-pause-banner.visible { display: flex; }
 
-.pipeline-summary {
-  flex: 1;
-  font-family: var(--sans);
-  font-size: 12px;
-  color: var(--faint);
-  letter-spacing: 0.2px;
-}
 
 .pause-btn { font-weight: 600; border: 1px solid transparent; flex-shrink: 0; }
 .pause-btn:hover { opacity: 0.85; }
 .pause-btn.running  { color: var(--warn-ink); background: var(--warn-bg); border-color: var(--warn-line); }
 .pause-btn.paused   { color: var(--accent); background: var(--accent-bg); border-color: var(--accent-line); }
 
-.serve-mode-banner {
-  padding: 100px 24px 80px;
-  text-align: center;
-}
-.serve-mode-banner .serve-icon {
-  width: 56px;
-  height: 56px;
-  border-radius: 50%;
-  border: 2px solid var(--gold-line);
-  margin: 0 auto 24px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.serve-mode-banner .serve-icon::after {
-  content: '';
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--gold-line);
-}
-.serve-mode-banner h2 {
-  font-size: 22px;
-  font-weight: 700;
-  color: var(--ink);
-  letter-spacing: -0.3px;
-  margin-bottom: 10px;
-}
-.serve-mode-banner p {
-  color: var(--faint);
-  font-family: var(--sans);
-  font-size: 15px;
-  line-height: 1.6;
-  max-width: 320px;
-  margin: 0 auto;
-}
 
-.job-card {
-  padding: 16px 24px 14px;
-  border-bottom: 1px solid var(--line);
-  transition: background 0.12s;
-}
-.job-card:hover { background: var(--paper-2); }
 
-.job-top {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 8px;
-  margin-bottom: 10px;
-}
 
 .job-dot {
   width: 7px;
@@ -514,15 +404,6 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   white-space: nowrap;
 }
 
-.job-name {
-  flex: 1 1 220px;
-  font-size: 15px;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-}
 
 .stage-badge {
   font-family: var(--sans);
@@ -574,18 +455,7 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   50%       { opacity: 0.5; }
 }
 
-.job-bottom {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  font-family: var(--sans);
-  font-size: 12px;
-  color: var(--faint);
-}
 
-.job-detail { flex: 1; }
-.job-counts { color: var(--muted); }
-.job-time { flex-shrink: 0; }
 
 .sort-btn:hover  { background: var(--paper-2); color: var(--ink); }
 .sort-btn.active { background: var(--ink); color: var(--paper); border-color: var(--ink); }
@@ -614,22 +484,9 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 .log-doc { overflow: hidden; text-overflow: ellipsis; }
 .log-tag { overflow: hidden; color: #9a9088; }
 
-.pipeline-search { color: var(--ink); background: var(--field); width: 180px; cursor: text; transition: border-color 0.15s, width 0.2s; }
-.pipeline-search:focus { border-color: var(--muted); width: 240px; }
-.pipeline-search::placeholder { color: var(--faint); }
 
 @media (max-width: 720px) {
-  .pipeline-header { padding: 10px 16px; }
-  .pipeline-pause-banner { padding: 10px 16px; flex-wrap: wrap; }
-  .pipeline-summary { flex: 1 1 100%; }
-  #pipeline-search { flex: 1 1 100%; width: 100%; font-size: 14px; }
-  #pipeline-search:focus { width: 100%; }
-
   .stats-section { padding: 18px 16px; }
-  .job-card   { padding: 14px 16px 12px; }
-  .job-name   { font-size: 14px; }
-  .job-bottom { flex-wrap: wrap; gap: 2px 10px; }
-  .job-detail { flex: 1 1 100%; }
 }
 
 .strategy-btn { font-weight: 600; flex-shrink: 0; }
@@ -665,24 +522,7 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   flex-shrink: 0;
 }
 
-.boost-badge {
-  font-family: var(--sans);
-  font-size: 10.5px;
-  font-weight: 600;
-  padding: 2px 6px;
-  border-radius: 5px;
-  flex-shrink: 0;
-}
-.boost-badge.up   { background: var(--accent-bg); color: var(--accent); }
-.boost-badge.down { background: var(--paper-2); color: var(--muted); }
 
-.queue-rank {
-  font-family: var(--sans);
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--info);
-  flex-shrink: 0;
-}
 
 .llm-badge {
   font-family: var(--sans);
@@ -702,44 +542,9 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   0%   { background: var(--accent-bg); }
   100% { background: transparent; }
 }
-.job-card.bump-flash { animation: bump-flash 1.2s ease forwards; }
 
-.job-error {
-  margin-top: 7px;
-  font-family: var(--mono);
-  font-size: 11.5px;
-  color: var(--warn);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
-  padding: 4px 8px;
-  border-radius: 5px;
-  background: var(--warn-bg);
-}
-.job-error.expanded {
-  white-space: pre-wrap;
-  word-break: break-word;
-  overflow: visible;
-}
 
-.job-card.running-now {
-  border-left: 3px solid var(--info);
-  padding-left: 21px;
-  background: color-mix(in srgb, var(--info-bg) 55%, var(--paper));
-}
-.job-card.running-now:hover { background: var(--info-bg); }
 
-.pipeline-section-label {
-  font-family: var(--sans);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.8px;
-  text-transform: uppercase;
-  color: var(--faint);
-  padding: 12px 24px 5px;
-  border-bottom: 1px solid var(--line-soft);
-}
 
 /* ---- Leaderboard ---- */
 
@@ -1109,7 +914,7 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   .audit-row .body { flex: 1 1 100%; order: 1; }
 
   /* 16px keeps iOS from zooming in when a field is tapped */
-  .src-input, .pipeline-search, .modal-input, .modal-textarea, .ws-select, .pipeline-ctrl-group select { font-size: 16px; }
+  .src-input, .modal-input, .modal-textarea, .ws-select, .pipeline-ctrl-group select { font-size: 16px; }
   .field-hint:empty { display: none; }   /* fields stack: no row to line up */
   .toast-host { left: 12px; right: 12px; bottom: 12px; }
   .toast { max-width: none; }
@@ -1133,8 +938,8 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 .src-btn { color: var(--ink-2); background: var(--paper-elev); }
 .src-btn.primary { font-weight: 600; }
 .src-btn.primary:hover:not(:disabled) { opacity: 1; background: var(--ink-2); border-color: var(--ink-2); }
-.src-input, .pipeline-search { min-height: var(--ctrl-h); border-radius: var(--radius); }
-.src-input:focus, .pipeline-search:focus, .modal-input:focus, .modal-textarea:focus { border-color: var(--info); }
+.src-input { min-height: var(--ctrl-h); border-radius: var(--radius); }
+.src-input:focus, .modal-input:focus, .modal-textarea:focus { border-color: var(--info); }
 .bump-btn, .drop-btn, .retry-btn {
   display: inline-flex;
   align-items: center;
@@ -1158,6 +963,100 @@ select.src-input, .ws-select, .pipeline-ctrl-group select {
 .row { transition: background 0.12s var(--ease); }
 .row:hover { background: color-mix(in srgb, var(--paper-2) 55%, transparent); }
 .card, .ws-card, .kpi { transition: border-color 0.15s var(--ease), box-shadow 0.15s var(--ease); }
+
+/* ---- Pipeline ---- */
+.view-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.kpi-grid.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.pipeline-toolbar { margin-bottom: 0; padding: 10px 12px; gap: 8px 10px; }
+.pipeline-toolbar .src-input[type=search] { flex: 1 1 220px; }
+.toolbar-sep { width: 1px; align-self: stretch; background: var(--line); margin: 2px 2px; }
+.stats-heading .count {
+  font-weight: 600; letter-spacing: 0; margin-left: 4px; padding: 1px 6px;
+  border-radius: 999px; background: var(--paper-tint); color: var(--muted);
+}
+
+/* a notice that sits in the page: paused, and why */
+.callout {
+  display: none;
+  align-items: center;
+  gap: 10px;
+  margin: 12px 24px 0;
+  padding: 10px 14px;
+  border: 1px solid var(--warn-line);
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  font: 13px/1.45 var(--sans);
+}
+.callout.visible { display: flex; }
+.callout-icon { font-size: 13px; flex: 0 0 auto; }
+
+/* the documents: a bordered list, one document a row */
+.job-list {
+  border: 1px solid var(--card-line);
+  border-radius: var(--radius-lg);
+  background: var(--paper-elev);
+  box-shadow: var(--card-shadow);
+  overflow: hidden;
+}
+.job { padding: 12px 16px; border-top: 1px solid var(--line-soft); transition: background 0.12s var(--ease); }
+.job:first-child { border-top: none; }
+.job:hover { background: color-mix(in srgb, var(--paper-2) 55%, transparent); }
+.job.running-now { box-shadow: inset 3px 0 0 var(--info); }
+.job.bump-flash { animation: bump-flash 1.2s ease forwards; }
+.job-top { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-bottom: 9px; }
+.job-rank {
+  flex: 0 0 auto; min-width: 1.6em; text-align: right;
+  font: 600 12px var(--sans); color: var(--faint); font-variant-numeric: tabular-nums;
+}
+.job-name {
+  flex: 1 1 200px; min-width: 0;
+  font-size: 15px; font-weight: 600; color: var(--ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.job-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.job .progress-track { margin-bottom: 8px; height: 4px; border-radius: 999px; }
+.job-meta {
+  display: flex; align-items: baseline; gap: 12px;
+  font: 12px var(--sans); color: var(--faint);
+}
+.job-detail { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 0; }
+.job-detail .sep { margin: 0 6px; color: var(--line-ctrl); }
+.job-source { color: var(--muted); max-width: 18em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.job-counts { color: var(--muted); }
+.job-time { flex: 0 0 auto; }
+.job-error {
+  display: block; width: 100%; margin-top: 8px; padding: 5px 9px;
+  border: none; border-radius: var(--radius-sm);
+  background: var(--warn-bg); color: var(--warn);
+  font: 11.5px var(--mono); text-align: left;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer;
+}
+.job-error.expanded { white-space: pre-wrap; word-break: break-word; }
+
+/* nothing to show: said in the middle of a card */
+.empty-state {
+  padding: 36px 20px; text-align: center;
+  border: 1px dashed var(--line-ctrl); border-radius: var(--radius-lg);
+  font-family: var(--sans); color: var(--muted);
+}
+.empty-icon { font-size: 22px; color: var(--faint); margin-bottom: 6px; }
+.empty-title { font-size: 15px; font-weight: 600; color: var(--ink-2); margin-bottom: 4px; }
+.empty-state p { font-size: 13px; color: var(--faint); max-width: 36em; margin: 0 auto; }
+
+@media (max-width: 720px) {
+  .kpi-grid.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .callout { margin: 10px 16px 0; }
+  .view-actions { flex: 1 1 100%; }
+  .view-actions .pause-btn { flex: 1 1 0; }
+  .toolbar-sep { display: none; }
+  .pipeline-ctrl-group { flex: 1 1 100%; justify-content: space-between; }
+  .pipeline-ctrl-group select { flex: 0 1 60%; }
+  .job { padding: 12px; }
+  .job-name { font-size: 14px; flex-basis: 0; }
+  .job-actions { margin-left: 0; flex: 1 1 100%; padding-left: calc(1.6em + 23px); }
+  .job-meta { flex-wrap: wrap; gap: 2px 10px; }
+}
 </style>
 </head>
 <body>
@@ -1247,17 +1146,30 @@ select.src-input, .ws-select, .pipeline-ctrl-group select {
 
 <div id="view-pipeline" style="display:none">
   <div class="admin-page">
-    <div class="pipeline-header">
-      <div class="pipeline-row">
-        <div id="pipeline-summary" class="pipeline-summary">Loading…</div>
-        <input id="pipeline-search" class="pipeline-search" type="search"
-               placeholder="filter documents…" oninput="onPipelineSearch(this.value)">
-        <button id="sort-btn" class="sort-btn" onclick="toggleSort()">↑ priority</button>
-        <button id="removed-btn" class="sort-btn" onclick="toggleRemoved()" style="display:none"
-                title="Documents whose source no longer holds them; their posts stay"></button>
+    <div class="view-head">
+      <div>
+        <div class="view-title">Pipeline</div>
+        <div id="pipeline-sub" class="view-sub">How this workspace's documents become posts</div>
       </div>
-      <div id="pipeline-controls" class="pipeline-row manager-only">
-        <label class="pipeline-ctrl-group" title="Which of this workspace's documents goes next">
+      <div id="pipeline-actions" class="view-actions manager-only">
+        <button id="ws-pause-btn" class="pause-btn running" onclick="toggleWsPause()" title="This workspace's tasks wait; other workspaces go on">Pause workspace</button>
+        <button id="pause-btn" class="pause-btn running owner-only" onclick="togglePause()" title="Every workspace's tasks wait">Pause all</button>
+      </div>
+    </div>
+    <div id="pipeline-pause-banner" class="callout warn" role="status">
+      <span class="callout-icon" aria-hidden="true">⏸</span>
+      <span id="pipeline-pause-text"></span>
+    </div>
+    <div id="pipeline-kpis" class="block"></div>
+    <div id="pipeline-tools" class="block">
+      <div class="toolbar card pipeline-toolbar">
+        <input id="pipeline-search" class="src-input" type="search"
+               placeholder="Filter documents…" aria-label="Filter documents" oninput="onPipelineSearch(this.value)">
+        <button id="sort-btn" class="src-btn" onclick="toggleSort()" title="Which end of the queue comes first">↑ priority</button>
+        <button id="removed-btn" class="src-btn" onclick="toggleRemoved()" style="display:none"
+                title="Documents whose source no longer holds them; their posts stay"></button>
+        <span class="toolbar-sep manager-only" aria-hidden="true"></span>
+        <label class="pipeline-ctrl-group manager-only" title="Which of this workspace's documents goes next">
           Strategy
           <select id="strategy-select" onchange="setStrategy(this.value)">
             <option value="spread">Spread (turn by turn)</option>
@@ -1265,21 +1177,14 @@ select.src-input, .ws-select, .pipeline-ctrl-group select {
             <option value="random">Random</option>
           </select>
         </label>
-        <label class="pipeline-ctrl-group" title="How this workspace's posts reach its feed">
+        <label class="pipeline-ctrl-group manager-only" title="How this workspace's posts reach its feed">
           Delivery
           <select id="delivery-select" onchange="setDelivery(this.value)">
             <option value="drip">Drip (1 / min)</option>
             <option value="at_once">All at once</option>
           </select>
         </label>
-        <div style="margin-left:auto; display:flex; gap:6px; flex-wrap:wrap">
-          <button id="ws-pause-btn" class="pause-btn running manager-only" onclick="toggleWsPause()" title="This workspace's tasks wait; other workspaces go on">Pause workspace</button>
-          <button id="pause-btn" class="pause-btn running owner-only" onclick="togglePause()" title="Every workspace's tasks wait">Pause all</button>
-        </div>
       </div>
-    </div>
-    <div id="pipeline-pause-banner" class="pipeline-pause-banner">
-      <span id="pipeline-pause-text"></span>
     </div>
     <div id="pipeline-list"></div>
   </div>
@@ -2770,61 +2675,67 @@ function toggleJobError(el, docId) {
   el.classList.toggle('expanded', expandedErrors.has(docId));
 }
 
+// A document: its place in the queue, name and stage; its progress; what
+// it has made; its last error, folded.  [rank]: null outside the queue.
 function renderJobCard(j, rank) {
   const style   = cardStyle(j);
   const label   = j.doc_status === 'processing' ? kindLabel(j.active_kind) : j.doc_status;
   const name    = j.file_name.replace(/\.[^.]+$/, '');
-  const canBump  = j.doc_status === 'processing' || j.doc_status === 'pending';
-  const rankStr  = rank != null ? `<span class="queue-rank">#${rank}</span>` : '';
-  const boostStr = j.boost === 'up'   ? `<span class="boost-badge up">↑ boosted</span>`
-                 : j.boost === 'down' ? `<span class="boost-badge down">↓ deprioritized</span>`
-                 : '';
-  const llmStr   = j.llm_active ? `<span class="llm-badge">LLM</span>` : '';
+  const canBump = j.doc_status === 'processing' || j.doc_status === 'pending';
   const runningNow = j.doc_status === 'processing' && j.running > 0;
-  const errExpanded = expandedErrors.has(j.doc_id);
-
+  const bumped  = j.boost === 'up', dropped = j.boost === 'down';
+  const retry   = j.failed > 0 && j.doc_status !== 'removed'
+    ? `<button class="retry-btn" onclick="retryDoc(this,${j.doc_id})" title="Run its failed tasks again">↻ retry ${j.failed}</button>`
+    : '';
+  const moves = canBump ? `
+    <button class="bump-btn${bumped ? ' bumped' : ''}" onclick="bumpDoc(this,${j.doc_id})" title="${bumped ? 'Back to its normal place' : 'Ahead of the others'}">${bumped ? '↑ bumped' : '↑ bump'}</button>
+    <button class="drop-btn${dropped ? ' dropped' : ''}" onclick="dropDoc(this,${j.doc_id})" title="${dropped ? 'Back to its normal place' : 'Behind the others'}">${dropped ? '↓ dropped' : '↓ drop'}</button>` : '';
+  const meta = [
+    j.source ? `<span class="job-source" title="${esc(j.source)}">${esc(sourceLabel(j.source))}</span>` : '',
+    `<span>${stageDetail(j)}</span>`,
+    `<span class="job-counts">${countsText(j)}</span>`,
+  ].filter(Boolean).join('<span class="sep">·</span>');
   return `
-    <div class="job-card${runningNow ? ' running-now' : ''}" data-doc-id="${j.doc_id}">
+    <div class="job${runningNow ? ' running-now' : ''}" data-doc-id="${j.doc_id}">
       <div class="job-top">
-        <div class="job-dot ${dotClass(j)}"></div>
+        ${rank != null ? `<span class="job-rank" title="Place in the queue">${rank}</span>` : ''}
+        <span class="job-dot ${dotClass(j)}"></span>
         <div class="job-name" title="${esc(j.file_name)}">${esc(name)}</div>
-        ${j.source ? `<span class="source-badge" title="${esc(j.source)}">${esc(sourceLabel(j.source))}</span>` : ''}
-        ${rankStr}
-        ${boostStr}
-        ${llmStr}
+        ${j.llm_active ? `<span class="llm-badge" title="A model is working on it now">LLM</span>` : ''}
         <span class="stage-badge s-${style}">${esc(label)}</span>
-        ${canBump ? `
-          <button class="bump-btn${j.boost === 'up' ? ' bumped' : ''}" onclick="bumpDoc(this,${j.doc_id})">↑ bump</button>
-          <button class="drop-btn${j.boost === 'down' ? ' dropped' : ''}" onclick="dropDoc(this,${j.doc_id})">↓ drop</button>
-        ` : ''}
-        ${j.failed > 0 && j.doc_status !== 'removed' ? `<button class="retry-btn" onclick="retryDoc(this,${j.doc_id})">↻ retry ${j.failed}</button>` : ''}
+        ${moves || retry ? `<div class="job-actions">${moves}${retry}</div>` : ''}
       </div>
       ${renderBar(j)}
-      <div class="job-bottom">
-        <span class="job-detail">${stageDetail(j)}</span>
-        <span class="job-counts">${countsText(j)}</span>
+      <div class="job-meta">
+        <span class="job-detail">${meta}</span>
         <span class="job-time" title="${esc(new Date(j.updated_at * 1000).toLocaleString())}">${reltime(j.updated_at)}</span>
       </div>
-      ${j.error ? `<div class="job-error${errExpanded ? ' expanded' : ''}" title="Click to expand" onclick="toggleJobError(this,${j.doc_id})">${esc(j.error)}</div>` : ''}
+      ${j.error ? `<button class="job-error${expandedErrors.has(j.doc_id) ? ' expanded' : ''}" title="Show all of it" onclick="toggleJobError(this,${j.doc_id})">${esc(j.error)}</button>` : ''}
     </div>`;
 }
 
-function summarize(jobs) {
-  let active = 0, queued = 0, done = 0, failed = 0, removed = 0;
-  jobs.forEach(j => {
-    if      (j.doc_status === 'done')       done++;
-    else if (j.doc_status === 'failed')     failed++;
-    else if (j.doc_status === 'removed')    removed++;
-    else if (j.doc_status === 'processing') active++;
-    else                                    queued++;
-  });
-  const parts = [];
-  if (active) parts.push(`${active} active`);
-  if (queued) parts.push(`${queued} queued`);
-  if (done)   parts.push(`${done} done`);
-  if (failed) parts.push(`${failed} failed`);
-  if (removed) parts.push(`${removed} removed`);
-  return parts.join(' · ') || 'no jobs';
+// How many documents are where: running, queued, done, failed, removed.
+function pipelineCounts(jobs) {
+  const count = pred => jobs.filter(pred).length;
+  return {
+    running: count(j => jobGroup(j) === 0),
+    queued:  count(j => jobGroup(j) === 1),
+    done:    count(j => j.doc_status === 'done'),
+    failed:  count(j => j.doc_status === 'failed'),
+    removed: count(j => j.doc_status === 'removed'),
+  };
+}
+
+function renderPipelineKpis(jobs) {
+  const c = pipelineCounts(jobs);
+  const failedTasks = jobs.reduce((n, j) => n + (j.doc_status === 'removed' ? 0 : j.failed), 0);
+  document.getElementById('pipeline-kpis').innerHTML = `
+    <div class="kpi-grid four">
+      ${kpi('Running', c.running, 'tasks at work now', c.running ? 'active' : '')}
+      ${kpi('Queued', c.queued, 'waiting their turn')}
+      ${kpi('Done', c.done, c.removed ? `${fmtNum(c.removed)} removed at source` : 'every task finished')}
+      ${kpi('Failed', c.failed, failedTasks ? `${fmtNum(failedTasks)} tasks to retry` : 'none', c.failed || failedTasks ? 'warn' : '')}
+    </div>`;
 }
 
 // [id]: the instance's pause (pause-btn) or this workspace's (ws-pause-btn)
@@ -2836,30 +2747,40 @@ function setPauseBtn(paused, id = 'pause-btn') {
   btn.classList.toggle('running', !paused);
 }
 
+// A POST that must succeed: its error, else a generic one, thrown.
+async function postOk(url) {
+  const res = await fetch(url, { method: 'POST' });
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Failed');
+}
+
+// A bump or drop button, on or off.
+function setMove(btn, on) {
+  const up = btn.classList.contains('bump-btn');
+  btn.classList.toggle(up ? 'bumped' : 'dropped', on);
+  btn.textContent = up ? (on ? '↑ bumped' : '↑ bump') : (on ? '↓ dropped' : '↓ drop');
+}
+
 async function bumpDoc(btn, docId) {
   const isBumped = btn.classList.contains('bumped');
   btn.disabled = true;
   try {
     if (isBumped) {
-      await fetch(`/api/reset-boost?id=${docId}`, { method: 'POST' });
-      btn.classList.remove('bumped');
+      await postOk(`/api/reset-boost?id=${docId}`);
+      setMove(btn, false);
     } else {
-      await fetch(`/api/bump?id=${docId}`, { method: 'POST' });
-      btn.classList.add('bumped');
-      const card = btn.closest('.job-card');
-      // insert at top of the Queued section (after its label, or fallback to list top)
-      const list = document.getElementById('pipeline-list');
-      const queuedLabel = Array.from(list.querySelectorAll('.pipeline-section-label'))
-        .find(el => el.textContent.trim() === 'Queued');
-      const anchor = queuedLabel ? queuedLabel.nextElementSibling : list.firstChild;
-      list.insertBefore(card, anchor);
+      await postOk(`/api/bump?id=${docId}`);
+      setMove(btn, true);
+      // to the head of its list, at once (the next poll orders the rest)
+      const card = btn.closest('.job');
+      card.parentElement.prepend(card);
       card.classList.remove('bump-flash');
       void card.offsetWidth;
       card.classList.add('bump-flash');
-      card.querySelector('.drop-btn')?.classList.remove('dropped');
+      const drop = card.querySelector('.drop-btn');
+      if (drop) setMove(drop, false);
     }
     lastPipelineKey = '';
-  } catch { toast('Failed to update document priority', 'error'); }
+  } catch (e) { toast(e.message || 'Failed to update document priority', 'error'); }
   btn.disabled = false;
 }
 
@@ -2883,17 +2804,18 @@ async function dropDoc(btn, docId) {
   btn.disabled = true;
   try {
     if (isDropped) {
-      await fetch(`/api/reset-boost?id=${docId}`, { method: 'POST' });
-      btn.classList.remove('dropped');
+      await postOk(`/api/reset-boost?id=${docId}`);
+      setMove(btn, false);
     } else {
-      await fetch(`/api/drop?id=${docId}`, { method: 'POST' });
-      btn.classList.add('dropped');
-      const card = btn.closest('.job-card');
-      document.getElementById('pipeline-list').append(card);
-      card.querySelector('.bump-btn')?.classList.remove('bumped');
+      await postOk(`/api/drop?id=${docId}`);
+      setMove(btn, true);
+      const card = btn.closest('.job');
+      card.parentElement.append(card);
+      const bump = card.querySelector('.bump-btn');
+      if (bump) setMove(bump, false);
     }
     lastPipelineKey = '';
-  } catch { toast('Failed to update document priority', 'error'); }
+  } catch (e) { toast(e.message || 'Failed to update document priority', 'error'); }
   btn.disabled = false;
 }
 
@@ -2906,10 +2828,10 @@ function updatePauseBanner() {
   if (!banner || !text) return;
   if (serveMode) { banner.classList.remove('visible'); return; }
   if (allPausedState) {
-    text.textContent = 'Global pipeline is paused — no tasks or source polls are running across any workspace.';
+    text.textContent = 'Everything is paused: no workspace runs tasks or polls its sources until it is resumed.';
     banner.classList.add('visible');
   } else if (wsPausedState) {
-    text.textContent = 'This workspace is paused — its queued tasks wait while other workspaces continue.';
+    text.textContent = 'This workspace is paused: its tasks wait while the others go on.';
     banner.classList.add('visible');
   } else {
     banner.classList.remove('visible');
@@ -2979,26 +2901,24 @@ function sortJobs(jobs) {
   });
 }
 
-const SECTION_LABELS = { 0: 'Running', 1: 'Queued', 2: 'Completed' };
+const SECTION_LABELS = { 0: 'Running', 1: 'Queued', 2: 'Finished' };
 
 let serveMode = false;
 
 function setPipelineMode(isServe) {
-  ['sort-btn', 'pipeline-controls', 'pipeline-search'].forEach(id => {
-    const el = document.getElementById(id);
-    if (el) el.style.display = isServe ? 'none' : '';
+  ['pipeline-actions', 'pipeline-kpis', 'pipeline-tools'].forEach(id => {
+    document.getElementById(id).style.display = isServe ? 'none' : '';
   });
 }
 
 function renderServeMode() {
-  document.getElementById('pipeline-summary').textContent = '';
   document.getElementById('pipeline-pause-banner').classList.remove('visible');
   document.getElementById('pipeline-list').innerHTML = `
-    <div class="serve-mode-banner">
-      <div class="serve-icon"></div>
-      <h2>Serve Mode</h2>
-      <p>The pipeline is disabled. This instance is serving the feed only.</p>
-    </div>`;
+    <div class="block"><div class="empty-state">
+      <div class="empty-icon" aria-hidden="true">◌</div>
+      <div class="empty-title">Serve-only mode</div>
+      <p>This instance runs with --serve: it shows the feed, and runs no pipeline.</p>
+    </div></div>`;
 }
 
 // Removed docs are hidden unless asked for: nothing more happens to them.
@@ -3024,25 +2944,31 @@ function renderPipelineJobs(jobs) {
     ? shown.filter(j => j.file_name.toLowerCase().includes(pipelineSearch))
     : shown;
   const sorted = sortJobs(filtered);
+  // the queue's places count across running and queued
   let rank = 1;
-  let lastGroup = -1;
-  let html = '';
-  sorted.forEach(j => {
-    const g = jobGroup(j);
-    if (g !== lastGroup && SECTION_LABELS[g]) {
-      html += `<div class="pipeline-section-label">${SECTION_LABELS[g]}</div>`;
-      lastGroup = g;
-    } else {
-      lastGroup = g;
-    }
-    const active = g <= 1;
-    html += renderJobCard(j, active ? rank++ : null);
-  });
-  document.getElementById('pipeline-list').innerHTML = html ||
-    `<div class="empty"><h2>No documents</h2><p>${pipelineSearch ? 'No documents match your filter.' : 'Upload files or add a source in Sources.'}</p></div>`;
-  document.getElementById('pipeline-summary').textContent = pipelineSearch
-    ? `${filtered.length} of ${jobs.length} docs — ${summarize(filtered)}`
-    : `${jobs.length} docs — ${summarize(jobs)}`;
+  const ranked = sorted.map(j => [j, jobGroup(j) <= 1 ? rank++ : null]);
+  const section = g => {
+    const rows = ranked.filter(([j]) => jobGroup(j) === g);
+    if (!rows.length) return '';
+    return `
+      <div class="block">
+        <div class="block-head"><div class="stats-heading">${SECTION_LABELS[g]} <span class="count">${rows.length}</span></div></div>
+        <div class="job-list">${rows.map(([j, r]) => renderJobCard(j, r)).join('')}</div>
+      </div>`;
+  };
+  const empty = pipelineSearch
+    ? ['Nothing matches', `No document's name contains "${esc(pipelineSearch)}".`]
+    : ['No documents yet', 'Upload files or add a feed in Sources; they show up here as they are read.'];
+  document.getElementById('pipeline-list').innerHTML = [0, 1, 2].map(section).join('') || `
+    <div class="block"><div class="empty-state">
+      <div class="empty-icon" aria-hidden="true">◌</div>
+      <div class="empty-title">${empty[0]}</div>
+      <p>${empty[1]}</p>
+    </div></div>`;
+  renderPipelineKpis(jobs);
+  document.getElementById('pipeline-sub').textContent = pipelineSearch
+    ? `${filtered.length} of ${jobs.length} documents in ${wsName(workspace)}`
+    : `How ${wsName(workspace)}'s documents become posts`;
 }
 
 async function loadPipeline() {
@@ -3073,7 +2999,7 @@ async function loadPipeline() {
       renderPipelineJobs(lastJobs);
     }
   } catch {
-    document.getElementById('pipeline-summary').textContent = 'Failed to load';
+    document.getElementById('pipeline-list').innerHTML = '<div class="block"><div class="empty-state"><div class="empty-title">Couldn\'t load the pipeline</div><p>It tries again in a moment.</p></div></div>';
   }
 }
 
