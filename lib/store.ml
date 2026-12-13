@@ -1860,12 +1860,23 @@ type stats = {
   docs_by_source : ((workspace_id * string) * int) list;   (* (workspace, source name) -> docs not removed *)
 }
 
-let empty_stats = {
-  doc_total = 0; doc_processing = 0; doc_done = 0; doc_failed = 0; doc_removed = 0;
-  task_pending = 0; task_running = 0; task_done = 0; task_failed = 0;
-  poi_count = 0; dweet_queued = 0; dweet_posted = 0; dweet_flagged = 0;
-  synth_count = 0; docs_by_source = [];
-}
+let empty_stats =
+  { doc_total      = 0
+  ; doc_processing = 0
+  ; doc_done       = 0
+  ; doc_failed     = 0
+  ; doc_removed    = 0
+  ; task_pending   = 0
+  ; task_running   = 0
+  ; task_done      = 0
+  ; task_failed    = 0
+  ; poi_count      = 0
+  ; dweet_queued   = 0
+  ; dweet_posted   = 0
+  ; dweet_flagged  = 0
+  ; synth_count    = 0
+  ; docs_by_source = []
+  }
 
 let docs_by_source store =
   query store
@@ -1904,24 +1915,26 @@ let get_stats store =
     sc.cnt,
     dc.removed_
   FROM dc, tc, pc, dw, sc|} in
-  let stats = query_one store sql (fun s -> {
-      doc_total      = int_col s 0;
-      doc_processing = int_col s 1;
-      doc_done       = int_col s 2;
-      doc_failed     = int_col s 3;
-      task_pending   = int_col s 4;
-      task_running   = int_col s 5;
-      task_done      = int_col s 6;
-      task_failed    = int_col s 7;
-      poi_count      = int_col s 8;
-      dweet_queued   = int_col s 9;
-      dweet_posted   = int_col s 10;
-      dweet_flagged  = int_col s 11;
-      synth_count    = int_col s 12;
-      doc_removed    = int_col s 13;
-      docs_by_source = [];
-    }) in
-  { (Option.value ~default:empty_stats stats) with docs_by_source = docs_by_source store }
+  let row s =
+    { doc_total      = int_col s 0
+    ; doc_processing = int_col s 1
+    ; doc_done       = int_col s 2
+    ; doc_failed     = int_col s 3
+    ; task_pending   = int_col s 4
+    ; task_running   = int_col s 5
+    ; task_done      = int_col s 6
+    ; task_failed    = int_col s 7
+    ; poi_count      = int_col s 8
+    ; dweet_queued   = int_col s 9
+    ; dweet_posted   = int_col s 10
+    ; dweet_flagged  = int_col s 11
+    ; synth_count    = int_col s 12
+    ; doc_removed    = int_col s 13
+    ; docs_by_source = []
+    }
+  in
+  let stats = Option.value ~default:empty_stats (query_one store sql row) in
+  { stats with docs_by_source = docs_by_source store }
 
 type leaderboard_row = {
   lb_doc_id : int;
@@ -1944,31 +1957,21 @@ let get_leaderboard store =
     GROUP BY d.id, d.file_name, t.kind
     ORDER BY COALESCE(tt.total, 0) DESC, d.id, t.kind
   |} in
-  let raw = query store sql (fun s -> (int_col s 0, text_col s 1, text_col s 2, int_col s 3)) in
-  let cur_id    = ref (-1) in
-  let cur_name  = ref "" in
-  let cur_kinds = ref [] in
-  let cur_total = ref 0 in
-  let result    = ref [] in
-  let flush () =
-    if !cur_id >= 0 then
-      result := { lb_doc_id = !cur_id; lb_name = !cur_name;
-                  lb_total  = !cur_total;
-                  lb_kinds  = List.rev !cur_kinds } :: !result
+  (* rows come doc by doc, each doc's kinds together: one leaderboard row
+     per doc, its kinds in order (a doc with no done task has one row with
+     no kind) *)
+  let add rows (doc_id, name, kind, n) =
+    let kinds = if kind = "" then [] else [ (kind, n) ] in
+    match rows with
+    | current :: rest when current.lb_doc_id = doc_id ->
+        { current with lb_kinds = current.lb_kinds @ kinds; lb_total = current.lb_total + (if kind = "" then 0 else n) }
+        :: rest
+    | _ ->
+        { lb_doc_id = doc_id; lb_name = name; lb_total = (if kind = "" then 0 else n); lb_kinds = kinds } :: rows
   in
-  List.iter (fun (doc_id, name, kind, cnt) ->
-    if doc_id <> !cur_id then begin
-      flush ();
-      cur_id := doc_id; cur_name := name;
-      cur_kinds := []; cur_total := 0
-    end;
-    if kind <> "" then begin
-      cur_kinds := (kind, cnt) :: !cur_kinds;
-      cur_total := !cur_total + cnt
-    end
-  ) raw;
-  flush ();
-  List.rev !result
+  query store sql (fun s -> (int_col s 0, text_col s 1, text_col s 2, int_col s 3))
+  |> List.fold_left add []
+  |> List.rev
 
 let get_pipeline_status store =
   (* MATERIALIZED: each CTE is computed once.  Without it SQLite re-scans
@@ -2049,28 +2052,31 @@ let get_pipeline_status store =
          (Task.sql_case ~column:"kind" ~default:7 Task.stage_priority)
     |> Str.global_replace (Str.regexp_string "@DISPLAY_CASE@")
          (Task.sql_case ~column:"kind" ~default:2 Task.display_priority) in
-  query store sql (fun stmt -> {
-      doc_id         = Sqlite3.column_int    stmt 0;
-      file_name      = Sqlite3.column_text   stmt 1;
-      doc_status     = Doc_status.of_string (Sqlite3.column_text stmt 2);
-      active_kind    = Sqlite3.column_text   stmt 3;
-      pending        = Sqlite3.column_int    stmt 4;
-      running        = Sqlite3.column_int    stmt 5;
-      done_count     = Sqlite3.column_int    stmt 6;
-      failed         = Sqlite3.column_int    stmt 7;
-      poi_count      = Sqlite3.column_int    stmt 8;
-      dweet_count    = Sqlite3.column_int    stmt 9;
-      queue_priority = Sqlite3.column_int    stmt 10;
-      pending_kinds  = (let s = Sqlite3.column_text stmt 11 in
-        (try Yojson.Basic.from_string s |> Yojson.Basic.Util.to_list
-             |> List.filter_map (fun o ->
-               let open Yojson.Basic.Util in
-               try Some (o |> member "k" |> to_string, o |> member "n" |> to_int)
-               with _ -> None)
-         with _ -> []));
-      error          = Sqlite3.column_text   stmt 12;
-      updated_at     = Sqlite3.column_double stmt 13;
-      source         = Sqlite3.column_text   stmt 14;
-      boost          = Boost.of_int (Sqlite3.column_int stmt 15);
-      workspace      = WorkspaceId (Sqlite3.column_int stmt 16);
-    })
+  let pending_kind json =
+    let open Yojson.Basic.Util in
+    try Some (json |> member "k" |> to_string, json |> member "n" |> to_int) with _ -> None
+  in
+  let pending_kinds text =
+    try Yojson.Basic.from_string text |> Yojson.Basic.Util.to_list |> List.filter_map pending_kind with _ -> []
+  in
+  let row s =
+    { doc_id         = int_col s 0
+    ; file_name      = text_col s 1
+    ; doc_status     = Doc_status.of_string (text_col s 2)
+    ; active_kind    = text_col s 3
+    ; pending        = int_col s 4
+    ; running        = int_col s 5
+    ; done_count     = int_col s 6
+    ; failed         = int_col s 7
+    ; poi_count      = int_col s 8
+    ; dweet_count    = int_col s 9
+    ; queue_priority = int_col s 10
+    ; pending_kinds  = pending_kinds (text_col s 11)
+    ; error          = text_col s 12
+    ; updated_at     = float_col s 13
+    ; source         = text_col s 14
+    ; boost          = Boost.of_int (int_col s 15)
+    ; workspace      = WorkspaceId (int_col s 16)
+    }
+  in
+  query store sql row
