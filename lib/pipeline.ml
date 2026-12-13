@@ -26,117 +26,6 @@ let list_remove_one x lst =
   in
   go [] lst
 
-(* --- Circuit breaker, one per backend URL ---
-   Closed: requests flow as usual.
-
-   After [threshold] consecutive [Llm.Unavailable] errors it opens: the
-   backend's slots are withheld for [cooldown] seconds. Then one runner gets to
-   send a probe — success closes the breaker, failure reopens it with the
-   cooldown doubled (up to [max_cooldown]).
-
-   Any reply at all (even an unparseable one) counts as the server being up. *)
-module Breaker = struct
-  type backend = {
-    mutable fails      : int;
-    mutable open_until : float option;
-    mutable cooldown   : float;
-    mutable prober     : int option;   (* runner holding the half-open probe *)
-    mutable reason     : string;
-  }
-
-  type t = {
-    backends : (string, backend) Hashtbl.t;
-    log      : string -> string -> unit;           (* url -> message *)
-    publish  : (string * string) list -> unit;     (* url -> state, for the UI *)
-  }
-
-  let threshold     = 3
-  let base_cooldown = 10.0
-  let max_cooldown  = 300.0
-
-  let create ~urls ~log ~publish =
-    let backends = Hashtbl.create 4 in
-    List.iter (fun u ->
-      if not (Hashtbl.mem backends u) then
-        Hashtbl.replace backends u
-          { fails = 0; open_until = None; cooldown = base_cooldown; prober = None; reason = "" })
-      urls;
-    let t = { backends; log; publish } in
-    t
-
-  let snapshot t =
-    Hashtbl.fold (fun url b acc ->
-      let st = match b.open_until with
-        | None -> "up"
-        | Some u ->
-          let left = u -. Unix.gettimeofday () in
-          if b.prober <> None then "probing"
-          else if left > 0. then Printf.sprintf "down, retry in %.0fs: %s" left b.reason
-          else "down, probe pending: " ^ b.reason
-      in
-      (url, st) :: acc) t.backends []
-    |> List.sort compare
-
-  let publish t = t.publish (snapshot t)
-
-  (* May [runner] send a request to [url] now?
-     [`Wait d]: ask again in [d] seconds. Once the cooldown is over, the first
-     runner to ask becomes the prober; the rest wait for its result. *)
-  let admit t url ~runner =
-    match Hashtbl.find_opt t.backends url with
-    | None -> `Go
-    | Some b ->
-      match b.open_until with
-      | None -> `Go
-      | Some u ->
-        let now = Unix.gettimeofday () in
-        if now < u then `Wait (u -. now)
-        else match b.prober with
-          | Some r when r = runner -> `Go
-          | Some _ -> `Wait 1.0
-          | None -> b.prober <- Some runner; publish t; `Go
-
-  let success t url =
-    match Hashtbl.find_opt t.backends url with
-    | None -> ()
-    | Some b ->
-      let was_open = b.open_until <> None in
-      b.fails <- 0; b.open_until <- None; b.prober <- None; b.cooldown <- base_cooldown;
-      if was_open then (t.log url "back up, resuming"; publish t)
-
-  let failure t url reason =
-    match Hashtbl.find_opt t.backends url with
-    | None -> ()
-    | Some b ->
-      b.fails <- b.fails + 1;
-      b.reason <- reason;
-      let now = Unix.gettimeofday () in
-      if b.prober <> None then begin
-        b.prober <- None;
-        b.cooldown <- Float.min max_cooldown (b.cooldown *. 2.);
-        b.open_until <- Some (now +. b.cooldown);
-        t.log url (Printf.sprintf "still down, next probe in %.0fs: %s" b.cooldown reason);
-        publish t
-      end else if b.open_until = None && b.fails >= threshold then begin
-        b.open_until <- Some (now +. b.cooldown);
-        t.log url (Printf.sprintf "down after %d failures, pausing %.0fs: %s"
-                     b.fails b.cooldown reason);
-        publish t
-      end
-
-  (* [runner] gives up its probe without sending it: let someone else probe. *)
-  let abort t url ~runner =
-    match Hashtbl.find_opt t.backends url with
-    | Some b when b.prober = Some runner -> b.prober <- None
-    | _ -> ()
-
-  (* Should [runner] hold off sending to [url]?  (open, and not its probe) *)
-  let blocked t url ~runner =
-    match Hashtbl.find_opt t.backends url with
-    | Some { open_until = Some _; prober; _ } -> prober <> Some runner
-    | _ -> false
-end
-
 let log ~log_fn doc_name kind_tag msg =
   let doc = short doc_name in
   Printf.printf "  %s  %-14s  %s\n%!" (pad36 doc) kind_tag msg;
@@ -287,224 +176,245 @@ let verify_source (s : state) (doc : doc) =
   if hash <> doc.hash then
     pending (doc.file_path ^ " no longer holds this doc's content")
 
-let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
-  let { store
-      ; fan_in_mutex
-      ; queue
-      ; on_dweet
-      ; on_synthesis
-      ; log_fn; _
-      } = s
-  in
-  let doc             = task.doc in
-  let doc_id          = task.doc_id in
-  let with_llm_slot f = match slot with
-    | Some (runner, sl) -> use_slot s ~runner sl ~doc_id f
-    | None -> failwith "LLM task dispatched to a local runner" in
-  let log             = log ~log_fn in
-  match task.kind with
-  | Task.Extract ->
-    (* only a complete text: a scan partly read goes on with its pages *)
-    (match Option.map (fun t -> (t, Generate.chunk_text t)) (Store.get_doc_text store doc.hash) with
-    | Some (text, chunks) ->
-      let total  = List.length chunks in
-      log doc.file_name "extract" (Printf.sprintf "cache hit — %s, %d chunks"
-        (fmt_size (String.length text)) total);
-      enqueue_many store queue doc doc_id (compile_kinds chunks)
-    | None ->
-      let enqueue_compile text method_label =
-        let chunks = Generate.chunk_text text in
-        let total  = List.length chunks in
-        log doc.file_name "extract" (Printf.sprintf "%s — %s, %d chunks"
-          method_label (fmt_size (String.length text)) total);
-        enqueue_many store queue doc doc_id (compile_kinds chunks)
-      in
-      verify_source s doc;
-      if Ocr.looks_like_text doc.file_path then begin
-        log doc.file_name "extract" "reading text file...";
-        let text = Ocr.read_file_text ~env doc.file_path in
-        if Ocr.nonws text >= Ocr.min_nonws then begin
-          Store.save_doc_text store doc.hash text "plaintext";
-          enqueue_compile text "text file"
-        end else
-          (* nothing to compile: say so, with what little there is *)
-          raise (Unusable_output (Printf.sprintf "too little text (%d characters, %d needed): %s"
-                   (Ocr.nonws text) Ocr.min_nonws
-                   (Util.clip 200 (String.concat " " (String.split_on_char '\n' (String.trim text))))))
-      end else begin
-        log doc.file_name "extract" "reading text...";
-        let work_dir = Ocr.make_work_dir ~data_dir:cfg.data_dir doc.hash in
-        let text = Ocr.extract_text ~env ~pdf_path:doc.file_path ~out_dir:work_dir in
-        if Ocr.nonws text >= Ocr.min_nonws then begin
-          Store.save_doc_text store doc.hash text "native";
-          enqueue_compile text "text PDF"
-        end else begin
-          log doc.file_name "extract" "scanned PDF — needs vision OCR";
-          enqueue store queue doc doc_id Task.Render
-        end
-      end)
+(* What every task's step needs: the environment, the state, the task's doc,
+   and a way to run on its LLM slot. *)
+type job = {
+  env      : Eio_unix.Stdenv.base;
+  cfg      : Types.config;
+  s        : state;
+  doc      : doc;
+  doc_id   : int;
+  with_llm : 'a. (Types.llm_backend -> 'a) -> 'a;
+  log      : string -> string -> unit;   (* tag, message: about the job's doc *)
+}
 
-  | Task.Render ->
-    (* Only counts the pages: each OcrPage task renders its own page right
-       before OCR and deletes the image after, so a book waiting for OCR
-       holds no page images, only its PDF. *)
-    verify_source s doc;
-    let n = Ocr.page_count ~env ~pdf_path:doc.file_path in
-    log doc.file_name "render" (Printf.sprintf "%d pages to OCR" n);
-    enqueue_many store queue doc doc_id
-      (List.init n (fun i -> Task.OcrPage { page_n = i + 1 }))
+let fail_with = function
+  | Ok v -> v
+  | Error e -> failwith e
 
-  | Task.OcrPage { page_n } ->
-    let ocr_total () = Store.count_kind_tasks store doc_id Task.Name.ocr_page in
-    log doc.file_name "ocr" (Printf.sprintf "page %d/%d" page_n (ocr_total ()));
-    (* The page is rendered from the doc's PDF (checked to still hold this
-       doc's content: hashing costs far less than the OCR call) before an
-       LLM slot is taken, and its image deleted whatever the outcome. *)
-    verify_source s doc;
-    let page_path = Ocr.render_page ~env
-                      ~pdf_path: doc.file_path
-                      ~out_dir:  (Ocr.make_work_dir
-                      ~data_dir: cfg.data_dir doc.hash) ~page_n
-    in
-    let page_text =
-      (* A failed page raises (-> retry / dead-letter) instead of being saved as
-         "" forever. *)
-      Fun.protect ~finally:(fun () -> try Sys.remove page_path with Sys_error _ -> ())
-        (fun () ->
-          with_llm_slot (fun slot ->
-            match Ocr.ocr_page ~env ~cfg ~backend:slot ~page_n page_path with
-            | Error e -> failwith e
-            | Ok text -> text))
-    in
-    Store.save_page_text store doc_id page_n page_text |> ignore;
-    (* Compiling doesn't wait for the whole doc: a chunk is queued as soon as
-       the pages read from page 1 on settle it, so a long scan yields posts
-       while it is still being read.  When the last page is in, the text is
-       stored and the remaining chunks queued. Checked on every run, not only
-       when this page was new: a retried last page must reach the end
-       again. *)
-    with_mutex fan_in_mutex (fun () ->
-      if not (Store.has_doc_text store doc.hash) then begin
-        let pages = Store.leading_pages store doc_id in
-        let text  = Store.join_pages pages in
-        let next  = Store.next_chunk_idx store doc_id in
-        let enqueue_chunks chunks =
-          if List.length chunks > next then begin
-            log doc.file_name "ocr" (Printf.sprintf "pages 1-%d read: chunks %d-%d queued"
-              (List.length pages) (next + 1) (List.length chunks));
-            enqueue_many store queue doc doc_id (compile_kinds ~from:next chunks)
-          end
-        in
-        (* Whether the OCR model can read the scans is judged once, on the
-           pages read when the first chunk is due.  After that the doc's
-           POIs come from these pages, so they are never thrown away. *)
-        let readable = next > 0 || ocr_readable pages in
-        if List.length pages = ocr_total () then begin
-          if not readable then begin
-            let reason = Printf.sprintf
-              "OCR found text on too few of %d pages; the scans are unreadable \
-               to the OCR model — retry OCRs every page again" (List.length pages) in
-            Store.reset_ocr_as_failed store doc_id ~error:reason;
-            raise (Unusable_output reason)
-          end;
-          Store.save_doc_text store doc.hash text "vision";
-          let chunks = Generate.chunk_text text in
-          log doc.file_name "ocr" (Printf.sprintf "complete — %s, %d chunks"
-            (fmt_size (String.length text)) (List.length chunks));
-          enqueue_chunks chunks
-        end
-        else if readable then enqueue_chunks (Generate.settled_chunks text)
-      end)
+(* Compile tasks for the text's chunks, logged as found by [how]. *)
+let enqueue_compile (j : job) text how =
+  let chunks = Generate.chunk_text text in
+  j.log "extract" (Printf.sprintf "%s — %s, %d chunks" how (fmt_size (String.length text)) (List.length chunks));
+  enqueue_many j.s.store j.s.queue j.doc j.doc_id (compile_kinds chunks)
 
-  | Task.CompileChunk { chunk_idx } ->
-    (match doc_text_chunks s ~doc_id doc.hash with
-    | None -> failwith (Printf.sprintf "no text for doc %s" doc.file_name)
-    | Some (full_text, chunks, complete) ->
-    let label = Printf.sprintf "chunk %d/%d%s" (chunk_idx + 1) (List.length chunks)
-        (if complete then "" else " so far") in
-    log doc.file_name "compile" label;
-    (match List.nth_opt chunks chunk_idx with
-    | None ->
-      failwith (Printf.sprintf "chunk %d out of range (have %d)" chunk_idx (List.length chunks))
-    | Some chunk ->
-      with_llm_slot (fun slot ->
-        let corrections = Store.get_chunk_corrections store doc_id chunk_idx in
-        let lang        = Generate.detect_lang full_text in
-        Store.set_doc_lang store doc_id lang;
-        let out_lang    = resolve_lang cfg lang in
-        let pois =
-          match Generate.compile_chunk ~env ~cfg ~backend:slot ~corrections ~lang:out_lang chunk with
-          | Error e -> failwith e
-          | Ok pois -> pois
-        in
-        log doc.file_name "compile" (Printf.sprintf "%s → %d POIs" label (List.length pois));
-        List.iter (fun (p : poi) ->
-          match Store.insert_poi_merge store doc_id chunk_idx p with
-          | None        -> ()
-          | Some poi_id -> enqueue store queue doc doc_id (Task.GenerateDweet { poi_id })
-        ) pois)))
+(* A text file: its text, if there's enough of it. *)
+let extract_text_file (j : job) =
+  j.log "extract" "reading text file...";
+  let text = Ocr.read_file_text ~env:j.env j.doc.file_path in
+  let one_line = String.concat " " (String.split_on_char '\n' (String.trim text)) in
+  if Ocr.nonws text >= Ocr.min_nonws then begin
+    Store.save_doc_text j.s.store j.doc.hash text "plaintext";
+    enqueue_compile j text "text file"
+  end
+  else
+    (* nothing to compile: say so, with what little there is *)
+    raise
+      (Unusable_output
+         (Printf.sprintf "too little text (%d characters, %d needed): %s"
+            (Ocr.nonws text) Ocr.min_nonws (Util.clip 200 one_line)))
 
-  | Task.GenerateDweet { poi_id } ->
-    (match Store.get_poi_by_id store poi_id with
-    | None -> failwith (Printf.sprintf "poi %d not found" poi_id)
-    | Some poi ->
-      let preview = Util.clip 50 poi.fact in
-      log doc.file_name "generate" (Printf.sprintf "poi %d  \"%s\"" poi_id preview);
-      with_llm_slot (fun slot ->
-        let out_lang = resolve_lang cfg (Store.get_doc_lang store task.doc_id) in
-        match Generate.generate_dweet ~env ~cfg
-                ~backend:    slot
-                ~source_doc: doc.file_name
-                ~lang:       out_lang poi with
-        | Error e -> failwith e
-        | Ok d ->
-          let d' = Store.insert_dweet store ~poi_id ~doc_id d in
-          on_dweet d'))
+(* A PDF: its text layer, or, for a scan, OCR. *)
+let extract_pdf (j : job) =
+  j.log "extract" "reading text...";
+  let work_dir = Ocr.make_work_dir ~data_dir:j.cfg.data_dir j.doc.hash in
+  let text = Ocr.extract_text ~env:j.env ~pdf_path:j.doc.file_path ~out_dir:work_dir in
+  if Ocr.nonws text >= Ocr.min_nonws then begin
+    Store.save_doc_text j.s.store j.doc.hash text "native";
+    enqueue_compile j text "text PDF"
+  end
+  else begin
+    j.log "extract" "scanned PDF — needs vision OCR";
+    enqueue j.s.store j.s.queue j.doc j.doc_id Task.Render
+  end
 
-  | Task.Synthesize { poi_id } ->
-    let companion_ids = Store.find_same_doc_companions store poi_id ~limit:6 in
-    let all_ids = poi_id :: companion_ids in
-    (* checked before loading any source text: a discard costs one query *)
-    match Store.max_synthesis_overlap store all_ids with
-    | Some (other, shared)
-      when float shared >= synthesis_max_overlap *. float (List.length all_ids) ->
-      Store.mark_poi_synthesized store poi_id;
-      log doc.file_name "synthesize"
-        (Printf.sprintf "poi %d — discarded: shares %d of %d POIs with synthesis %d"
-           poi_id shared (List.length all_ids) other)
-    | _ ->
-    let id_sources = List.filter_map (fun id ->
-      match Store.get_poi_chunk store id with
-      | None -> None
-      | Some (p, chunk, name, src_doc_id) -> Some (id, p, chunk, (name, src_doc_id))
-    ) all_ids in
-    if List.length id_sources < 2 then
-      log doc.file_name "synthesize"
-        (Printf.sprintf "poi %d — not enough source POIs (%d), skipping"
-           poi_id (List.length id_sources))
-    else begin
-      let sources     = List.map (fun (_, p, c, (n, _)) -> (p, c, n)) id_sources in
-      let source_ids  = List.map (fun (id, _, _, _) -> id) id_sources in
-      let unique_docs = List.map (fun (_, _, _, d) -> d) id_sources
-                        |> List.sort_uniq compare in
-      log doc.file_name "synthesize"
-        (Printf.sprintf "poi %d × %d sources / %d docs"
-           poi_id (List.length sources) (List.length unique_docs));
-      with_llm_slot (fun slot ->
-        let out_lang = resolve_lang cfg (Store.get_doc_lang store doc_id) in
-        match Generate.generate_synthesis ~env ~cfg
-                ~backend: slot
-                ~lang:    out_lang sources with
-        | Error reason -> failwith reason
-        | Ok s ->
-          let s' = Store.insert_synthesis store
-            ~source_pois:    source_ids
-            ~source_doc_ids: (List.map snd unique_docs)
-            ~source_docs:    (List.map fst unique_docs) s in
-          Store.mark_pois_synthesized store source_ids;
-          on_synthesis s';
-          log doc.file_name "synthesize" (Printf.sprintf "saved synthesis %d" s'.Types.id))
+(* only a complete text: a scan partly read goes on with its pages *)
+let extract (j : job) =
+  match Store.get_doc_text j.s.store j.doc.hash with
+  | Some text ->
+      enqueue_compile j text "cache hit"
+  | None ->
+      verify_source j.s j.doc;
+      if Ocr.looks_like_text j.doc.file_path then extract_text_file j else extract_pdf j
+
+(* Only counts the pages: each OcrPage task renders its own page right
+   before OCR and deletes the image after, so a book waiting for OCR holds
+   no page images, only its PDF. *)
+let render (j : job) =
+  verify_source j.s j.doc;
+  let pages = Ocr.page_count ~env:j.env ~pdf_path:j.doc.file_path in
+  j.log "render" (Printf.sprintf "%d pages to OCR" pages);
+  enqueue_many j.s.store j.s.queue j.doc j.doc_id (List.init pages (fun i -> Task.OcrPage { page_n = i + 1 }))
+
+(* The page is rendered from the doc's PDF (checked to still hold this doc's
+   content: hashing costs far less than the OCR call) before an LLM slot is
+   taken, and its image deleted whatever the outcome.  A failed page raises
+   (-> retry / dead-letter) instead of being saved as "" forever. *)
+let read_page (j : job) page_n =
+  verify_source j.s j.doc;
+  let out_dir = Ocr.make_work_dir ~data_dir:j.cfg.data_dir j.doc.hash in
+  let page_path = Ocr.render_page ~env:j.env ~pdf_path:j.doc.file_path ~out_dir ~page_n in
+  let ocr backend = fail_with (Ocr.ocr_page ~env:j.env ~cfg:j.cfg ~backend ~page_n page_path) in
+  Fun.protect ~finally:(fun () -> try Sys.remove page_path with Sys_error _ -> ()) (fun () -> j.with_llm ocr)
+
+(* After a page is read.  Compiling doesn't wait for the whole doc: a chunk
+   is queued as soon as the pages read from page 1 on settle it, so a long
+   scan yields posts while it is still being read.  When the last page is
+   in, the text is stored and the remaining chunks queued.  Checked on every
+   run, not only when this page was new: a retried last page must reach the
+   end again. *)
+let after_page (j : job) ~ocr_total =
+  let store = j.s.store in
+  let pages = Store.leading_pages store j.doc_id in
+  let text = Store.join_pages pages in
+  let next = Store.next_chunk_idx store j.doc_id in
+  let read = List.length pages in
+  let enqueue_chunks chunks =
+    if List.length chunks > next then begin
+      j.log "ocr" (Printf.sprintf "pages 1-%d read: chunks %d-%d queued" read (next + 1) (List.length chunks));
+      enqueue_many store j.s.queue j.doc j.doc_id (compile_kinds ~from:next chunks)
     end
+  in
+  (* Whether the OCR model can read the scans is judged once, on the pages
+     read when the first chunk is due.  After that the doc's POIs come from
+     these pages, so they are never thrown away. *)
+  let readable = next > 0 || ocr_readable pages in
+  let unreadable () =
+    let reason =
+      Printf.sprintf
+        "OCR found text on too few of %d pages; the scans are unreadable to the OCR model — retry OCRs every page again"
+        read
+    in
+    Store.reset_ocr_as_failed store j.doc_id ~error:reason;
+    raise (Unusable_output reason)
+  in
+  let complete () =
+    let chunks = Generate.chunk_text text in
+    Store.save_doc_text store j.doc.hash text "vision";
+    j.log "ocr" (Printf.sprintf "complete — %s, %d chunks" (fmt_size (String.length text)) (List.length chunks));
+    enqueue_chunks chunks
+  in
+  if read = ocr_total then (if readable then complete () else unreadable ())
+  else if readable then enqueue_chunks (Generate.settled_chunks text)
+
+let ocr_page (j : job) page_n =
+  let ocr_total () = Store.count_kind_tasks j.s.store j.doc_id Task.Name.ocr_page in
+  j.log "ocr" (Printf.sprintf "page %d/%d" page_n (ocr_total ()));
+  let text = read_page j page_n in
+  ignore (Store.save_page_text j.s.store j.doc_id page_n text);
+  with_mutex j.s.fan_in_mutex (fun () ->
+    if not (Store.has_doc_text j.s.store j.doc.hash) then after_page j ~ocr_total:(ocr_total ()))
+
+let compile (j : job) chunk_idx =
+  let store = j.s.store in
+  let full_text, chunks, complete =
+    match doc_text_chunks j.s ~doc_id:j.doc_id j.doc.hash with
+    | Some found -> found
+    | None -> failwith (Printf.sprintf "no text for doc %s" j.doc.file_name)
+  in
+  let label = Printf.sprintf "chunk %d/%d%s" (chunk_idx + 1) (List.length chunks) (if complete then "" else " so far") in
+  j.log "compile" label;
+  let chunk =
+    match List.nth_opt chunks chunk_idx with
+    | Some chunk -> chunk
+    | None -> failwith (Printf.sprintf "chunk %d out of range (have %d)" chunk_idx (List.length chunks))
+  in
+  let add_poi (p : poi) =
+    match Store.insert_poi_merge store j.doc_id chunk_idx p with
+    | Some poi_id -> enqueue store j.s.queue j.doc j.doc_id (Task.GenerateDweet { poi_id })
+    | None -> ()
+  in
+  let run backend =
+    let corrections = Store.get_chunk_corrections store j.doc_id chunk_idx in
+    let lang = Generate.detect_lang full_text in
+    Store.set_doc_lang store j.doc_id lang;
+    let lang = resolve_lang j.cfg lang in
+    let pois = fail_with (Generate.compile_chunk ~env:j.env ~cfg:j.cfg ~backend ~corrections ~lang chunk) in
+    j.log "compile" (Printf.sprintf "%s → %d POIs" label (List.length pois));
+    List.iter add_poi pois
+  in
+  j.with_llm run
+
+let generate (j : job) poi_id =
+  let store = j.s.store in
+  let poi =
+    match Store.get_poi_by_id store poi_id with
+    | Some poi -> poi
+    | None -> failwith (Printf.sprintf "poi %d not found" poi_id)
+  in
+  let run backend =
+    let lang = resolve_lang j.cfg (Store.get_doc_lang store j.doc_id) in
+    let dweet = fail_with (Generate.generate_dweet ~env:j.env ~cfg:j.cfg ~backend ~source_doc:j.doc.file_name ~lang poi) in
+    j.s.on_dweet (Store.insert_dweet store ~poi_id ~doc_id:j.doc_id dweet)
+  in
+  j.log "generate" (Printf.sprintf "poi %d  \"%s\"" poi_id (Util.clip 50 poi.fact));
+  j.with_llm run
+
+(* A synthesis of a POI with others of its doc's neighbours — unless one
+   already shares most of them. *)
+let synthesize (j : job) poi_id =
+  let store = j.s.store in
+  let all_ids = poi_id :: Store.find_same_doc_companions store poi_id ~limit:6 in
+  let synthesize_from sources =
+    let source_ids = List.map (fun (id, _, _, _) -> id) sources in
+    let docs = sources |> List.map (fun (_, _, _, doc) -> doc) |> List.sort_uniq compare in
+    let run backend =
+      let lang = resolve_lang j.cfg (Store.get_doc_lang store j.doc_id) in
+      let inputs = List.map (fun (_, poi, chunk, (name, _)) -> (poi, chunk, name)) sources in
+      let synthesis = fail_with (Generate.generate_synthesis ~env:j.env ~cfg:j.cfg ~backend ~lang inputs) in
+      let saved =
+        Store.insert_synthesis store ~source_pois:source_ids ~source_doc_ids:(List.map snd docs)
+          ~source_docs:(List.map fst docs) synthesis
+      in
+      Store.mark_pois_synthesized store source_ids;
+      j.s.on_synthesis saved;
+      j.log "synthesize" (Printf.sprintf "saved synthesis %d" saved.Types.id)
+    in
+    j.log "synthesize" (Printf.sprintf "poi %d × %d sources / %d docs" poi_id (List.length sources) (List.length docs));
+    j.with_llm run
+  in
+  (* the POIs with their chunks, loaded only when they will be used *)
+  let load_sources () =
+    all_ids
+    |> List.filter_map (fun id ->
+           Store.get_poi_chunk store id
+           |> Option.map (fun (poi, chunk, name, doc_id) -> (id, poi, chunk, (name, doc_id))))
+  in
+  (* checked before loading any source text: a discard costs one query *)
+  match Store.max_synthesis_overlap store all_ids with
+  | Some (other, shared) when float shared >= synthesis_max_overlap *. float (List.length all_ids) ->
+      Store.mark_poi_synthesized store poi_id;
+      j.log "synthesize"
+        (Printf.sprintf "poi %d — discarded: shares %d of %d POIs with synthesis %d" poi_id shared (List.length all_ids) other)
+  | _ ->
+      (match load_sources () with
+       | sources when List.length sources < 2 ->
+           j.log "synthesize" (Printf.sprintf "poi %d — not enough source POIs (%d), skipping" poi_id (List.length sources))
+       | sources -> synthesize_from sources)
+
+let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
+  let with_llm f =
+    match slot with
+    | Some (runner, backend) -> use_slot s ~runner backend ~doc_id:task.doc_id f
+    | None -> failwith "LLM task dispatched to a local runner"
+  in
+  let job =
+    { env
+    ; cfg
+    ; s
+    ; doc      = task.doc
+    ; doc_id   = task.doc_id
+    ; with_llm
+    ; log      = log ~log_fn:s.log_fn task.doc.file_name
+    }
+  in
+  match task.kind with
+  | Task.Extract -> extract job
+  | Task.Render -> render job
+  | Task.OcrPage { page_n } -> ocr_page job page_n
+  | Task.CompileChunk { chunk_idx } -> compile job chunk_idx
+  | Task.GenerateDweet { poi_id } -> generate job poi_id
+  | Task.Synthesize { poi_id } -> synthesize job poi_id
 
 (* --- Worker fiber: pop -> execute -> mark done -> check completion --- *)
 
