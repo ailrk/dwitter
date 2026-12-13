@@ -2563,11 +2563,18 @@ function renderPresets() {
     </button>`).join('');
 }
 
-// A preset's instructions in place of the ones shown; unsaved edits are
-// asked about first.
+// The instructions shown equal [t]'s.
+const tplShows = t => TPL_FIELDS.every(f => tplValue(f).trim() === t[f].trim());
+
+// A preset's instructions in place of the ones shown.  Asked first only
+// when that would lose typing: text that is neither what is saved nor the
+// preset picked.
 async function choosePreset(id) {
   const p = tpl.presets.find(p => p.id === id);
-  if (tplDirty()) {
+  const picked = tpl.presets.find(p => p.id === tplDraft().preset);
+  if (id === picked?.id && tplShows(p)) return;   // already shown as it is
+  const typed = !tplShows(tpl) && !(picked && tplShows(picked));
+  if (typed) {
     const ok = await openModal({
       title: `Start from ${p.name}?`,
       body: 'Its instructions replace the ones shown here. Nothing changes until you save.',
