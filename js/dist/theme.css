@@ -1,16 +1,17 @@
 /* Shared design tokens and feed / UI primitives for dwitter. */
 :root {
-  --paper: #f7f4ef;
-  --paper-2: #f1ede7;
-  --paper-elev: #fbf8f2;   /* cards: a warmer cream than the page, not white */
-  --field: #f3eee6;        /* input fields sit sunk into a card */
-  --field-off: #e9e3d9;    /* a field that can't be used now */
-  --card-line: #e2dbcf;
-  --card-shadow: 0 1px 2px rgba(74, 58, 36, 0.06), 0 2px 8px rgba(74, 58, 36, 0.04);
-  --paper-tint: #ede8df;
-  --line: #ddd8d0;
-  --line-soft: #ece8e1;
-  --line-ctrl: #ccc8c0;
+  color-scheme: light dark;   /* we draw both: browsers needn't darken us */
+  --paper: #f8f7f4;
+  --paper-2: #f1efeb;
+  --paper-elev: #fdfcfa;   /* cards: just above the page, a touch warm of white */
+  --field: #f4f2ee;        /* input fields sit sunk into a card */
+  --field-off: #eae7e2;    /* a field that can't be used now */
+  --card-line: #e3e0da;
+  --card-shadow: 0 1px 2px rgba(40, 34, 26, 0.05), 0 2px 8px rgba(40, 34, 26, 0.035);
+  --paper-tint: #ece9e4;
+  --line: #dedbd5;
+  --line-soft: #eceae5;
+  --line-ctrl: #cdcac4;
   --ink: #1a1a1a;
   --ink-2: #333333;
   --muted: #6b645b;
@@ -36,7 +37,7 @@
   --tip-bg: #3a3028;
   --tip-ink: #f0ebe3;
   --progress-fill: #b8aa96;
-  --header-bg: rgba(247, 244, 239, 0.92);
+  --header-bg: rgba(248, 247, 244, 0.92);
   --shadow: 0 8px 24px rgba(26, 26, 26, 0.10);
   /* one scale for corners, control heights and motion */
   --radius-sm: 6px;
