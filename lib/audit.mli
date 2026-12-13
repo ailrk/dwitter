@@ -11,15 +11,16 @@ type outcome = Done | Refused | Failed
    [workspace] (None: the instance).  One that can't be written is said so
    on stderr; what it records goes ahead. *)
 val record :
-  Store.t -> ?who:who -> ?actor:string -> ?workspace:workspace_id -> action:string ->
+  Store.t -> ?who:who -> ?actor:string -> ?workspace:workspace_id -> activity:Activity.t ->
   ?target:string -> ?detail:string -> outcome -> unit
 
-(* A change made by an HTTP request, from what it was answered with
+(* A change made by an HTTP request, as [activity] (Activity.logged_request
+   says which are), from what it was answered with
    (Http_server.answered): 2xx/3xx done, 401/403 refused, else failed, with
    the error's message.  What it was about: the query, the body's [fields]
    that name things (never a password), or [text] (a flag's, a feed's). *)
 val record_request :
-  Store.t -> who:who option -> req:Http_server.request -> fields:(string * string) list ->
+  Store.t -> who:who option -> activity:Activity.t -> req:Http_server.request -> fields:(string * string) list ->
   text:string option -> subject:workspace_id option -> (int * string) option -> unit
 
 (* [about w]: the request being handled is about workspace [w]. *)

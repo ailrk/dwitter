@@ -119,12 +119,12 @@ let handle_login ~env (c : ctx) flow (req : Http_server.request) =
   let clock = Eio.Stdenv.clock env in
   match Auth.login ~clock c.auth ~name ~password:(field f "password") with
   | Ok w ->
-      record c ~who:w ~action:"sign in" Audit.Done;
+      record c ~who:w ~activity:Activity.sign_in Audit.Done;
       with_session c flow req w
   | Error `No_users ->
       Http_server.write_redirect flow "/setup"
   | Error `Wrong ->
-      record c ~actor:name ~action:"sign in" ~detail:"wrong name or password" Audit.Refused;
+      record c ~actor:name ~activity:Activity.sign_in ~detail:"wrong name or password" Audit.Refused;
       redirect_error flow "/login" "Wrong name or password."
 
 let handle_setup ~env (c : ctx) flow (req : Http_server.request) =
@@ -134,10 +134,10 @@ let handle_setup ~env (c : ctx) flow (req : Http_server.request) =
   let code = String.trim (field f "code") in
   match Auth.setup ~clock c.auth ~code ~name ~password:(field f "password") ~confirm:(field f "confirm") with
   | Ok w ->
-      record c ~who:w ~action:"set up the instance" Audit.Done;
+      record c ~who:w ~activity:Activity.set_up Audit.Done;
       with_session c flow req w
   | Error e ->
-      record c ~actor:name ~action:"set up the instance" ~detail:e Audit.Refused;
+      record c ~actor:name ~activity:Activity.set_up ~detail:e Audit.Refused;
       redirect_error flow "/setup" e
 
 (* POST /api/invite: an invite link's form creates the account. *)
@@ -147,10 +147,10 @@ let handle_accept_invite (c : ctx) flow (req : Http_server.request) =
   let name = String.trim (field f "name") in
   match Auth.accept_invite c.auth ~token ~name ~password:(field f "password") ~confirm:(field f "confirm") with
   | Ok w ->
-      record c ~who:w ~action:"accept an invite" Audit.Done;
+      record c ~who:w ~activity:Activity.accept_invite Audit.Done;
       with_session c flow req w
   | Error e ->
-      record c ~actor:name ~action:"accept an invite" ~detail:e Audit.Refused;
+      record c ~actor:name ~activity:Activity.accept_invite ~detail:e Audit.Refused;
       redirect_error flow ("/invite?token=" ^ Util.url_encode token) e
 
 let handle_logout (auth : Auth.t) flow (req : Http_server.request) =
@@ -1068,6 +1068,7 @@ let handle_audit (c : ctx) flow (req : Http_server.request) (actor : who) =
        ; ("at", `Float e.au_at)
        ; ("actor", `String e.au_actor)
        ; ("action", `String e.au_action)
+       ; ("label", `String (Activity.label e.au_action))
        ; ("target", `String e.au_target)
        ; ("outcome", `String e.au_outcome)
        ; ("detail", `String e.au_detail)
@@ -1081,7 +1082,7 @@ let handle_audit (c : ctx) flow (req : Http_server.request) (actor : who) =
       | `All -> None
     in
     let target = Printf.sprintf "%d entries" (List.length entries) in
-    record c ~who:actor ?workspace ~action:"export the audit log" ~target Audit.Done;
+    record c ~who:actor ?workspace ~activity:Activity.export_audit ~target Audit.Done;
     Http_server.write_response flow 200 (Audit.csv entries)
       ~headers:
         [ ("Content-Type", "text/csv; charset=utf-8")
@@ -1293,34 +1294,29 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "GET",  path                -> handle_static       ~env ~web_dir:c.web_dir flow path
   | _,      _                   -> Http_server.write_response flow 405 "Method Not Allowed"
   in
-  (* Every change — any request but a GET — goes in the audit log with how
-     it went; signing in, setting up and accepting an invite record their
-     own (they answer with a redirect either way). *)
-  let audited =
-    req.meth <> "GET"
-    && not (List.mem req.path [ "/api/login"; "/api/setup"; "/api/invite" ])
-  in
-  let record answer subject =
+  (* A change goes in the audit log with how it went, unless Activity says
+     it's routine or logged by its handler. *)
+  let record activity answer subject =
     let fields = if req.meth = "POST" then json_fields req else [] in
     let text =
       if List.mem req.path [ "/api/flag"; "/api/sources/feed" ] then Some (String.trim (req.body ()))
       else None
     in
-    Audit.record_request c.store ~who ~req ~subject ~fields ~text answer
+    Audit.record_request c.store ~who ~activity ~req ~subject ~fields ~text answer
   in
-  if not audited then dispatch ()
-  else begin
+  match Activity.logged_request ~meth:req.meth ~path:req.path with
+  | None -> dispatch ()
+  | Some activity ->
     let outcome = ref (None, None) in
     let run () = outcome := Audit.with_subject (fun () -> Http_server.answered dispatch) in
     (* reading the body to describe the change can fail (the client went
        away); nothing may escape a [finally] *)
     let record_safely () =
       let answer, subject = !outcome in
-      try record answer subject with
+      try record activity answer subject with
       | e -> Printf.eprintf "audit: %s %s not recorded: %s\n%!" req.meth req.path (Printexc.to_string e)
     in
     Fun.protect run ~finally:record_safely
-  end
 
 (* A failing handler answers 500 with a JSON error instead of dropping the
    connection, so API clients can tell a server error from a network one.

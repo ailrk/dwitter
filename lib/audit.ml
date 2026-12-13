@@ -11,7 +11,7 @@ let outcome_name = function
 
 (* An entry that can't be written is said so on stderr, and what it
    records still happens: a broken log doesn't lock everyone out. *)
-let record store ?(who : who option) ?(actor = "") ?workspace ~action ?(target = "") ?(detail = "") outcome =
+let record store ?(who : who option) ?(actor = "") ?workspace ~(activity : Activity.t) ?(target = "") ?(detail = "") outcome =
   let au_actor =
     match who with
     | Some w -> w.name
@@ -31,7 +31,7 @@ let record store ?(who : who option) ?(actor = "") ?workspace ~action ?(target =
     ; au_actor
     ; au_actor_id  = Option.bind who (fun w -> w.account)
     ; au_workspace = Option.map workspace_info workspace
-    ; au_action    = action
+    ; au_action    = activity.action
     ; au_target    = target
     ; au_outcome   = outcome_name outcome
     ; au_detail    = detail
@@ -39,7 +39,7 @@ let record store ?(who : who option) ?(actor = "") ?workspace ~action ?(target =
   in
   try Store.add_audit store entry with
   | Sqlite3.Error e | Failure e ->
-      Printf.eprintf "audit: not recorded (%s by %S): %s\n%!" action au_actor e
+      Printf.eprintf "audit: not recorded (%s by %S): %s\n%!" activity.action au_actor e
 
 (* the fields of a request body that name what a change is about *)
 let naming =
@@ -70,7 +70,7 @@ let outcome_of answer =
   | None ->
       (Failed, "no answer (an internal error)")
 
-let record_request store ~who ~(req : Http_server.request) ~fields ~text ~subject answer =
+let record_request store ~who ~activity ~(req : Http_server.request) ~fields ~text ~subject answer =
   let target =
     let kv (k, v) = k ^ "=" ^ v in
     let query_kvs =
@@ -86,8 +86,7 @@ let record_request store ~who ~(req : Http_server.request) ~fields ~text ~subjec
     String.concat " " (query_kvs @ field_kvs @ Option.to_list text)
   in
   let outcome, detail = outcome_of answer in
-  let action = req.meth ^ " " ^ req.path in
-  record store ?who ?workspace:subject ~action ~target:(Util.utf8_prefix target 500) ~detail outcome
+  record store ?who ?workspace:subject ~activity ~target:(Util.utf8_prefix target 500) ~detail outcome
 
 (* fiber-local, like Http_server.answered: each request sees its own *)
 let subject_key : workspace_id option ref Eio.Fiber.key = Eio.Fiber.create_key ()
@@ -119,13 +118,14 @@ let csv entries =
       ; e.au_actor
       ; workspace_str e.au_workspace
       ; e.au_action
+      ; Activity.label e.au_action
       ; e.au_target
       ; e.au_outcome
       ; e.au_detail
       ]
   in
   let header =
-    row [ "id"; "at"; "actor"; "workspace"; "action"; "target"; "outcome"; "detail" ]
+    row [ "id"; "at"; "actor"; "workspace"; "action"; "label"; "target"; "outcome"; "detail" ]
   in
   let body = entries |> List.map entry_row |> String.concat "" in
   header ^ body

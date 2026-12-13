@@ -689,7 +689,7 @@ let audit_tests = [
     (* as on a database the audit table was never added to *)
     ignore (Sqlite3.exec st.db "DROP TABLE audit");
     check Alcotest.bool "no exception" true
-      (match Audit.record st ~actor:"ann" ~action:"sign in" Audit.Done with () -> true | exception _ -> false)));
+      (match Audit.record st ~actor:"ann" ~activity:Activity.sign_in Audit.Done with () -> true | exception _ -> false)));
 ]
 
 let delivery_tests = [
@@ -1404,7 +1404,7 @@ let access_tests env ~port = [
         expect "internal: not an account manager" 403 as_amy "/api/feed";
         expect "internal: not another workspace's bot" 403 as_bot "/api/feed?workspace=1"));
 
-  case "the audit log: every change and sign-in, how it went, no passwords; who reads it" (fun () ->
+  case "the audit log: every change and sign-in (not routine work), how it went, no passwords; who reads it" (fun () ->
     with_router env ~port (fun { st; item2; as_owner; as_amy; as_bob; as_cy; anyone; status; get; _ } ->
       let two = WorkspaceId 2 in
       ignore (status ~meth:"POST" ~body:"name=bob&password=nope" anyone "/api/login");
@@ -1412,6 +1412,7 @@ let access_tests env ~port = [
       ignore (status ~meth:"POST" ~body:"wrong" as_bob (Printf.sprintf "/api/flag?id=%d" item2));
       ignore (status ~meth:"POST" ~body:{|{"id":2,"visibility":"internal"}|} as_cy "/api/workspaces/visibility");
       ignore (status ~meth:"POST" anyone "/api/pause");
+      ignore (status ~meth:"POST" as_owner "/api/bump?id=1");
       (* an entry is written once its answer is sent: one more round trip, so
          the last one is in *)
       ignore (status anyone "/api/me");
@@ -1432,6 +1433,9 @@ let access_tests env ~port = [
       check Alcotest.(pair string string) "visibility changed in 2" ("ok", "id=2 visibility=internal") (e.au_outcome, e.au_target);
       check Alcotest.(option string) "with the workspace's name" (Some "w2") (Option.map snd e.au_workspace);
       check Alcotest.string "pausing, not signed in" "refused" (one "POST /api/pause").au_outcome;
+      check Alcotest.int "a bump is routine: not logged" 0 (List.length (find "POST /api/bump"));
+      check Alcotest.bool "entries come with what a person reads" true
+        (Util.contains (get as_owner "/api/audit?workspace=all") {|"label":"Added an account"|});
       (* who reads it: a workspace's managers its own, the owner all *)
       check Alcotest.int "cy reads 2's" 200 (status as_cy "/api/audit?workspace=2");
       check Alcotest.int "not Default's" 403 (status as_cy "/api/audit?workspace=1");

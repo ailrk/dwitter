@@ -2421,41 +2421,6 @@ let auditEntries = [];
 let auditOldest = null;
 const auditScope = () => document.getElementById('audit-all').checked ? 'all' : workspace;
 
-// What a recorded request did, said plainly.
-const AUDIT_ACTIONS = {
-  'POST /api/logout': 'Signed out',
-  'POST /api/me/password': 'Changed their password',
-  'POST /api/users/add': 'Added an account',
-  'POST /api/users/role': 'Changed a role',
-  'POST /api/users/password': 'Set a password',
-  'POST /api/users/delete': 'Deleted an account',
-  'POST /api/invites': 'Created an invite',
-  'POST /api/invites/delete': 'Revoked an invite',
-  'POST /api/workspaces/add': 'Created a workspace',
-  'POST /api/workspaces/delete': 'Deleted a workspace',
-  'POST /api/workspaces/restore': 'Restored a workspace',
-  'POST /api/workspaces/hold': 'Changed a legal hold',
-  'POST /api/workspaces/visibility': 'Changed visibility',
-  'POST /api/workspaces/weight': 'Changed pipeline weight',
-  'POST /api/workspaces/pause': 'Paused or resumed a workspace',
-  'POST /api/workspaces/strategy': 'Changed strategy',
-  'POST /api/workspaces/delivery': 'Changed delivery',
-  'POST /api/workspaces/members/set': 'Set member access',
-  'POST /api/workspaces/members/remove': 'Removed a member',
-  'POST /api/post': 'Posted the next item',
-  'POST /api/reset-feed': 'Rewound the feed',
-  'POST /api/pause': 'Paused everything',
-  'POST /api/resume': 'Resumed everything',
-  'POST /api/bump': 'Bumped a document',
-  'POST /api/drop': 'Dropped a document',
-  'POST /api/reset-boost': 'Reset a document\'s priority',
-  'POST /api/retry': 'Retried failed tasks',
-  'POST /api/flag': 'Flagged a post',
-  'POST /api/sources/feed': 'Added a feed',
-  'POST /api/sources/remove': 'Removed a source',
-  'PUT /api/sources/upload': 'Uploaded a file',
-};
-const auditAction = a => AUDIT_ACTIONS[a] || (a.charAt(0).toUpperCase() + a.slice(1));
 
 // "id=2 visibility=internal" -> "#2 · visibility: internal"; free text (a
 // flag's comment, a feed's link) stays as it is.
@@ -2489,7 +2454,7 @@ async function loadAudit(older = false) {
   document.getElementById('audit-older').style.display = entries.length === 50 ? '' : 'none';
   document.getElementById('audit-sub').textContent = auditScope() === 'all'
     ? 'Every workspace, and the instance itself, newest first'
-    : `${wsName(workspace)}: every change, sign-in and export, newest first`;
+    : `${wsName(workspace)}: changes to accounts, access, settings and sources; sign-ins and exports. Newest first`;
   renderAudit();
 }
 
@@ -2500,7 +2465,7 @@ function auditRow(e) {
     <div class="audit-row">
       <span class="when" title="${esc(new Date(e.at * 1000).toLocaleString())}">${esc(reltime(e.at))}</span>
       <div class="body">
-        <div class="what" title="${esc(e.action)}">${esc(auditAction(e.action))}${outcome}</div>
+        <div class="what" title="${esc(e.action)}">${esc(e.label)}${outcome}</div>
         ${e.target || where ? `<div class="target">${esc(auditTarget(e.target))}${esc(where)}</div>` : ''}
         ${e.detail ? `<div class="why">${esc(e.detail)}</div>` : ''}
       </div>
@@ -2511,7 +2476,7 @@ function auditRow(e) {
 function renderAudit() {
   const q = document.getElementById('audit-filter').value.trim().toLowerCase();
   const outcome = document.getElementById('audit-outcome').value;
-  const text = e => [e.actor, e.action, auditAction(e.action), e.target, e.detail, e.workspace_name].join(' ').toLowerCase();
+  const text = e => [e.actor, e.action, e.label, e.target, e.detail, e.workspace_name].join(' ').toLowerCase();
   const shown = auditEntries.filter(e => (!outcome || e.outcome === outcome) && (!q || text(e).includes(q)));
   const filtering = q || outcome;
   document.getElementById('audit-list').innerHTML = shown.length
