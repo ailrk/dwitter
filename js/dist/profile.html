@@ -13,11 +13,7 @@
 <header>
   <div class="header-inner">
     <h1><a href="/">Dwitter</a></h1>
-    <nav class="links">
-      <a href="/">Feed</a>
-      <a id="admin-link" href="/admin" style="display:none">Admin</a>
-      <form method="POST" action="/api/logout"><button type="submit">Sign out</button></form>
-    </nav>
+    <div id="account" class="header-right"></div>
   </div>
 </header>
 
@@ -61,6 +57,7 @@
   </div>
 </div>
 
+<script src="/menu.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 
@@ -77,7 +74,7 @@ fetch('/api/me').then(r => r.ok ? r.json() : Promise.reject(r.status)).then(me =
   $('who-name').textContent = me.name;
   $('who-role').textContent = me.role.replace('_', ' ');
   $('who-role').style.display = '';
-  if (me.admin_panel) $('admin-link').style.display = '';
+  renderAccountMenu($('account'), me, { here: 'profile' });
 
   if (me.workspaces && me.workspaces.length) {
     $('ws-section').style.display = '';

@@ -15,8 +15,10 @@
     <div class="brand">
       <h1><a href="/">Dwitter</a></h1>
       <span id="ws-badge" class="ws-badge" style="display:none"></span>
+      <select id="ws-switch" class="ws-select" style="display:none" title="The workspace shown"
+              aria-label="Workspace" onchange="location.search = '?workspace=' + this.value"></select>
     </div>
-    <nav id="account" class="account"></nav>
+    <div id="account" class="header-right"></div>
   </div>
 </header>
 
@@ -45,6 +47,7 @@
 <script src="/katex/contrib/auto-render.min.js"></script>
 <script src="/mermaid.min.js"></script>
 <script src="/feed.js"></script>
+<script src="/menu.js"></script>
 <script>
 const workspace = Number(new URLSearchParams(location.search).get('workspace')) || 1;
 
@@ -59,23 +62,21 @@ loadMore();
 loadSharedItem();
 connectStream();
 
+// Who is reading: the account menu, and the workspaces they may switch
+// between (one: its name; several: a picker).
 fetch('/api/me').then(r => r.ok ? r.json() : null).catch(() => null).then(me => {
-  const nav = document.getElementById('account');
-  if (!me) { nav.innerHTML = '<a href="/login">Sign in</a>'; return; }
-  const curWs = me.workspaces.find(w => w.id === workspace);
-  if (me.workspaces.length === 1 && curWs) {
+  renderAccountMenu(document.getElementById('account'), me, { here: 'feed' });
+  if (!me) return;
+  const here = me.workspaces.find(w => w.id === workspace);
+  if (me.workspaces.length === 1 && here) {
     const badge = document.getElementById('ws-badge');
-    badge.textContent = curWs.name;
+    badge.textContent = here.name;
     badge.style.display = '';
+  } else if (me.workspaces.length > 1) {
+    const pick = document.getElementById('ws-switch');
+    pick.replaceChildren(...me.workspaces.map(w => new Option(w.name, w.id, false, w.id === workspace)));
+    pick.style.display = '';
   }
-  const switcher = me.workspaces.length > 1
-    ? `<select title="The workspace shown" onchange="location.search = '?workspace=' + this.value">` +
-      me.workspaces.map(w => `<option value="${w.id}"${w.id === workspace ? ' selected' : ''}></option>`).join('') +
-      '</select>'
-    : '';
-  nav.innerHTML = `${switcher}<a href="/profile"></a>${me.admin_panel ? '<a href="/admin">Admin</a>' : ''}`;
-  nav.querySelectorAll('option').forEach((o, i) => o.textContent = me.workspaces[i].name);
-  nav.querySelector('a').textContent = me.name;
 });
 </script>
 </body>
