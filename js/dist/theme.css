@@ -664,3 +664,6 @@ button:not(:disabled):active { transform: translateY(1px); }
   color: var(--ink-2); font: 500 13px var(--sans); text-decoration: none;
 }
 .sign-in-btn:hover { background: var(--paper-2); color: var(--ink); }
+
+/* checkboxes and radios in the theme's ink, not the browser's blue */
+input[type=checkbox], input[type=radio] { accent-color: var(--ink); }

@@ -611,6 +611,79 @@ let reply flow = function
   | Ok () -> Http_server.write_json flow 200 {|{"ok":true}|}
   | Error e -> json_error flow 400 e
 
+(* --- A workspace's template --- *)
+
+let template_json (t : Template.t) =
+  [ ("version", `Int t.version)
+  ; ("preset", `String t.preset)
+  ; ("compile", `String t.compile)
+  ; ("post", `String t.post)
+  ; ("synthesis", `String t.synthesis)
+  ]
+
+(* The docs read with an older template than [current], for a re-run. *)
+let behind_json store workspace ~current =
+  let doc (id, name, version) = `Assoc [ ("id", `Int id); ("name", `String name); ("version", `Int version) ] in
+  `List (List.map doc (Store.docs_behind_template store workspace ~current))
+
+(* GET /api/template: the current template, the presets to start from, its
+   versions, and the docs read with an older one. *)
+let handle_template ~workspace (c : ctx) flow =
+  let t = Template.current c.store workspace in
+  let preset (p : Template.preset) =
+    `Assoc
+      ([ ("id", `String p.id); ("name", `String p.name); ("about", `String p.about) ]
+       @ template_json p.initial)
+  in
+  let version (r : Store.template_row) =
+    `Assoc
+      [ ("version", `Int r.tr_version)
+      ; ("preset", `String r.tr_preset)
+      ; ("at", `Float r.tr_at)
+      ; ("by", `String r.tr_by)
+      ]
+  in
+  let body =
+    `Assoc
+      (template_json t
+       @ [ ("presets", `List (List.map preset Template.presets))
+         ; ("history", `List (List.map version (Store.template_history c.store workspace)))
+         ; ("behind", behind_json c.store workspace ~current:t.version)
+         ; ("max_chars", `Int Template.max_chars)
+         ])
+  in
+  Http_server.write_json flow 200 (Yojson.Basic.to_string body)
+
+(* POST /api/template {preset, compile, post, synthesis}: the next version. *)
+let handle_save_template ~workspace (c : ctx) flow (req : Http_server.request) (w : who) =
+  let field k = Option.value ~default:"" (List.assoc_opt k (json_fields req)) in
+  match Template.save c.store workspace ~by:w.name ~preset:(field "preset")
+          ~compile:(field "compile") ~post:(field "post") ~synthesis:(field "synthesis") with
+  | Error e -> json_error flow 400 e
+  | Ok t ->
+      let body = `Assoc (template_json t @ [ ("behind", behind_json c.store workspace ~current:t.version) ]) in
+      Http_server.write_json flow 200 (Yojson.Basic.to_string body)
+
+(* POST /api/template/rerun {docs: [id, ...]}: read again with the current
+   template. *)
+let handle_rerun ~workspace (c : ctx) flow (req : Http_server.request) =
+  let docs =
+    match Yojson.Basic.from_string (req.body ()) with
+    | `Assoc fields ->
+        (match List.assoc_opt "docs" fields with
+         | Some (`List ids) -> Some (List.filter_map (function `Int n -> Some n | _ -> None) ids)
+         | _ -> None)
+    | _ -> None
+    | exception Yojson.Json_error _ -> None
+  in
+  let done_ = function
+    | Ok n -> Http_server.write_json flow 200 (Printf.sprintf {|{"rerun":%d}|} n)
+    | Error e -> json_error flow 400 e
+  in
+  match docs with
+  | None | Some [] -> json_error flow 400 "choose the documents to re-run"
+  | Some docs -> ask c flow (fun reply -> Types.Rerun_docs { workspace; docs; reply }) done_
+
 (* A body field, parsed: Error says what was expected. *)
 let parsed_field f key parse expected =
   match parse (field f key) with
@@ -1284,6 +1357,10 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "PUT",  "/api/sources/upload" -> in_workspace Editor (fun () -> handle_upload ~workspace c flow req)
   | "POST", "/api/sources/feed"  -> in_workspace Manager (fun () -> handle_add_feed ~workspace c flow req)
   | "POST", "/api/sources/remove" -> in_workspace Manager (fun () -> handle_remove_source ~workspace c flow req)
+  (* Its template: its managers' *)
+  | "GET",  "/api/template"       -> in_workspace Manager (fun () -> handle_template ~workspace c flow)
+  | "POST", "/api/template"       -> signed_in_api (fun w -> in_workspace Manager (fun () -> handle_save_template ~workspace c flow req w))
+  | "POST", "/api/template/rerun" -> in_workspace Manager (fun () -> handle_rerun ~workspace c flow req)
   (* Its posts: flagged by editors *)
   | "POST", "/api/flag"         -> on_item Editor (fun _ -> handle_flag c ~store:c.store flow req)
   (* Anything else under /api is a JSON error, never a static file *)

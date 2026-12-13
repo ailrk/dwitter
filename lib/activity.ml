@@ -56,6 +56,9 @@ let requests =
   ; logged "POST /api/sources/feed" "Added a feed"
   ; logged "POST /api/sources/remove" "Removed a source"
   ; logged "PUT /api/sources/upload" "Uploaded a file"
+    (* its template *)
+  ; logged "POST /api/template" "Saved the template"
+  ; logged "POST /api/template/rerun" "Re-ran documents"
     (* routine work on the pipeline *)
   ; routine "POST /api/bump" "Bumped a document"
   ; routine "POST /api/drop" "Dropped a document"

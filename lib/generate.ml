@@ -37,25 +37,24 @@ let with_lang prompt lang =
 
 (* --- Stage 1: compile POIs from document text --- *)
 
-let default_compile_prompt = {|You are a knowledge extractor. Extract 4-6 points of interest from the document.
-
-CRITICAL RULES:
-- Every fact must come ONLY from the text inside <document>...</document>.
+(* What every compile prompt ends with, after the template's instructions:
+   the rules a point must keep, and the reply's format. *)
+let compile_rules = {|RULES THAT ALWAYS HOLD:
+- Every point must come ONLY from the text inside <document>...</document>.
 - Do not use any knowledge from outside that text.
 - If you cannot find enough material, return {"pois":[]}.
-- NEVER write meta-commentary about the document itself.
-  Forbidden: "this document discusses", "the book explores", "the text argues",
-  "readers will find", "page X", "chapter X", "the author states".
-  Every "fact" must be a direct claim about the world, not about the document.
 
 Output ONLY a JSON object in this exact format:
 {"pois":[{"fact":"...","why":"...","hook":"...","tags":["..."]}]}
 
 Fields:
-- "fact":  concrete claim about the world drawn from the text (1-2 sentences)
+- "fact":  the point, drawn from the text (1-2 sentences)
 - "why":   why it matters (1-2 sentences)
-- "hook":  an engaging question the fact raises (1 sentence)
+- "hook":  the question it raises (1 sentence)
 - "tags":  2-4 lowercase topic tags|}
+
+(* A prompt: a template's instructions, then the fixed part. *)
+let prompt instructions fixed = String.trim instructions ^ "\n\n" ^ fixed
 
 let max_chars = 12000
 let step      = max_chars - max_chars / 10
@@ -413,7 +412,7 @@ let parse_post ~min_chars reply =
   | None -> Error (Printf.sprintf "unparseable reply: %s" (Util.utf8_prefix (String.trim reply) 300))
   | Some post -> checked post
 
-let compile_chunk ~env ~cfg ~backend ~corrections ~lang chunk =
+let compile_chunk ~env ~cfg ~backend ~instructions ~corrections ~lang chunk =
   let corrections_section =
     if corrections = [] then ""
     else
@@ -423,24 +422,14 @@ let compile_chunk ~env ~cfg ~backend ~corrections ~lang chunk =
       |> ( ^ ) "\n\nPrior corrections for this section:\n"
   in
   let user = "<document>\n" ^ chunk ^ "\n</document>" ^ corrections_section in
-  chat ~env ~cfg ~backend ~stage:"compile" ~temperature:0.0 ~whole:false ~system:(with_lang cfg.compile_prompt lang) user
+  chat ~env ~cfg ~backend ~stage:"compile" ~temperature:0.0 ~whole:false ~system:(with_lang (prompt instructions compile_rules) lang) user
   |> Fun.flip Result.bind parse_pois
 
 (* --- Stage 2: generate dweet from a single POI --- *)
 
-let default_dweet_prompt = {|You explain ideas clearly to smart people who are busy.
-
-Write a post about the given idea. Usually 3-5 paragraphs; go longer only when the idea genuinely demands more depth. Never pad.
-
-Rules:
-- Stay grounded in the Fact given. Do not introduce external examples, analogies, or claims that are not in the source material.
-- Short sentences. One idea per sentence.
-- No throat-clearing. Start with the idea, not a setup.
-- No filler: cut "it is worth noting", "this is significant because", "in other words", "fundamentally", "essentially", "it's important to understand".
-- No passive voice if you can avoid it.
-- Concrete over abstract. If there's a number, a name, or an example in the Fact — use it.
-- Write like you're explaining to a friend, not writing an essay.
-- Bold exactly 3–5 key terms using **double asterisks**. Pick the nouns, names, or technical terms that carry the most meaning. Do not bold verbs, adjectives, or connectives.
+(* What every post prompt ends with: grounding, diagram and math rules, the
+   reply's format. *)
+let post_format = {|Stay grounded in the Fact given. Do not introduce external examples, analogies, or claims that are not in the source material.
 
 Diagram (optional): only include if the structure is genuinely invisible in prose — a causal chain, a hierarchy, a decision branch. Good fits: flowchart LR (process/causality), graph LR (relationships). Bad fits: a diagram that just re-lists the paragraph's nouns, or one that could be replaced by a single sentence.
 Rules for diagrams:
@@ -459,7 +448,7 @@ Output ONLY a JSON object, without diagram:
 or with a diagram (newlines escaped as \n; replace every ... with real content):
 {"content":"...","tags":["..."],"diagram":"flowchart LR\n    A[\"...\"] --> B[\"...\"]\n    B --> C[\"...\"]"}|}
 
-let generate_dweet ~env ~cfg ~backend ~source_doc ~lang (p : poi) =
+let generate_dweet ~env ~cfg ~backend ~instructions ~source_doc ~lang (p : poi) =
   let user =
     Printf.sprintf "Fact: %s\nWhy it matters: %s\nAngle: %s\nTags: %s" p.fact p.why p.hook (String.concat ", " p.tags)
   in
@@ -473,28 +462,14 @@ let generate_dweet ~env ~cfg ~backend ~source_doc ~lang (p : poi) =
     ; doc_position = None
     }
   in
-  chat ~env ~cfg ~backend ~stage:"generate" ~temperature:0.6 ~whole:true ~system:(with_lang cfg.dweet_prompt lang) user
+  chat ~env ~cfg ~backend ~stage:"generate" ~temperature:0.6 ~whole:true ~system:(with_lang (prompt instructions post_format) lang) user
   |> Fun.flip Result.bind (parse_post ~min_chars:20)
   |> Result.map dweet
 
 (* --- Stage 3: synthesize across multiple POIs --- *)
 
-let default_synthesize_prompt = {|You connect ideas across different sources.
-
-You are given related facts extracted from multiple documents. Find what they reveal together — the deeper pattern, tension, or synthesis that none shows alone.
-
-Write 3-5 paragraphs of flowing, integrated prose. Write as if you are explaining an insight to a smart reader, not reporting on what sources said.
-
-Rules:
-- Write in continuous prose. No lists, no headers, no bullet points.
-- Do NOT enumerate sources. Never write "Source 1 says", "Source 2 confirms", or any variant. Never structure the text around the sources — structure it around the ideas.
-- Weave the material together. The sources are inputs, not the subject of the essay.
-- If attribution genuinely clarifies a claim (e.g. a named author or book), you may mention it naturally in a sentence — but never as a source number or label.
-- Short sentences. One idea per sentence.
-- No throat-clearing. Start with the insight.
-- No filler words.
-- Write for a smart reader who hasn't read the source material.
-- Bold exactly 5-10 key terms using **double asterisks**. Pick the nouns, names, or technical terms most central to the synthesis. Do not bold verbs, adjectives, or connectives.
+(* What every synthesis prompt ends with. *)
+let synthesis_format = {|Use only the facts and passages given. Do not add claims from outside them.
 
 Diagram (optional): only include if the cross-document structure is genuinely invisible in prose — a shared mechanism, a causal chain, a hierarchy that spans both sources. Good fits: flowchart LR (process/causality), graph LR (relationships).
 Rules for diagrams:
@@ -514,7 +489,7 @@ or with a diagram (newlines escaped as \n; replace every ... with real content):
 {"content":"...","tags":["..."],"diagram":"flowchart LR\n    A[\"...\"] --> B[\"...\"]"}|}
 
 (* [sources]: (POI, the chunk it came from, its doc's name). *)
-let generate_synthesis ~env ~cfg ~backend ~lang (sources : (poi * string * string) list) =
+let generate_synthesis ~env ~cfg ~backend ~instructions ~lang (sources : (poi * string * string) list) =
   let source_text i ((p : poi), chunk, doc_name) =
     let passage = Util.clip 1500 chunk in
     Printf.sprintf "[Source %d — %s]\nFact: %s\nWhy it matters: %s\nPassage:\"\"\"\n%s\n\"\"\""
@@ -531,6 +506,6 @@ let generate_synthesis ~env ~cfg ~backend ~lang (sources : (poi * string * strin
     ; diagram
     }
   in
-  chat ~env ~cfg ~backend ~stage:"synthesize" ~temperature:0.3 ~whole:true ~system:(with_lang cfg.synthesize_prompt lang) user
+  chat ~env ~cfg ~backend ~stage:"synthesize" ~temperature:0.3 ~whole:true ~system:(with_lang (prompt instructions synthesis_format) lang) user
   |> Fun.flip Result.bind (parse_post ~min_chars:50)
   |> Result.map synthesis

@@ -334,7 +334,7 @@ let store = [
     let one = doc default_workspace "one" and two = doc other "two" in
     check Alcotest.bool "two documents" true (one <> two);
     (* points: each document's own *)
-    ignore (Store.insert_poi_merge st one 0 (poi "Only in the first workspace"));
+    ignore (Store.insert_poi_merge st ~version:0 one 0 (poi "Only in the first workspace"));
     check Alcotest.int "first's points" 1 (Store.new_pois_this_pass st one);
     check Alcotest.int "second's points" 0 (Store.new_pois_this_pass st two);
     (* local copies: each workspace's entries *)
@@ -358,12 +358,12 @@ let store = [
     let times = [5.; 3.; 3.; 8.; 1.; 5.; 7.; 3.; 2.; 9.; 6.; 4.] in
     List.iteri (fun i t ->
       if i mod 3 = 2 then
-        ignore (Store.insert_synthesis st ~source_pois:[] ~source_doc_ids:[doc_id] ~source_docs:["doc"]
+        ignore (Store.insert_synthesis st ~version:0 ~source_pois:[] ~source_doc_ids:[doc_id] ~source_docs:["doc"]
                   { id = 0; content = ""; tags = []; source_pois = []; source_docs = [];
                     created_at = t; diagram = None })
       else begin
-        let poi_id = Option.get (Store.insert_poi_merge st doc_id i (poi (Printf.sprintf "fact %d" i))) in
-        let d = Store.insert_dweet st ~poi_id ~doc_id
+        let poi_id = Option.get (Store.insert_poi_merge st ~version:0 doc_id i (poi (Printf.sprintf "fact %d" i))) in
+        let d = Store.insert_dweet st ~version:0 ~poi_id ~doc_id
             { id = 0; content = ""; tags = []; source_doc = "doc"; created_at = 0.;
               diagram = None; doc_position = None } in
         Store.mark_posted st d.id;
@@ -401,10 +401,10 @@ let store = [
     let day = 86400. in
     let lone, lone_hash = removed ~ago:(8. *. day) "lone" in
     let cited, _ = removed ~ago:(8. *. day) "cited" in
-    ignore (Store.insert_poi_merge st cited 0 (poi "a fact"));
+    ignore (Store.insert_poi_merge st ~version:0 cited 0 (poi "a fact"));
     let recent, _ = removed ~ago:day "recent" in
     let in_synth, _ = removed ~ago:(8. *. day) "in a synthesis" in
-    ignore (Store.insert_synthesis st ~source_pois:[] ~source_doc_ids:[in_synth] ~source_docs:["x"]
+    ignore (Store.insert_synthesis st ~version:0 ~source_pois:[] ~source_doc_ids:[in_synth] ~source_docs:["x"]
               { id = 0; content = "s"; tags = []; source_pois = []; source_docs = [];
                 created_at = 0.; diagram = None });
     let n = Store.evict_removed_docs st ~before:(Unix.gettimeofday () -. Gc.removed_doc_grace) in
@@ -451,8 +451,8 @@ let store = [
       let hash = DocHash (Digest.to_hex (Digest.string name)) in
       Store.insert_doc st ~workspace:default_workspace ~source { file_name = name; file_path = "/srv/" ^ name; hash };
       let doc_id = Option.get (Store.get_doc_id st ~workspace:default_workspace hash) in
-      let poi_id = Option.get (Store.insert_poi_merge st doc_id 0 (poi ("fact of " ^ name))) in
-      let d = Store.insert_dweet st ~poi_id ~doc_id
+      let poi_id = Option.get (Store.insert_poi_merge st ~version:0 doc_id 0 (poi ("fact of " ^ name))) in
+      let d = Store.insert_dweet st ~version:0 ~poi_id ~doc_id
           { id = 0; content = name; tags = []; source_doc = name; created_at = 0.;
             diagram = None; doc_position = None } in
       Store.mark_posted st d.id in
@@ -502,16 +502,16 @@ let store = [
 
   case "a similar POI merges into the existing one" (fun () -> with_store (fun st ->
     let id, _ = add_doc st "a.pdf" in
-    check Alcotest.bool "new" true (Store.insert_poi_merge st id 0 (poi "Water boils at 100 C") <> None);
-    check Alcotest.bool "merged" true (Store.insert_poi_merge st id 0 (poi "water boils at 100 C at sea level") = None);
-    check Alcotest.bool "other chunk is new" true (Store.insert_poi_merge st id 1 (poi "Water boils at 100 C") <> None)));
+    check Alcotest.bool "new" true (Store.insert_poi_merge st ~version:0 id 0 (poi "Water boils at 100 C") <> None);
+    check Alcotest.bool "merged" true (Store.insert_poi_merge st ~version:0 id 0 (poi "water boils at 100 C at sea level") = None);
+    check Alcotest.bool "other chunk is new" true (Store.insert_poi_merge st ~version:0 id 1 (poi "Water boils at 100 C") <> None)));
 
   case "a POI's source chunk, while OCR is still going and after" (fun () -> with_store (fun st ->
     let id, hash = add_doc st "scan.pdf" in
     let page = repeat 600 "word " in   (* 3000 bytes a page *)
     List.iter (fun n -> ignore (Store.save_page_text st id n page)) [1; 2; 3; 4; 5; 6];
     let so_far = Store.join_pages (List.init 6 (fun _ -> page)) in
-    let pid = Option.get (Store.insert_poi_merge st id 0 (poi "a fact")) in
+    let pid = Option.get (Store.insert_poi_merge st ~version:0 id 0 (poi "a fact")) in
     let chunk () = match Store.get_poi_chunk st pid with
       | Some (_, c, _, _) -> c | None -> Alcotest.fail "no source" in
     check Alcotest.string "from pages" (List.hd (Generate.settled_chunks so_far)) (chunk ());
@@ -533,6 +533,7 @@ let store = [
    prompt.  [next_reply] overrides the next answer. *)
 
 let next_reply : string option ref = ref None
+let prompts : string list ref = ref []   (* every request's messages, newest first *)
 let requests = ref 0
 
 let next_finish = ref "stop"   (* finish_reason of the next reply *)
@@ -551,7 +552,8 @@ let sse content =
 
 let model_reply system =
   let has s = Util.contains system s in
-  if has "knowledge extractor" then
+  (* the fixed part of every compile prompt: whatever its template says *)
+  if has {|{"pois":|} then
     {|{"pois":[{"fact":"Foxes are quick and jump over dogs.","why":"Speed matters.","hook":"How fast?","tags":["foxes"]},
                {"fact":"Dogs are often lazy in the afternoon.","why":"Rest matters.","hook":"Why rest?","tags":["dogs"]}]}|}
   else
@@ -566,6 +568,7 @@ let fake_llm ~env ~sw ~port =
         Yojson.Basic.from_string (req.body ()) |> member "messages" |> to_list
         |> List.map (fun m -> m |> member "content" |> to_string) |> String.concat "\n"
       with _ -> "" in
+    prompts := system :: !prompts;
     let reply = match !next_reply with
       | Some r -> next_reply := None; r
       | None   -> model_reply system in
@@ -577,9 +580,6 @@ let test_cfg ~port ~data_dir = {
                     concurrency = 1; reasoning_effort = None }];
   db_path = Filename.concat data_dir "dwitter.db"; data_dir; port = 0; verbose = false;
   lang_map = [];
-  compile_prompt = Generate.default_compile_prompt;
-  dweet_prompt = Generate.default_dweet_prompt;
-  synthesize_prompt = Generate.default_synthesize_prompt;
 }
 
 (* --- LLM replies --- *)
@@ -655,12 +655,12 @@ let workspace_with_post st (WorkspaceId n as w) hash =
   let file_name = Printf.sprintf "doc%d.pdf" n in
   Store.insert_doc st ~workspace:w ~source:"dir:/x" { file_name; file_path = "/x/" ^ file_name; hash };
   let doc_id = Option.get (Store.get_doc_id st ~workspace:w hash) in
-  let poi_id = Option.get (Store.insert_poi_merge st doc_id 0 (poi (Printf.sprintf "fact in %d" n))) in
-  let d = Store.insert_dweet st ~poi_id ~doc_id
+  let poi_id = Option.get (Store.insert_poi_merge st ~version:0 doc_id 0 (poi (Printf.sprintf "fact in %d" n))) in
+  let d = Store.insert_dweet st ~version:0 ~poi_id ~doc_id
       { id = 0; content = Printf.sprintf "post in %d" n; tags = ["t"]; source_doc = "a.pdf";
         created_at = 0.; diagram = None; doc_position = None } in
   Store.mark_posted st d.id;
-  ignore (Store.insert_synthesis st ~source_pois:[poi_id] ~source_doc_ids:[doc_id] ~source_docs:["a.pdf"]
+  ignore (Store.insert_synthesis st ~version:0 ~source_pois:[poi_id] ~source_doc_ids:[doc_id] ~source_docs:["a.pdf"]
             { id = 0; content = Printf.sprintf "synthesis in %d" n; tags = []; source_pois = [];
               source_docs = []; created_at = 1.; diagram = None });
   doc_id
@@ -677,12 +677,45 @@ let doc_with_queued st (WorkspaceId k as w) name n =
   Store.insert_doc st ~workspace:w ~source:"dir:/x" { file_name = name; file_path = "/x/" ^ name; hash = DocHash name };
   let doc_id = Option.get (Store.get_doc_id st ~workspace:w (DocHash name)) in
   for i = 1 to n do
-    let poi_id = Option.get (Store.insert_poi_merge st doc_id i (poi (Printf.sprintf "%s fact %d" name i))) in
-    ignore (Store.insert_dweet st ~poi_id ~doc_id
+    let poi_id = Option.get (Store.insert_poi_merge st ~version:0 doc_id i (poi (Printf.sprintf "%s fact %d" name i))) in
+    ignore (Store.insert_dweet st ~version:0 ~poi_id ~doc_id
               { id = 0; content = Printf.sprintf "%s %d" name i; tags = []; source_doc = name;
                 created_at = float_of_int i; diagram = None; doc_position = None })
   done;
   doc_id
+
+let template_tests = [
+  case "a template: version 0 until saved; each save the next; bad ones refused; purged with its workspace" (fun () ->
+    with_store (fun st ->
+      let two = WorkspaceId 2 in
+      ignore (Sqlite3.exec st.db "INSERT INTO workspaces (id, name, created_at) VALUES (2, 'Case', 0)");
+      let (t : Template.t) = Template.current st two in
+      check Alcotest.(pair int string) "the research preset, version 0" (0, "research") (t.version, t.preset);
+      let lit = (Option.get (Template.find_preset "litigation")).initial in
+      let save ?(preset = "litigation") ?(compile = lit.compile) () =
+        Template.save st two ~by:"ann" ~preset ~compile ~post:lit.post ~synthesis:lit.synthesis in
+      let version = function Ok (t : Template.t) -> t.version | Error e -> Alcotest.fail e in
+      check Alcotest.int "first save" 1 (version (save ()));
+      check Alcotest.int "second" 2 (version (save ~compile:"Only dates." ()));
+      check Alcotest.string "current: the latest" "Only dates." (Template.current st two).compile;
+      check Alcotest.int "Default untouched" 0 (Template.current st default_workspace).version;
+      check Alcotest.bool "no such preset" true (Result.is_error (save ~preset:"poetry" ()));
+      check Alcotest.bool "empty" true (Result.is_error (save ~compile:"  " ()));
+      check Alcotest.bool "too long" true (Result.is_error (save ~compile:(String.make (Template.max_chars + 1) 'x') ()));
+      check Alcotest.int "history" 2 (List.length (Store.template_history st two));
+      Store.purge_workspace st two;
+      check Alcotest.int "purged with it" 0 (List.length (Store.template_history st two))));
+
+  case "every preset: each instruction there and within bounds; the fixed parts are dwitter's" (fun () ->
+    let ok s = String.trim s <> "" && String.length s <= Template.max_chars in
+    List.iter (fun (p : Template.preset) ->
+      check Alcotest.bool (p.id ^ " complete") true (ok p.initial.compile && ok p.initial.post && ok p.initial.synthesis);
+      (* the reply format comes from Generate, never from a template *)
+      check Alcotest.bool (p.id ^ " leaves the format to dwitter") false (Util.contains p.initial.compile {|{"pois":|}))
+      Template.presets;
+    check Alcotest.(list string) "the five" ["research"; "litigation"; "due-diligence"; "contract-review"; "accounting"]
+      (List.map (fun (p : Template.preset) -> p.id) Template.presets));
+]
 
 let audit_tests = [
   case "an entry that can't be written doesn't stop what it records" (fun () -> with_store (fun st ->
@@ -908,10 +941,10 @@ let llm env ~port =
   let backend = List.hd cfg.llm_backends in
   let compile reply =
     next_reply := Some reply;
-    Generate.compile_chunk ~env ~cfg ~backend ~corrections:[] ~lang:"English" "some text" in
+    Generate.compile_chunk ~env ~cfg ~backend ~instructions:Template.default.compile ~corrections:[] ~lang:"English" "some text" in
   let dweet reply =
     next_reply := Some reply;
-    Generate.generate_dweet ~env ~cfg ~backend ~source_doc:"a.pdf" ~lang:"English" (poi "a fact") in
+    Generate.generate_dweet ~env ~cfg ~backend ~instructions:Template.default.post ~source_doc:"a.pdf" ~lang:"English" (poi "a fact") in
   [
     case "compile: POIs from JSON" (fun () ->
       match compile {|{"pois":[{"fact":"F","why":"W","hook":"H","tags":["x"]}]}|} with
@@ -1035,6 +1068,67 @@ let pipeline env ~port = [
         (fun () -> wait_for_posts (Eio.Time.now clock +. 30.)));
     check Alcotest.int "POIs" 2 (count "SELECT COUNT(*) FROM pois");
     check Alcotest.int "text stored" 1 (count "SELECT COUNT(*) FROM doc_texts");
+    check Alcotest.int "nothing failed" 0 (count "SELECT COUNT(*) FROM tasks WHERE status = 'failed'"));
+
+  case "a re-run reads a document again with the new template; published posts stay" (fun () ->
+    let data_dir = temp_dir "dwitter-e2e" in
+    let docs = Filename.concat data_dir "docs" in
+    Sys.mkdir docs 0o755;
+    Out_channel.with_open_text (Filename.concat docs "fox.txt") (fun oc ->
+      output_string oc (repeat 40 "The quick brown fox jumps over the lazy dog. "));
+    let cfg = test_cfg ~port ~data_dir in
+    let store = Store.open_db cfg.db_path in
+    let source = match Source.of_spec ~env ~data_dir ("dir:" ^ docs ^ "?interval=1") with
+      | Ok s -> s | Error e -> Alcotest.fail e in
+    let ctl = { paused = ref false; commands = Eio.Stream.create 16;
+                llm_active_docs = ref []; llm_status = ref []; source_status = ref [] } in
+    let count sql = let n = ref 0 in
+      ignore (Sqlite3.exec_not_null_no_headers store.db sql ~cb:(fun r -> n := int_of_string r.(0))); !n in
+    let clock = Eio.Stdenv.clock env in
+    let rec wait n what f = if not (f ()) then
+        if n = 0 then Alcotest.fail ("timed out: " ^ what) else (Eio.Time.sleep clock 0.2; wait (n - 1) what f) in
+    let ask make =
+      let reply, r = Eio.Promise.create () in
+      Eio.Stream.add ctl.commands (make r);
+      Eio.Promise.await reply in
+    let lit = (Option.get (Template.find_preset "litigation")).initial in
+    Eio.Switch.run (fun sw ->
+      Eio.Fiber.first
+        (fun () -> Pipeline.watch ~env ~sw ~cfg ~store ~on_dweet:ignore ~on_synthesis:ignore
+                     ~sources:[source] ~log_fn:ignore ctl)
+        (fun () ->
+          wait 150 "posts with version 0" (fun () ->
+            count "SELECT COUNT(*) FROM dweets WHERE template_version = 0" >= 2
+            && count "SELECT COUNT(*) FROM docs WHERE status = 'done'" = 1);
+          let doc = count "SELECT id FROM docs" in
+          (* one post published; the other still waits its turn *)
+          ignore (Sqlite3.exec store.db
+            "UPDATE dweets SET status = 'posted', posted_at = 1 WHERE id = (SELECT MIN(id) FROM dweets)");
+          let saved = Template.save store default_workspace ~by:"ann" ~preset:"litigation"
+              ~compile:("CASE-MARKER. " ^ lit.compile) ~post:lit.post ~synthesis:lit.synthesis in
+          check Alcotest.bool "saved" true (Result.is_ok saved);
+          check Alcotest.(list (triple int string int)) "the doc is behind" [ (doc, "fox.txt", 0) ]
+            (Store.docs_behind_template store default_workspace ~current:1);
+          check Alcotest.bool "another workspace's doc: passed over" true
+            (ask (fun reply -> Rerun_docs { workspace = WorkspaceId 2; docs = [ doc ]; reply }) = Ok 0);
+          prompts := [];
+          check Alcotest.bool "re-run" true
+            (ask (fun reply -> Rerun_docs { workspace = default_workspace; docs = [ doc ]; reply }) = Ok 1);
+          wait 150 "posts with version 1" (fun () ->
+            count "SELECT COUNT(*) FROM dweets WHERE template_version = 1" >= 2
+            && count "SELECT COUNT(*) FROM docs WHERE status = 'done'" = 1)));
+    check Alcotest.bool "the new instructions reached the model" true
+      (List.exists (fun p -> Util.contains p "CASE-MARKER" && Util.contains p {|{"pois":|}) !prompts);
+    check Alcotest.int "old points retired, version 0" 2
+      (count "SELECT COUNT(*) FROM pois WHERE retired_at IS NOT NULL AND template_version = 0");
+    check Alcotest.int "new points, version 1" 2
+      (count "SELECT COUNT(*) FROM pois WHERE retired_at IS NULL AND template_version = 1");
+    check Alcotest.int "the published post stays, version 0" 1
+      (count "SELECT COUNT(*) FROM dweets WHERE status = 'posted' AND template_version = 0");
+    check Alcotest.int "the unpublished one is gone" 0
+      (count "SELECT COUNT(*) FROM dweets WHERE status = 'queued' AND template_version = 0");
+    check Alcotest.(list (triple int string int)) "nothing behind now" []
+      (Store.docs_behind_template store default_workspace ~current:1);
     check Alcotest.int "nothing failed" 0 (count "SELECT COUNT(*) FROM tasks WHERE status = 'failed'"));
 
   case "a text too short to use fails, saying so" (fun () ->
@@ -1404,6 +1498,31 @@ let access_tests env ~port = [
         expect "internal: not an account manager" 403 as_amy "/api/feed";
         expect "internal: not another workspace's bot" 403 as_bot "/api/feed?workspace=1"));
 
+  case "a workspace's template: read and saved by its managers only" (fun () ->
+    with_router env ~port (fun { st; as_owner; as_amy; as_bob; as_cy; anyone; status; get; _ } ->
+      let lit = (Option.get (Template.find_preset "litigation")).initial in
+      let body compile = Yojson.Basic.to_string (`Assoc [
+          ("preset", `String "litigation"); ("compile", `String compile);
+          ("post", `String lit.post); ("synthesis", `String lit.synthesis) ]) in
+      let save who ws compile = status ~meth:"POST" ~body:(body compile) who ("/api/template?workspace=" ^ ws) in
+      check Alcotest.int "cy reads 2's" 200 (status as_cy "/api/template?workspace=2");
+      check Alcotest.bool "with the five presets" true
+        (Util.contains (get as_cy "/api/template?workspace=2") {|"id":"contract-review"|});
+      check Alcotest.int "cy saves 2's" 200 (save as_cy "2" "Points for the case.");
+      check Alcotest.int "2 at version 1" 1 (Template.current st (WorkspaceId 2)).version;
+      check Alcotest.int "not Default's" 403 (save as_cy "1" "x");
+      check Alcotest.int "bob, a reader: can't read it" 403 (status as_bob "/api/template?workspace=2");
+      check Alcotest.int "nor save it" 403 (save as_bob "2" "x");
+      check Alcotest.int "amy: no" 403 (save as_amy "2" "x");
+      check Alcotest.int "not signed in: no" 401 (save anyone "2" "x");
+      check Alcotest.int "an empty instruction: refused" 400 (save as_owner "2" " ");
+      check Alcotest.int "the owner saves Default's" 200 (save as_owner "1" "Points.");
+      check Alcotest.int "still version 1 in 2" 1 (Template.current st (WorkspaceId 2)).version;
+      check Alcotest.int "a re-run needs documents" 400
+        (status ~meth:"POST" ~body:{|{"docs":[]}|} as_cy "/api/template/rerun?workspace=2");
+      check Alcotest.int "and a running pipeline (serve mode here)" 409
+        (status ~meth:"POST" ~body:{|{"docs":[1]}|} as_cy "/api/template/rerun?workspace=2")));
+
   case "the audit log: every change and sign-in (not routine work), how it went, no passwords; who reads it" (fun () ->
     with_router env ~port (fun { st; item2; as_owner; as_amy; as_bob; as_cy; anyone; status; get; _ } ->
       let two = WorkspaceId 2 in
@@ -1630,6 +1749,7 @@ let () =
         "queue",    task_queue_tests;
         "delivery", delivery_tests;
         "audit",    audit_tests;
+        "template", template_tests;
         "watcher",  watcher env;
         "store",    store;
         "liveness", liveness;

@@ -1,10 +1,14 @@
 (* Prompts and reply parsing for each LLM stage: POIs from text, a dweet
-   from a POI, a synthesis from several POIs. *)
+   from a POI, a synthesis from several POIs.  Each prompt is a template's
+   [instructions] (Template) followed by the fixed part below: the rules
+   and reply format the parsing here relies on. *)
 
 open Types
 
 val detect_lang               : string -> string
-val default_compile_prompt    : string
+val compile_rules             : string
+val post_format               : string
+val synthesis_format          : string
 val chunk_text                : string -> string list
 val settled_chunks            : string -> string list
 val similar                   : string -> string -> bool
@@ -17,24 +21,25 @@ val compile_chunk :
   env:Eio_unix.Stdenv.base ->
   cfg:config ->
   backend:llm_backend ->
+  instructions:string ->
   corrections:string list ->
   lang:string ->
   string ->
   (poi list, string) result
-val default_dweet_prompt      : string
 val generate_dweet :
   env:Eio_unix.Stdenv.base ->
   cfg:config ->
   backend:llm_backend ->
+  instructions:string ->
   source_doc:string ->
   lang:string ->
   poi ->
   (dweet, string) result
-val default_synthesize_prompt : string
 val generate_synthesis :
   env:Eio_unix.Stdenv.base ->
   cfg:config ->
   backend:llm_backend ->
+  instructions:string ->
   lang:string ->
   (poi * string * string) list ->
   (synthesis, string) result

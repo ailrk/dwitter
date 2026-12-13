@@ -34,22 +34,6 @@ let paused_ref             = ref false
 let serve_ref              = ref (getenv "DWITTER_SERVE" "" <> "")
 let llm_backends_ref       = ref ([] : Types.llm_backend list)
 
-let compile_prompt_file    = ref ""
-let dweet_prompt_file      = ref ""
-let synthesize_prompt_file = ref ""
-
-let read_prompt_file path default =
-  if path = "" then default
-  else
-    match (try Some (open_in path) with Sys_error _ -> None) with
-    | None -> Printf.eprintf "Warning: cannot open prompt file %s\n%!" path; default
-    | Some ic ->
-      let n = in_channel_length ic in
-      let s = Bytes.create n in
-      really_input ic s 0 n;
-      close_in ic;
-      String.trim (Bytes.to_string s)
-
 (* API tokens for bots: one per line, "<token> [<workspace id> [<access>]]"
    — a token is for one workspace (Default if none is given), with manager,
    editor or reader access (manager if none is given).  Blank lines and "#"
@@ -141,9 +125,6 @@ let () = Arg.parse [
   flag "--llm-backend"      (Arg.String (fun v ->
     llm_backends_ref := !llm_backends_ref @ [parse_llm_backend v]))
     (" LLM backend: " ^ Llm.backend_usage ^ " (repeatable) [DWITTER_LLM_BACKENDS]");
-  flag "--compile-prompt"   (Arg.String (fun v -> compile_prompt_file   := v)) " Compile prompt file (overrides built-in)";
-  flag "--dweet-prompt"     (Arg.String (fun v -> dweet_prompt_file     := v)) " Dweet prompt file (overrides built-in)";
-  flag "--synthesize-prompt"(Arg.String (fun v -> synthesize_prompt_file := v)) " Synthesize prompt file (overrides built-in)";
   flag "--paused"           (Arg.Unit   (fun () -> paused_ref         := true)) " Start with pipeline paused";
   flag "--serve"            (Arg.Unit   (fun () -> serve_ref          := true)) " Serve-only mode: no pipeline [DWITTER_SERVE]";
   flag "--debug"            (Arg.String (fun v -> debug_path_ref      := v)) " Debug a single PDF and exit";
@@ -202,7 +183,7 @@ let run_debug ~env ~cfg path =
   | chunk :: _ ->
     Printf.printf "sending to %s  (temperature=0.0)…\n%!" backend.Types.model;
     let t1 = Unix.gettimeofday () in
-    let pois = match Generate.compile_chunk ~env ~cfg ~backend ~corrections:[] ~lang:"English" chunk with
+    let pois = match Generate.compile_chunk ~env ~cfg ~backend ~instructions:Template.default.compile ~corrections:[] ~lang:"English" chunk with
       | Ok pois -> pois
       | Error e -> Printf.printf "\nCOMPILE FAILED — %s\n" e; []
     in
@@ -223,7 +204,7 @@ let run_debug ~env ~cfg path =
         poi.Types.fact backend.Types.model;
       let t2    = Unix.gettimeofday () in
       let name  = Filename.basename path in
-      (match Generate.generate_dweet ~env ~cfg ~backend ~source_doc:name ~lang:"English" poi with
+      (match Generate.generate_dweet ~env ~cfg ~backend ~instructions:Template.default.post ~source_doc:name ~lang:"English" poi with
       | Error e -> Printf.printf "\nFAILED — %s\n" e
       | Ok d ->
         Printf.printf "\ndone in %.2fs\n\n\027[1m--- dweet ---\027[0m\n%s\n\027[1m--- end ---\027[0m\n\ntags  [%s]\n"
@@ -273,9 +254,6 @@ let () = Eio_main.run @@ fun env ->
     port              = !port_ref;
     verbose           = is_debug;
     lang_map          = !lang_map_ref;
-    compile_prompt    = read_prompt_file !compile_prompt_file    Generate.default_compile_prompt;
-    dweet_prompt      = read_prompt_file !dweet_prompt_file      Generate.default_dweet_prompt;
-    synthesize_prompt = read_prompt_file !synthesize_prompt_file Generate.default_synthesize_prompt;
   } in
 
   (* Only check missing tools if is in --serve mode *)

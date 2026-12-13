@@ -211,6 +211,13 @@ let fail_with = function
   | Ok v -> v
   | Error e -> failwith e
 
+(* The template the job's doc is read with: its workspace's current one,
+   taken once per task, so the instructions used and the version recorded
+   agree. *)
+let template (j : job) =
+  Store.doc_workspace j.s.store j.doc_id
+  |> Option.fold ~none:Template.default ~some:(Template.current j.s.store)
+
 (* Compile tasks for the text's chunks, logged as found by [how]. *)
 let enqueue_compile (j : job) text how =
   let chunks = Generate.chunk_text text in
@@ -338,8 +345,9 @@ let compile (j : job) chunk_idx =
     | Some chunk -> chunk
     | None -> failwith (Printf.sprintf "chunk %d out of range (have %d)" chunk_idx (List.length chunks))
   in
+  let t = template j in
   let add_poi (p : poi) =
-    match Store.insert_poi_merge store j.doc_id chunk_idx p with
+    match Store.insert_poi_merge store ~version:t.version j.doc_id chunk_idx p with
     | Some poi_id -> enqueue store j.s.queue j.doc j.doc_id (Task.GenerateDweet { poi_id })
     | None -> ()
   in
@@ -348,7 +356,7 @@ let compile (j : job) chunk_idx =
     let lang = Generate.detect_lang full_text in
     Store.set_doc_lang store j.doc_id lang;
     let lang = resolve_lang j.cfg lang in
-    let pois = fail_with (Generate.compile_chunk ~env:j.env ~cfg:j.cfg ~backend ~corrections ~lang chunk) in
+    let pois = fail_with (Generate.compile_chunk ~env:j.env ~cfg:j.cfg ~backend ~instructions:t.compile ~corrections ~lang chunk) in
     j.log "compile" (Printf.sprintf "%s → %d POIs" label (List.length pois));
     List.iter add_poi pois
   in
@@ -361,10 +369,14 @@ let generate (j : job) poi_id =
     | Some poi -> poi
     | None -> failwith (Printf.sprintf "poi %d not found" poi_id)
   in
+  let t = template j in
   let run backend =
     let lang = resolve_lang j.cfg (Store.get_doc_lang store j.doc_id) in
-    let dweet = fail_with (Generate.generate_dweet ~env:j.env ~cfg:j.cfg ~backend ~source_doc:j.doc.file_name ~lang poi) in
-    j.s.on_dweet (Store.insert_dweet store ~poi_id ~doc_id:j.doc_id dweet)
+    let dweet =
+      fail_with
+        (Generate.generate_dweet ~env:j.env ~cfg:j.cfg ~backend ~instructions:t.post ~source_doc:j.doc.file_name ~lang poi)
+    in
+    j.s.on_dweet (Store.insert_dweet store ~version:t.version ~poi_id ~doc_id:j.doc_id dweet)
   in
   j.log "generate" (Printf.sprintf "poi %d  \"%s\"" poi_id (Util.clip 50 poi.fact));
   j.with_llm run
@@ -377,12 +389,15 @@ let synthesize (j : job) poi_id =
   let synthesize_from sources =
     let source_ids = List.map (fun (id, _, _, _) -> id) sources in
     let docs = sources |> List.map (fun (_, _, _, doc) -> doc) |> List.sort_uniq compare in
+    let t = template j in
     let run backend =
       let lang = resolve_lang j.cfg (Store.get_doc_lang store j.doc_id) in
       let inputs = List.map (fun (_, poi, chunk, (name, _)) -> (poi, chunk, name)) sources in
-      let synthesis = fail_with (Generate.generate_synthesis ~env:j.env ~cfg:j.cfg ~backend ~lang inputs) in
+      let synthesis =
+        fail_with (Generate.generate_synthesis ~env:j.env ~cfg:j.cfg ~backend ~instructions:t.synthesis ~lang inputs)
+      in
       let saved =
-        Store.insert_synthesis store ~source_pois:source_ids ~source_doc_ids:(List.map snd docs)
+        Store.insert_synthesis store ~version:t.version ~source_pois:source_ids ~source_doc_ids:(List.map snd docs)
           ~source_docs:(List.map fst docs) synthesis
       in
       Store.mark_pois_synthesized store source_ids;
@@ -873,6 +888,36 @@ let recompile_flagged (a : admin) =
   in
   List.iter repass (Store.docs_needing_recompile s.store)
 
+(* Docs of [workspace] read again with its current template.  A doc not in
+   it, removed, or with no text yet (it will be read with the current
+   template anyway) is passed over.  -> how many were re-run. *)
+let rerun_docs (a : admin) ~workspace docs =
+  let s = a.a_state in
+  let rerunnable doc_id =
+    Store.doc_workspace s.store doc_id = Some workspace
+    && Store.get_doc_status s.store doc_id <> Some Doc_status.Removed
+  in
+  (* only a doc with text: else retiring it would leave it waiting on a
+     pass that can't start *)
+  let rerun doc_id =
+    match Store.get_doc_by_id s.store doc_id with
+    | Some doc when Option.is_some (doc_text_chunks s ~doc_id doc.hash) ->
+        Task_queue.remove_doc s.queue doc_id;
+        Store.retire_doc_outputs s.store doc_id;
+        Store.update_doc_status s.store doc_id Doc_status.Processing;
+        log ~log_fn:s.log_fn doc.file_name "re-run" "with the workspace's current template";
+        enqueue_repass s doc doc_id
+    | _ -> false
+  in
+  let count =
+    docs
+    |> List.sort_uniq compare
+    |> List.filter rerunnable
+    |> List.filter rerun
+    |> List.length
+  in
+  Ok count
+
 let retry_failed (a : admin) doc_id =
   let s = a.a_state in
   let tasks = Store.requeue_failed s.store ~doc_id in
@@ -896,6 +941,7 @@ let handle_command ~sw (a : admin) (command : Types.command) =
   | Types.Create_workspace { name; reply } -> Eio.Promise.resolve reply (create_workspace a name)
   | Types.Delete_workspace { workspace; reply } -> Eio.Promise.resolve reply (delete_workspace a workspace)
   | Types.Restore_workspace { workspace; reply } -> Eio.Promise.resolve reply (restore_workspace a workspace)
+  | Types.Rerun_docs { workspace; docs; reply } -> Eio.Promise.resolve reply (rerun_docs a ~workspace docs)
 
 let commander ~sw (a : admin) (ctl : Types.pipeline_control) () =
   let handle command =

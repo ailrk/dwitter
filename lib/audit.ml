@@ -44,7 +44,7 @@ let record store ?(who : who option) ?(actor = "") ?workspace ~(activity : Activ
 (* the fields of a request body that name what a change is about *)
 let naming =
   [ "name"; "role"; "id"; "user"; "access"; "workspace"
-  ; "on"; "visibility"; "weight"; "strategy"; "delivery"
+  ; "on"; "visibility"; "weight"; "strategy"; "delivery"; "preset"
   ]
 
 (* the message of a JSON error answer: {"error": "..."} *)
