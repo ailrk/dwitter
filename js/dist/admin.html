@@ -41,7 +41,7 @@
   font-size: 12.5px;
   margin-left: auto;
 }
-.account-menu { position: relative; }
+.menu-wrap { position: relative; }
 .account-btn {
   display: inline-flex; align-items: center; justify-content: center;
   padding: 2px; border: 1px solid transparent; border-radius: 50%;
@@ -50,15 +50,15 @@
 }
 .account-btn:hover, .account-btn[aria-expanded="true"] { border-color: var(--line-ctrl); background: var(--paper-2); }
 .avatar.sm { width: 28px; height: 28px; font-size: 12px; background: var(--ink); color: var(--paper); }
-.account-pop {
-  position: absolute; right: 0; top: calc(100% + 8px); z-index: 40;
+.menu-pop {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 40;
   min-width: 210px; padding: 6px;
   background: var(--paper-elev); border: 1px solid var(--card-line); border-radius: var(--radius-lg);
   box-shadow: var(--shadow);
   font-family: var(--sans);
   animation: pop-in 0.12s var(--ease);
 }
-.account-pop[hidden] { display: none; }
+.menu-pop[hidden] { display: none; }
 @keyframes pop-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
 .account-who { padding: 8px 10px 10px; margin-bottom: 4px; border-bottom: 1px solid var(--line-soft); }
 .account-name { font-size: 13.5px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -175,12 +175,33 @@ select.src-input, input[type=number].src-input { cursor: pointer; }
 .src-btn.primary:hover:not(:disabled) { opacity: 0.85; background: var(--ink); color: var(--paper); }
 .src-btn.danger { margin-left: auto; color: var(--warn); border-color: var(--warn-line); }
 .src-btn.danger:hover:not(:disabled) { background: var(--warn-bg); color: var(--warn); }
-.src-msg, .src-state, .files-toggle, .files-more, .src-head .source-badge, .file-status {
+.src-msg, .src-state, .files-toggle, .files-more, .file-status {
   font-family: var(--sans);
   font-size: 13px;
   color: var(--faint);
 }
-.src-head 
+.src-msg { margin-top: 8px; min-height: 1em; }
+.src-state { margin-top: 6px; }
+.stat-row .src-state { margin-top: 0; white-space: nowrap; }
+.uploads .stat-row .src-state { overflow: hidden; text-overflow: ellipsis; max-width: 65%; }
+.src-msg.error, .src-state.error { color: var(--warn); }
+.src-state.ok { color: var(--accent); }
+.src-msg.ok { color: var(--accent); }
+.user-role { flex: 0 0 auto; width: auto; }
+.user-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; flex-shrink: 0; }
+/* what one may do (body classes, set from /api/me and the workspace shown) */
+body:not(.is-owner) .owner-only, body:not(.can-manage) .manager-only,
+body:not(.can-edit) .editor-only, body:not(.can-read) .reader-only,
+body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only { display: none !important; }
+.ws-weight { width: 4.5em; }
+.members {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--paper-2);
+  border-radius: 8px;
+}
+
 .ws-list-grid {
   display: flex;
   flex-direction: column;
@@ -390,19 +411,6 @@ select.src-input, input[type=number].src-input { cursor: pointer; }
   50%       { opacity: 0.35; }
 }
 
-.source-badge {
-  font-family: var(--sans);
-  font-size: 11px;
-  color: var(--muted);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 1px 7px;
-  flex-shrink: 0;
-  max-width: 16em;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 
 
 .stage-badge {
@@ -1057,6 +1065,16 @@ select.src-input, .ws-select, .pipeline-ctrl-group select {
   .job-actions { margin-left: 0; flex: 1 1 100%; padding-left: calc(1.6em + 23px); }
   .job-meta { flex-wrap: wrap; gap: 2px 10px; }
 }
+
+/* ---- Menus and the workspace cards' actions ---- */
+.src-btn.icon { min-width: var(--ctrl-h); padding: 0 8px; font-size: 16px; letter-spacing: 1px; }
+.menu-item:disabled { color: var(--faint); background: none; }
+.menu-item { flex-wrap: wrap; gap: 0 8px; }
+.menu-hint { flex: 1 1 100%; font-size: 11.5px; font-weight: 400; color: var(--faint); }
+.menu-wrap .menu-pop { min-width: 220px; }
+.chev { font-size: 10px; transition: transform 0.15s var(--ease); }
+[aria-expanded="true"] > .chev { transform: rotate(180deg); }
+.ws-card-head .user-actions { align-items: center; }
 </style>
 </head>
 <body>
@@ -1078,12 +1096,12 @@ select.src-input, .ws-select, .pipeline-ctrl-group select {
       <button class="nav-btn accounts-only" data-view="users" onclick="showView('users')">Users</button>
       <button class="nav-btn manager-only" data-view="audit" onclick="showView('audit')">Audit</button>
     </nav>
-    <div class="header-right account-menu">
+    <div class="header-right menu-wrap">
       <button id="account-btn" class="account-btn" aria-haspopup="menu" aria-expanded="false"
-              aria-controls="account-pop" title="Your account" onclick="toggleAccountMenu()">
+              aria-controls="account-pop" title="Your account" onclick="toggleMenu(this)">
         <span id="account-initial" class="avatar sm">·</span>
       </button>
-      <div id="account-pop" class="account-pop" role="menu" hidden>
+      <div id="account-pop" class="menu-pop" role="menu" hidden>
         <div class="account-who">
           <div id="account-name" class="account-name"></div>
           <div id="account-role" class="account-role"></div>
@@ -1368,24 +1386,33 @@ window.fetch = async function(...args) {
   return res;
 };
 
-// ---- Account menu ----
-// One's name, role and the way out, behind the avatar: the same at every
-// width.  Closed by a click elsewhere, Escape, or choosing.
-function setAccountMenu(open) {
-  document.getElementById('account-pop').hidden = !open;
-  document.getElementById('account-btn').setAttribute('aria-expanded', String(open));
+// ---- Menus ----
+// A button and the menu under it (.menu-wrap > button + .menu-pop): the
+// account's behind the avatar, a workspace's rarer actions behind "⋯".
+// One open at a time; closed by a click elsewhere, Escape, or choosing.
+function setMenu(wrap, open) {
+  wrap.querySelector('.menu-pop').hidden = !open;
+  wrap.querySelector('[aria-haspopup]').setAttribute('aria-expanded', String(open));
 }
-function toggleAccountMenu() {
-  setAccountMenu(document.getElementById('account-pop').hidden);
+function closeMenus(except) {
+  document.querySelectorAll('.menu-wrap').forEach(w => { if (w !== except) setMenu(w, false); });
+}
+function toggleMenu(btn) {
+  const wrap = btn.closest('.menu-wrap');
+  closeMenus(wrap);
+  setMenu(wrap, wrap.querySelector('.menu-pop').hidden);
 }
 document.addEventListener('click', e => {
-  if (!e.target.closest('.account-menu')) setAccountMenu(false);
+  const wrap = e.target.closest('.menu-wrap');
+  // a choice in a menu closes it; a click elsewhere closes them all
+  if (!wrap || e.target.closest('.menu-item')) closeMenus();
 });
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape' && !document.getElementById('account-pop').hidden) {
-    setAccountMenu(false);
-    document.getElementById('account-btn').focus();
-  }
+  if (e.key !== 'Escape') return;
+  const open = [...document.querySelectorAll('.menu-wrap')].find(w => !w.querySelector('.menu-pop').hidden);
+  if (!open) return;
+  setMenu(open, false);
+  open.querySelector('[aria-haspopup]').focus();
 });
 
 async function adminLogout() {
@@ -2247,16 +2274,26 @@ async function loadWorkspaces() {
     const switchBtn = !w.deleted_at && !isCurrent
       ? `<button class="src-btn" onclick="switchWorkspace(${w.id})">Switch</button>` : '';
     const membersBtn = live
-      ? `<button class="src-btn" onclick="toggleMembers(${w.id})">Members</button>` : '';
+      ? `<button class="src-btn" aria-expanded="${openMembers.has(w.id)}" aria-controls="members-${w.id}"
+                 onclick="toggleMembers(${w.id}, this)">Members <span class="chev" aria-hidden="true">▾</span></button>` : '';
     const pauseBtn = live
       ? `<button class="src-btn" onclick="setWorkspacePaused(${w.id}, ${!w.paused})">${w.paused ? 'Resume' : 'Pause'}</button>` : '';
-    const holdBtn = w.default || me.role !== 'owner' ? '' :
-      `<button class="src-btn" title="A held workspace is neither deleted nor purged"
-               onclick="workspaceAction('hold', ${w.id}, ${!w.legal_hold})">${w.legal_hold ? 'Release hold' : 'Legal hold'}</button>`;
-    const lifecycleBtn = !w.manageable ? '' : w.deleted_at
-      ? `<button class="src-btn primary" onclick="workspaceAction('restore', ${w.id})">Restore</button>`
-      : (w.default || w.legal_hold ? '' :
-         `<button class="src-btn danger" style="margin-left:0" onclick="deleteWorkspace(${w.id}, ${esc(JSON.stringify(w.name))})">Delete</button>`);
+    const restoreBtn = w.manageable && w.deleted_at
+      ? `<button class="src-btn primary" onclick="workspaceAction('restore', ${w.id})">Restore</button>` : '';
+    // the rarer actions, behind "⋯": a legal hold (the owner's), deleting
+    const holdItem = w.default || me.role !== 'owner' ? '' :
+      `<button class="menu-item" role="menuitem" onclick="workspaceAction('hold', ${w.id}, ${!w.legal_hold})">
+         ${w.legal_hold ? 'Release legal hold' : 'Place legal hold'}
+         <span class="menu-hint">${w.legal_hold ? 'deleting allowed again' : 'never deleted or purged'}</span></button>`;
+    const deleteItem = !w.manageable || w.deleted_at || w.default ? '' : w.legal_hold
+      ? `<button class="menu-item" role="menuitem" disabled title="Release the legal hold first">Delete workspace</button>`
+      : `<button class="menu-item danger" role="menuitem" onclick="deleteWorkspace(${w.id}, ${esc(JSON.stringify(w.name))})">Delete workspace…</button>`;
+    const moreMenu = holdItem || deleteItem ? `
+      <div class="menu-wrap">
+        <button class="src-btn icon" aria-haspopup="menu" aria-expanded="false"
+                title="More for ${esc(w.name)}" aria-label="More for ${esc(w.name)}" onclick="toggleMenu(this)">⋯</button>
+        <div class="menu-pop" role="menu" hidden>${holdItem}${deleteItem}</div>
+      </div>` : '';
 
     const settingsGrid = live ? `
       <div class="ws-settings-grid">
@@ -2300,7 +2337,7 @@ async function loadWorkspaces() {
             <span class="ws-card-name">${esc(w.name)}</span>
             ${pills}
           </div>
-          <div class="user-actions">${switchBtn}${membersBtn}${pauseBtn}${holdBtn}${lifecycleBtn}</div>
+          <div class="user-actions">${switchBtn}${membersBtn}${pauseBtn}${restoreBtn}${moreMenu}</div>
         </div>
         ${settingsGrid}
         <div id="members-${w.id}" class="members" style="display:none"></div>
@@ -2313,8 +2350,9 @@ async function loadWorkspaces() {
 // plus workspace-scoped invite links (available to workspace managers too).
 const openMembers = new Set();
 
-function toggleMembers(id) {
+function toggleMembers(id, btn) {
   if (openMembers.has(id)) openMembers.delete(id); else openMembers.add(id);
+  btn?.setAttribute('aria-expanded', String(openMembers.has(id)));
   const box = document.getElementById('members-' + id);
   box.style.display = openMembers.has(id) ? '' : 'none';
   if (openMembers.has(id)) loadMembers(id);
