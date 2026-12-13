@@ -150,9 +150,9 @@ type command =
       (* its sources stop and its docs are removed; purged after the undo window *)
   | Restore_workspace of { workspace : workspace_id; reply : (unit, string) result Eio.Promise.u }
       (* within the undo window: its sources are watched again *)
-  | Rerun_docs of { workspace : workspace_id; docs : int list; reply : (int, string) result Eio.Promise.u }
-      (* read again with the workspace's current template: their points
-         retired, unpublished posts dropped, a fresh pass; -> how many *)
+  | Start_workspace of { workspace : workspace_id; mode : string; reply : (int, string) result Eio.Promise.u }
+      (* the library mode [mode] fixed on it for good, and its documents
+         read; -> how many were queued *)
 
 (* One pipeline log line, as fields: the terminal pads them into columns,
    the admin UI lays them out itself (a browser's CJK glyphs are not exactly

@@ -1,28 +1,29 @@
 
-type t = {
-  version   : int;
-  preset    : string;
+type instructions = {
   compile   : string;
   post      : string;
   synthesis : string;
 }
 
-type preset = {
-  id      : string;
-  name    : string;
-  about   : string;
-  initial : t;
+type t = {
+  id           : string;
+  name         : string;
+  about        : string;
+  author       : string;
+  version      : string;
+  instructions : instructions;
 }
 
+let format = 1
 let max_chars = 8000
 
-let preset ~id ~name ~about ~compile ~post ~synthesis =
-  { id; name; about; initial = { version = 0; preset = id; compile; post; synthesis } }
+let mode ~id ~name ~about ~compile ~post ~synthesis =
+  { id; name; about; author = "dwitter"; version = "1"; instructions = { compile; post; synthesis } }
 
 (* --- Research: dwitter's own, for reading to learn --- *)
 
 let research =
-  preset ~id:"research" ~name:"Research"
+  mode ~id:"research" ~name:"Research"
     ~about:"Papers, books and articles, turned into posts that teach the ideas."
     ~compile:{|You are a knowledge extractor. Extract 4-6 points of interest from the document.
 
@@ -75,7 +76,7 @@ let briefing_style ~reader ~bold =
     reader bold
 
 let litigation =
-  preset ~id:"litigation" ~name:"Litigation"
+  mode ~id:"litigation" ~name:"Litigation"
     ~about:"Case files, correspondence and evidence, read for what matters to a case."
     ~compile:{|You review case documents for a litigation team. Extract 4-6 points that could matter to the case: what happened and when, who said or did what, admissions, statements that conflict with other accounts, deadlines, and amounts in dispute.
 
@@ -90,7 +91,7 @@ let litigation =
                 ^ briefing_style ~reader:"lawyers" ~bold:"3-6 key terms")
 
 let due_diligence =
-  preset ~id:"due-diligence" ~name:"Due diligence"
+  mode ~id:"due-diligence" ~name:"Due diligence"
     ~about:"A data room read for what a buyer or investor needs to know."
     ~compile:{|You review documents for a due diligence. Extract 4-6 points a buyer or investor needs to know: obligations and commitments, liabilities and risks, change-of-control and termination terms, disputes, revenue and cost figures, key people and dependencies, and anything unusual or missing.
 
@@ -104,7 +105,7 @@ let due_diligence =
                 ^ briefing_style ~reader:"a deal team" ~bold:"3-6 key terms")
 
 let contract_review =
-  preset ~id:"contract-review" ~name:"Contract review"
+  mode ~id:"contract-review" ~name:"Contract review"
     ~about:"Contracts read clause by clause, for obligations, rights and risks."
     ~compile:{|You review contracts. Extract 4-6 points about their terms: the parties and what each must do, payment terms, term and renewal, termination rights, liability caps and indemnities, exclusivity, confidentiality, governing law, and any clause that is unusual or one-sided.
 
@@ -118,7 +119,7 @@ let contract_review =
                 ^ briefing_style ~reader:"a business reader" ~bold:"3-6 key terms")
 
 let accounting =
-  preset ~id:"accounting" ~name:"Accounting"
+  mode ~id:"accounting" ~name:"Accounting"
     ~about:"Statements, ledgers, invoices and filings, read for the figures that matter."
     ~compile:{|You review financial documents for an accountant: statements, ledgers, invoices, filings and correspondence. Extract 4-6 points: figures and how they changed, unusual or one-off items, accounting policies and changes to them, related-party transactions, discrepancies between documents, and deadlines.
 
@@ -131,40 +132,85 @@ let accounting =
     ~synthesis:("You connect findings across financial documents for an accountant. Find what they show together: figures that don't reconcile, a trend across periods, or a policy that explains several items. Write 2-4 paragraphs of continuous prose.\n\n"
                 ^ briefing_style ~reader:"an accountant" ~bold:"3-6 key terms")
 
-let presets = [ research; litigation; due_diligence; contract_review; accounting ]
+let built_in = [ research; litigation; due_diligence; contract_review; accounting ]
 
-let find_preset id = List.find_opt (fun p -> p.id = id) presets
+(* --- JSON --- *)
 
-let default = research.initial
+let to_json m =
+  `Assoc
+    [ ("format", `Int format)
+    ; ("id", `String m.id)
+    ; ("name", `String m.name)
+    ; ("about", `String m.about)
+    ; ("author", `String m.author)
+    ; ("version", `String m.version)
+    ; ( "instructions",
+        `Assoc
+          [ ("compile", `String m.instructions.compile)
+          ; ("post", `String m.instructions.post)
+          ; ("synthesis", `String m.instructions.synthesis)
+          ] )
+    ]
 
-let edited t =
-  match find_preset t.preset with
-  | None -> true
-  | Some p -> (t.compile, t.post, t.synthesis) <> (p.initial.compile, p.initial.post, p.initial.synthesis)
+let valid_id id =
+  id <> "" && String.length id <= 64
+  && String.for_all (function 'a' .. 'z' | '0' .. '9' | '-' -> true | _ -> false) id
 
-let of_row (r : Store.template_row) =
-  { version   = r.tr_version
-  ; preset    = r.tr_preset
-  ; compile   = r.tr_compile
-  ; post      = r.tr_post
-  ; synthesis = r.tr_synthesis
-  }
-
-let current store w =
-  Store.current_template store w
-  |> Option.fold ~none:default ~some:of_row
-
-let save store w ~by ~preset ~compile ~post ~synthesis =
+let of_json json =
   let ( let* ) = Result.bind in
-  let checked name text =
-    let text = String.trim text in
-    if text = "" then Error (name ^ " instructions can't be empty")
-    else if String.length text > max_chars then Error (Printf.sprintf "%s instructions are over %d characters" name max_chars)
-    else Ok text
+  let field obj k = match obj with `Assoc kv -> List.assoc_opt k kv | _ -> None in
+  let text ?(max = 200) obj k =
+    match field obj k with
+    | Some (`String s) when String.trim s <> "" && String.length s <= max -> Ok (String.trim s)
+    | Some (`String s) when String.trim s <> "" -> Error (Printf.sprintf "%s is over %d characters" k max)
+    | _ -> Error (k ^ " is missing")
   in
-  let* _ = Option.to_result ~none:("no preset " ^ preset) (find_preset preset) in
-  let* compile = checked "Point" compile in
-  let* post = checked "Post" post in
-  let* synthesis = checked "Synthesis" synthesis in
-  let version = Store.insert_template store w ~by ~preset ~compile ~post ~synthesis in
-  Ok { version; preset; compile; post; synthesis }
+  let* () =
+    match field json "format" with
+    | Some (`Int n) when n = format -> Ok ()
+    | Some (`Int n) -> Error (Printf.sprintf "format %d: this dwitter reads format %d" n format)
+    | _ -> Error "not a mode: no format"
+  in
+  let* id = text json "id" in
+  let* () = if valid_id id then Ok () else Error "id: lower-case letters, digits and '-' only" in
+  let* name = text json "name" in
+  let* about = text ~max:300 json "about" in
+  let* author = text json "author" in
+  let* version = text ~max:40 json "version" in
+  let ins = Option.value ~default:`Null (field json "instructions") in
+  let* compile = text ~max:max_chars ins "compile" in
+  let* post = text ~max:max_chars ins "post" in
+  let* synthesis = text ~max:max_chars ins "synthesis" in
+  Ok { id; name; about; author; version; instructions = { compile; post; synthesis } }
+
+(* --- The library and workspaces --- *)
+
+let parse doc =
+  match Yojson.Basic.from_string doc with
+  | json -> of_json json
+  | exception Yojson.Json_error e -> Error e
+
+let library store =
+  let saved =
+    Store.saved_modes store
+    |> List.filter_map (fun doc -> Result.to_option (parse doc))
+  in
+  built_in @ saved
+
+let find store id = List.find_opt (fun m -> m.id = id) (library store)
+
+(* A stored mode that doesn't read is a broken database, not a workspace in
+   setup: said loudly. *)
+let of_workspace store w =
+  Store.workspace_mode store w
+  |> Option.map (fun doc ->
+         match parse doc with
+         | Ok m -> m
+         | Error e -> failwith ("the workspace's mode doesn't read: " ^ e))
+
+let start store w m =
+  match Store.get_workspace store w with
+  | None -> Error "no such workspace"
+  | Some ws when ws.ws_deleted_at <> None -> Error "a deleted workspace can't be started"
+  | Some _ when Store.workspace_mode store w <> None -> Error "already started: a workspace's mode can't change"
+  | Some _ -> Ok (Store.set_workspace_mode store w (Yojson.Basic.to_string (to_json m)))

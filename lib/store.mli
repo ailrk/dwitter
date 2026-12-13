@@ -72,29 +72,11 @@ val workspaces_to_purge   : t -> before:float -> workspace_id list   (* deleted 
    files are the caller's. *)
 val purge_workspace : t -> workspace_id -> unit
 
-(* --- Templates (storage only; presets and limits are Template's) --- *)
-type template_row = {
-  tr_version   : int;
-  tr_preset    : string;
-  tr_compile   : string;
-  tr_post      : string;
-  tr_synthesis : string;
-  tr_at        : float;
-  tr_by        : string;
-}
-
-val current_template  : t -> workspace_id -> template_row option   (* the latest saved *)
-val template_history  : t -> workspace_id -> template_row list     (* newest first *)
-(* Saved as the next version; -> that version. *)
-val insert_template :
-  t -> workspace_id -> by:string -> preset:string -> compile:string -> post:string -> synthesis:string -> int
-(* Docs read with a template older than [current]: (id, name, oldest version
-   among their points, 0 for before templates). *)
-val docs_behind_template : t -> workspace_id -> current:int -> (int * string * int) list
-(* A re-run's start: the doc's points retired (kept for the published posts
-   they back and the corrections they carry), its unpublished posts and
-   waiting tasks dropped. *)
-val retire_doc_outputs : t -> int -> unit
+(* --- Modes (storage only; what a mode is, and the built-in ones, are Mode's) --- *)
+val saved_modes        : t -> string list              (* the saved modes' JSON documents *)
+val workspace_mode     : t -> workspace_id -> string option   (* its mode's JSON; None: in setup *)
+(* Fixes [doc] as the workspace's mode, if it has none yet. *)
+val set_workspace_mode : t -> workspace_id -> string -> unit
 
 (* --- Users and invites (storage only; the rules are Auth's) --- *)
 type user = {
@@ -230,9 +212,7 @@ val revive_doc          : t -> int -> Task.t list
 val live_docs           : t -> (int * workspace_id * doc_hash * string) list   (* id, workspace, hash, source *)
 
 (* --- POIs --- *)
-(* [version]: the workspace's template it is made with; merging into a
-   point brings it to that version.  Retired points are never merged into. *)
-val insert_poi_merge       : t -> version:int -> int -> int -> poi -> int option   (* doc id, chunk *)
+val insert_poi_merge       : t -> int -> int -> poi -> int option   (* doc id, chunk *)
 val get_poi_by_id          : t -> int -> poi option
 val mark_poi_synthesized   : t -> int -> unit
 val mark_pois_synthesized  : t -> int list -> unit
@@ -253,7 +233,6 @@ val find_same_doc_companions : t -> int -> limit:int -> int list
 (* --- Syntheses --- *)
 val insert_synthesis :
   t ->
-  version:int ->
   source_pois:int list ->
   source_doc_ids:int list ->
   source_docs:string list ->
@@ -261,7 +240,7 @@ val insert_synthesis :
   synthesis
 
 (* --- Dweets --- *)
-val insert_dweet  : t -> version:int -> poi_id:int -> doc_id:int -> dweet -> dweet
+val insert_dweet  : t -> poi_id:int -> doc_id:int -> dweet -> dweet
 
 (* --- Filter search --- *)
 (* What the filter search offers: doc names, tags, source labels. *)

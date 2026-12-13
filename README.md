@@ -219,15 +219,20 @@ is deleted for good, including its inbox. Default can't be deleted. A
 workspace on **legal hold** can't be deleted, and if it was already deleted,
 it isn't purged while the hold lasts.
 
-### Templates
+### Modes
 
-A workspace's **template** says what its pipeline looks for in a document
-and how it writes: which points to take, how to write a post, and how to
-write a synthesis. Start from a preset on the admin panel's **Template**
-tab (managers):
+A workspace's **mode** decides how it reads its documents and how it
+writes: which points to take, how to write a post, how to write a
+synthesis. A new workspace starts in **setup**: it watches its sources and
+extracts their text, but makes no points and no posts until a manager
+starts it with a mode, on the admin panel's **Mode** tab. A workspace's
+mode can't be changed once it starts, so every point and post in it is
+made the same way.
+
+The built-in modes:
 
 - **Research:** papers, books and articles, turned into posts that teach
-  the ideas. A workspace has this one until it saves its own.
+  the ideas.
 - **Litigation:** case files and correspondence, read for what matters to a
   case: events, dates, admissions, conflicting accounts.
 - **Due diligence:** a data room, read for what a buyer needs to know:
@@ -237,16 +242,10 @@ tab (managers):
 - **Accounting:** statements, ledgers and invoices: figures and changes,
   unusual items, policies, discrepancies.
 
-A template holds instructions only. dwitter adds what it depends on after
-them, so an edit can't break the pipeline: points come only from the
-document's text, the model's reply has a fixed format, and diagrams and
-math follow fixed rules.
-
-Each save is a new version, and every point, post and synthesis records
-the version that made it. After a save, the Template tab lists the
-documents read with an older version; **re-run** reads them again with the
-new one. Their unpublished posts are replaced; published posts stay in the
-feed.
+A mode is plain JSON: `dwitter --export-mode research` prints one. It holds
+instructions only. dwitter adds what it depends on after them, so a mode
+can't break the pipeline: points come only from the document's text, the
+model's reply has a fixed format, and diagrams and math follow fixed rules.
 
 ## Access
 
@@ -259,8 +258,8 @@ Each account has a role across the instance:
 - **User:** can do what its memberships allow.
 
 A membership gives a user a role in one workspace:
-- **Manager:** runs the workspace: its sources, its template, its pipeline and
-  its members.
+- **Manager:** runs the workspace: its sources, its mode, its pipeline and its
+  members.
 - **Editor:** uploads and flags.
 - **Reader:** reads.
 

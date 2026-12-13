@@ -611,79 +611,20 @@ let reply flow = function
   | Ok () -> Http_server.write_json flow 200 {|{"ok":true}|}
   | Error e -> json_error flow 400 e
 
-(* --- A workspace's template --- *)
+(* --- Modes --- *)
 
-let template_json (t : Template.t) =
-  [ ("version", `Int t.version)
-  ; ("preset", `String t.preset)
-  ; ("edited", `Bool (Template.edited t))
-  ; ("compile", `String t.compile)
-  ; ("post", `String t.post)
-  ; ("synthesis", `String t.synthesis)
-  ]
-
-(* The docs read with an older template than [current], for a re-run. *)
-let behind_json store workspace ~current =
-  let doc (id, name, version) = `Assoc [ ("id", `Int id); ("name", `String name); ("version", `Int version) ] in
-  `List (List.map doc (Store.docs_behind_template store workspace ~current))
-
-(* GET /api/template: the current template, the presets to start from, its
-   versions, and the docs read with an older one. *)
-let handle_template ~workspace (c : ctx) flow =
-  let t = Template.current c.store workspace in
-  let preset (p : Template.preset) =
-    `Assoc
-      ([ ("id", `String p.id); ("name", `String p.name); ("about", `String p.about) ]
-       @ template_json p.initial)
+(* GET /api/mode: the workspace's mode (null: in setup) and the library to
+   start it with. *)
+let handle_mode ~workspace (c : ctx) flow =
+  let built_in (m : Mode.t) = List.exists (fun (b : Mode.t) -> b.id = m.id) Mode.built_in in
+  let entry (m : Mode.t) =
+    match Mode.to_json m with
+    | `Assoc kv -> `Assoc (kv @ [ ("built_in", `Bool (built_in m)) ])
+    | json -> json
   in
-  let version (r : Store.template_row) =
-    `Assoc
-      [ ("version", `Int r.tr_version)
-      ; ("preset", `String r.tr_preset)
-      ; ("at", `Float r.tr_at)
-      ; ("by", `String r.tr_by)
-      ]
-  in
-  let body =
-    `Assoc
-      (template_json t
-       @ [ ("presets", `List (List.map preset Template.presets))
-         ; ("history", `List (List.map version (Store.template_history c.store workspace)))
-         ; ("behind", behind_json c.store workspace ~current:t.version)
-         ; ("max_chars", `Int Template.max_chars)
-         ])
-  in
+  let mode = Option.fold ~none:`Null ~some:entry (Mode.of_workspace c.store workspace) in
+  let body = `Assoc [ ("mode", mode); ("library", `List (List.map entry (Mode.library c.store))) ] in
   Http_server.write_json flow 200 (Yojson.Basic.to_string body)
-
-(* POST /api/template {preset, compile, post, synthesis}: the next version. *)
-let handle_save_template ~workspace (c : ctx) flow (req : Http_server.request) (w : who) =
-  let field k = Option.value ~default:"" (List.assoc_opt k (json_fields req)) in
-  match Template.save c.store workspace ~by:w.name ~preset:(field "preset")
-          ~compile:(field "compile") ~post:(field "post") ~synthesis:(field "synthesis") with
-  | Error e -> json_error flow 400 e
-  | Ok t ->
-      let body = `Assoc (template_json t @ [ ("behind", behind_json c.store workspace ~current:t.version) ]) in
-      Http_server.write_json flow 200 (Yojson.Basic.to_string body)
-
-(* POST /api/template/rerun {docs: [id, ...]}: read again with the current
-   template. *)
-let handle_rerun ~workspace (c : ctx) flow (req : Http_server.request) =
-  let docs =
-    match Yojson.Basic.from_string (req.body ()) with
-    | `Assoc fields ->
-        (match List.assoc_opt "docs" fields with
-         | Some (`List ids) -> Some (List.filter_map (function `Int n -> Some n | _ -> None) ids)
-         | _ -> None)
-    | _ -> None
-    | exception Yojson.Json_error _ -> None
-  in
-  let done_ = function
-    | Ok n -> Http_server.write_json flow 200 (Printf.sprintf {|{"rerun":%d}|} n)
-    | Error e -> json_error flow 400 e
-  in
-  match docs with
-  | None | Some [] -> json_error flow 400 "choose the documents to re-run"
-  | Some docs -> ask c flow (fun reply -> Types.Rerun_docs { workspace; docs; reply }) done_
 
 (* A body field, parsed: Error says what was expected. *)
 let parsed_field f key parse expected =
@@ -853,17 +794,10 @@ let handle_workspaces (c : ctx) flow (actor : who) =
     | Some t -> [ ("deleted_at", `Float t); ("purge_at", `Float (t +. Workspace.undo_window)) ]
     | None -> []
   in
-  (* the template it reads with: its preset's name, version, and whether
-     its instructions were changed from the preset's *)
-  let template_summary ws =
-    let t = Template.current c.store ws in
-    let name = Option.fold ~none:t.preset ~some:(fun (p : Template.preset) -> p.name) (Template.find_preset t.preset) in
-    `Assoc
-      [ ("preset", `String t.preset)
-      ; ("name", `String name)
-      ; ("version", `Int t.version)
-      ; ("edited", `Bool (Template.edited t))
-      ]
+  (* the mode it was started with; null: in setup *)
+  let mode_summary ws =
+    Mode.of_workspace c.store ws
+    |> Option.fold ~none:`Null ~some:(fun (m : Mode.t) -> `Assoc [ ("id", `String m.id); ("name", `String m.name) ])
   in
   let workspace_json ((w : Store.workspace), docs) =
     let (WorkspaceId id) = w.ws_id in
@@ -879,7 +813,7 @@ let handle_workspaces (c : ctx) flow (actor : who) =
        ; ("delivery", `String (delivery_name w.ws_delivery))
        ; ("manageable", `Bool (runs w.ws_id))
        ; ("default", `Bool (w.ws_id = default_workspace))
-       ; ("template", template_summary w.ws_id)
+       ; ("mode", mode_summary w.ws_id)
        ]
        @ deletion_json w)
   in
@@ -937,6 +871,13 @@ let handle_workspace_action (c : ctx) flow req (actor : who) action =
       on_workspace run (pipeline (fun workspace reply -> Types.Delete_workspace { workspace; reply }))
   | `Restore ->
       on_workspace run (pipeline (fun workspace reply -> Types.Restore_workspace { workspace; reply }))
+  | `Start ->
+      let started = function
+        | Ok n -> Http_server.write_json flow 200 (Printf.sprintf {|{"queued":%d}|} n)
+        | Error e -> json_error flow 400 e
+      in
+      on_workspace run (fun workspace ->
+        ask c flow (fun reply -> Types.Start_workspace { workspace; mode = field f "mode"; reply }) started)
   | `Visibility ->
       set_setting "visibility" Visibility.of_string "visibility must be private, internal or public"
         Workspace.set_visibility
@@ -1337,6 +1278,7 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "POST", "/api/workspaces/pause"  -> panel_api (fun w -> handle_workspace_action c flow req w `Pause)
   | "POST", "/api/workspaces/strategy" -> panel_api (fun w -> handle_workspace_action c flow req w `Strategy)
   | "POST", "/api/workspaces/delivery" -> panel_api (fun w -> handle_workspace_action c flow req w `Delivery)
+  | "POST", "/api/workspaces/start"    -> panel_api (fun w -> handle_workspace_action c flow req w `Start)
   | "GET",  "/api/workspaces/members" -> panel_api (handle_members c flow req)
   | "POST", "/api/workspaces/members/set"    -> panel_api (fun w -> handle_member_action c flow req w `Set)
   | "POST", "/api/workspaces/members/remove" -> panel_api (fun w -> handle_member_action c flow req w `Remove)
@@ -1371,10 +1313,8 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "PUT",  "/api/sources/upload" -> in_workspace Editor (fun () -> handle_upload ~workspace c flow req)
   | "POST", "/api/sources/feed"  -> in_workspace Manager (fun () -> handle_add_feed ~workspace c flow req)
   | "POST", "/api/sources/remove" -> in_workspace Manager (fun () -> handle_remove_source ~workspace c flow req)
-  (* Its template: its managers' *)
-  | "GET",  "/api/template"       -> in_workspace Manager (fun () -> handle_template ~workspace c flow)
-  | "POST", "/api/template"       -> signed_in_api (fun w -> in_workspace Manager (fun () -> handle_save_template ~workspace c flow req w))
-  | "POST", "/api/template/rerun" -> in_workspace Manager (fun () -> handle_rerun ~workspace c flow req)
+  (* Its mode: seen by its editors; started, once, by its managers *)
+  | "GET",  "/api/mode"           -> in_workspace Editor (fun () -> handle_mode ~workspace c flow)
   (* Its posts: flagged by editors *)
   | "POST", "/api/flag"         -> on_item Editor (fun _ -> handle_flag c ~store:c.store flow req)
   (* Anything else under /api is a JSON error, never a static file *)

@@ -45,6 +45,7 @@ let requests =
   ; logged "POST /api/workspaces/pause" "Paused or resumed a workspace"
   ; logged "POST /api/workspaces/strategy" "Changed strategy"
   ; logged "POST /api/workspaces/delivery" "Changed delivery"
+  ; logged "POST /api/workspaces/start" "Started the workspace"
   ; logged "POST /api/workspaces/members/set" "Set member access"
   ; logged "POST /api/workspaces/members/remove" "Removed a member"
     (* the instance's pipeline *)
@@ -56,9 +57,7 @@ let requests =
   ; logged "POST /api/sources/feed" "Added a feed"
   ; logged "POST /api/sources/remove" "Removed a source"
   ; logged "PUT /api/sources/upload" "Uploaded a file"
-    (* its template *)
-  ; logged "POST /api/template" "Saved the template"
-  ; logged "POST /api/template/rerun" "Re-ran documents"
+
     (* routine work on the pipeline *)
   ; routine "POST /api/bump" "Bumped a document"
   ; routine "POST /api/drop" "Dropped a document"

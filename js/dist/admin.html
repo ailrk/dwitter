@@ -1043,49 +1043,7 @@ select.src-input, .pipeline-ctrl-group select {
 .sk-wrap .card-list, .sk-wrap { display: contents; }
 @keyframes sk-breathe { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
 
-/* ---- Template ---- */
-.preset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
-.preset {
-  display: flex; flex-direction: column; gap: 4px; align-items: flex-start; text-align: left;
-  padding: 12px 14px; border: 1px solid var(--card-line); border-radius: var(--radius-lg);
-  background: var(--paper-elev); box-shadow: var(--card-shadow); cursor: pointer;
-  font-family: var(--sans);
-  transition: border-color 0.15s var(--ease), box-shadow 0.15s var(--ease);
-}
-.preset:hover { border-color: var(--line-ctrl); }
-.preset.chosen { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
-.preset-name { font-size: 14px; font-weight: 600; color: var(--ink); }
-.preset-about { font-size: 12px; line-height: 1.4; color: var(--faint); }
-.tpl-card { display: flex; flex-direction: column; gap: 18px; }
-.tpl-field { display: flex; flex-direction: column; gap: 4px; font-family: var(--sans); }
-.tpl-field label {
-  font-size: 10.5px; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase; color: var(--faint);
-}
-.tpl-field .field-hint { margin-top: 0; }
-.tpl-text {
-  width: 100%; min-height: 170px; resize: vertical;
-  padding: 10px 12px; border: 1px solid var(--line-ctrl); border-radius: var(--radius);
-  background: var(--field); color: var(--ink);
-  font: 13.5px/1.6 var(--sans);
-}
-.tpl-text:focus { outline: none; border-color: var(--info); box-shadow: var(--ring); }
-.tpl-count { align-self: flex-end; font-size: 11.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
-.tpl-count.warn { color: var(--warn); }
-.tpl-note { font: 12.5px/1.5 var(--sans); color: var(--faint); }
-.tpl-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 10px; }
-.tpl-state { margin-right: auto; font: 12.5px var(--sans); color: var(--muted); }
-.tpl-doc { cursor: pointer; }
-#tpl-behind { max-height: 380px; overflow-y: auto; overscroll-behavior: contain; }
-.tpl-doc input { flex: 0 0 auto; width: 16px; height: 16px; }
-@media (max-width: 720px) {
-  .preset-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-  .preset { padding: 10px 12px; }
-  .tpl-text { font-size: 14px; }
-  .tpl-actions .src-btn { flex: 1 1 auto; }
-  .tpl-state { flex: 1 1 100%; }
-}
-
-/* the template in use, said once at the top of its tab */
+/* the mode in use, said once at the top of its tab */
 .in-use { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-family: var(--sans); }
 .in-use-label {
   font-size: 10.5px; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase;
@@ -1093,10 +1051,36 @@ select.src-input, .pipeline-ctrl-group select {
 }
 .in-use-name { font: 700 17px var(--serif); color: var(--ink); }
 .in-use-meta { font-size: 12.5px; color: var(--faint); }
-.preset .badge { margin-left: 4px; vertical-align: 1px; }
-.callout.info { border-color: var(--info); background: var(--info-bg); color: var(--ink-2); margin: 12px 0 0; }
 .ws-template { width: 100%; justify-content: space-between; }
 .ws-template .faint { color: var(--faint); font-size: 12px; }
+
+/* ---- Mode ---- */
+.mode-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+.mode-card { display: flex; flex-direction: column; gap: 6px; font-family: var(--sans); }
+.mode-card.in-use-card { border-color: var(--accent-line); }
+.mode-card-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.mode-name { font: 700 16px var(--serif); color: var(--ink); margin-right: 2px; }
+.mode-about { font: 13px/1.5 var(--sans); color: var(--muted); }
+.mode-by { font-size: 12px; color: var(--faint); }
+.mode-fixed { font: 12.5px/1.5 var(--sans); color: var(--faint); margin-top: 6px; }
+.mode-start { margin-top: auto; align-self: flex-start; }
+.mode-current .mode-about { margin-top: 8px; }
+.mode-instructions { margin: 4px 0 6px; font-family: var(--sans); }
+.mode-instructions summary { cursor: pointer; font-size: 12.5px; color: var(--muted); }
+.mode-instructions summary:hover { color: var(--ink); }
+.mode-ins-label {
+  margin: 12px 0 4px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.6px;
+  text-transform: uppercase; color: var(--faint);
+}
+.mode-ins {
+  margin: 0; padding: 10px 12px; max-height: 260px; overflow: auto;
+  border: 1px solid var(--line-soft); border-radius: var(--radius); background: var(--field);
+  font: 12.5px/1.55 var(--sans); color: var(--ink-2); white-space: pre-wrap;
+}
+.mode-setup { border-color: var(--gold-line); background: var(--gold-bg); font: 13.5px/1.55 var(--sans); color: var(--ink-2); }
+.mode-setup-title { font: 700 17px var(--serif); color: var(--ink); margin-bottom: 4px; }
+.ws-template.not-started { color: var(--gold); border-color: var(--gold-line); }
+.callout.setup { border-color: var(--gold-line); background: var(--gold-bg); color: var(--ink-2); justify-content: space-between; flex-wrap: wrap; }
 </style>
 </head>
 <body>
@@ -1114,7 +1098,7 @@ select.src-input, .pipeline-ctrl-group select {
       <button class="nav-btn owner-only" data-view="stats" onclick="showView('stats')">Stats</button>
       <button class="nav-btn manager-only" data-view="pipeline" onclick="showView('pipeline')">Pipeline</button>
       <button class="nav-btn editor-only" data-view="sources" onclick="showView('sources')">Sources</button>
-      <button class="nav-btn manager-only" data-view="template" onclick="showView('template')">Template</button>
+      <button class="nav-btn editor-only" data-view="mode" onclick="showView('mode')">Mode</button>
       <button class="nav-btn" data-view="workspaces" onclick="showView('workspaces')">Workspaces</button>
       <button class="nav-btn accounts-only" data-view="users" onclick="showView('users')">Users</button>
       <button class="nav-btn manager-only" data-view="audit" onclick="showView('audit')">Audit</button>
@@ -1182,6 +1166,10 @@ select.src-input, .pipeline-ctrl-group select {
         <button id="ws-pause-btn" class="pause-btn running" onclick="toggleWsPause()" title="This workspace's tasks wait; other workspaces go on">Pause workspace</button>
         <button id="pause-btn" class="pause-btn running owner-only" onclick="togglePause()" title="Every workspace's tasks wait">Pause all</button>
       </div>
+    </div>
+    <div id="pipeline-setup" class="callout setup" role="status">
+      <span>Not started: this workspace reads its documents' text, and makes no points or posts until it has a mode.</span>
+      <button class="src-btn" onclick="showView('mode')">Choose a mode →</button>
     </div>
     <div id="pipeline-pause-banner" class="callout warn" role="status">
       <span class="callout-icon" aria-hidden="true">⏸</span>
@@ -1339,65 +1327,18 @@ select.src-input, .pipeline-ctrl-group select {
   </div>
 </div>
 
-<div id="view-template" style="display:none">
+<div id="view-mode" style="display:none">
   <div class="admin-page">
     <div class="view-head">
       <div>
-        <div class="view-title">Template</div>
-        <div id="tpl-sub" class="view-sub">What this workspace looks for in its documents, and how it writes</div>
+        <div class="view-title">Mode</div>
+        <div id="mode-sub" class="view-sub">How this workspace reads its documents and writes its posts</div>
       </div>
     </div>
+    <div class="block"><div id="mode-current"></div></div>
     <div class="block">
-      <div id="tpl-in-use" class="card in-use"></div>
-    </div>
-    <div class="block">
-      <div class="block-head"><div class="stats-heading">Start from a preset</div></div>
-      <div id="tpl-presets" class="preset-grid" role="radiogroup" aria-label="Preset"></div>
-      <div id="tpl-unsaved" class="callout info" role="status"></div>
-    </div>
-    <div class="block">
-      <div class="block-head"><div class="stats-heading">Instructions</div></div>
-      <div class="card tpl-card">
-        <div class="tpl-field">
-          <label for="tpl-compile">Which points to take</label>
-          <div class="field-hint">Read for each part of a document: what counts as a point worth keeping.</div>
-          <textarea id="tpl-compile" class="tpl-text" spellcheck="false" oninput="tplEdited()"></textarea>
-          <div class="tpl-count" data-for="tpl-compile"></div>
-        </div>
-        <div class="tpl-field">
-          <label for="tpl-post">How to write a post</label>
-          <div class="field-hint">Each point becomes a post written to these instructions.</div>
-          <textarea id="tpl-post" class="tpl-text" spellcheck="false" oninput="tplEdited()"></textarea>
-          <div class="tpl-count" data-for="tpl-post"></div>
-        </div>
-        <div class="tpl-field">
-          <label for="tpl-synthesis">How to write a synthesis</label>
-          <div class="field-hint">Related points, across the workspace's documents, written up together.</div>
-          <textarea id="tpl-synthesis" class="tpl-text" spellcheck="false" oninput="tplEdited()"></textarea>
-          <div class="tpl-count" data-for="tpl-synthesis"></div>
-        </div>
-        <p class="tpl-note">dwitter adds what it depends on after these: keeping to the document's text, the reply's format, and the rules for diagrams and math. Instructions can't change those.</p>
-        <div class="tpl-actions">
-          <span id="tpl-state" class="tpl-state"></span>
-          <button id="tpl-discard" class="src-btn" onclick="discardTemplate()">Discard changes</button>
-          <button id="tpl-save" class="src-btn primary" onclick="saveTemplate()">Save</button>
-        </div>
-      </div>
-    </div>
-    <div id="tpl-behind-block" class="block" style="display:none">
-      <div class="block-head">
-        <div class="stats-heading">Read with an older template <span id="tpl-behind-count" class="count"></span></div>
-        <label class="check"><input id="tpl-all" type="checkbox" checked onchange="tplSelectAll(this.checked)"> all</label>
-      </div>
-      <div id="tpl-behind" class="row-list"></div>
-      <div class="tpl-actions">
-        <span class="tpl-state">Their points are read again with the current template. Posts not yet published are replaced; published ones stay.</span>
-        <button id="tpl-rerun" class="src-btn primary" onclick="rerunDocs()">Re-run</button>
-      </div>
-    </div>
-    <div id="tpl-history-block" class="block" style="display:none">
-      <div class="block-head"><div class="stats-heading">Versions</div></div>
-      <div id="tpl-history" class="row-list"></div>
+      <div class="block-head"><div id="mode-library-head" class="stats-heading">All modes</div></div>
+      <div id="mode-library" class="mode-grid" data-skeleton="cards"></div>
     </div>
   </div>
 </div>
@@ -1599,7 +1540,7 @@ function showView(view) {
   document.getElementById('view-stats').style.display    = view === 'stats'    ? '' : 'none';
   document.getElementById('view-pipeline').style.display = view === 'pipeline' ? '' : 'none';
   document.getElementById('view-sources').style.display  = view === 'sources'  ? '' : 'none';
-  document.getElementById('view-template').style.display = view === 'template' ? '' : 'none';
+  document.getElementById('view-mode').style.display     = view === 'mode'     ? '' : 'none';
   document.getElementById('view-users').style.display    = view === 'users'    ? '' : 'none';
   document.getElementById('view-workspaces').style.display = view === 'workspaces' ? '' : 'none';
   document.getElementById('view-audit').style.display = view === 'audit' ? '' : 'none';
@@ -1611,7 +1552,7 @@ function showView(view) {
   if (view === 'pipeline') loadPipeline();
   if (view === 'stats')    loadStats();
   if (view === 'sources')  loadSources();
-  if (view === 'template') loadTemplate();
+  if (view === 'mode')     loadMode();
   if (view === 'users')    loadUsers();
   if (view === 'workspaces') loadWorkspaces();
   if (view === 'audit')    loadAudit();
@@ -2387,9 +2328,9 @@ async function loadWorkspaces() {
           </select>
         </div>
         <div class="ws-field">
-          <label>Template</label>
-          <button class="src-btn ws-template" title="Open its Template tab"
-                  onclick="openTemplate(${w.id})">${esc(w.template.name)}${w.template.edited ? ', edited' : ''} <span class="faint">v${w.template.version} →</span></button>
+          <label>Mode</label>
+          <button class="src-btn ws-template${w.mode ? '' : ' not-started'}" title="Open its Mode tab"
+                  onclick="openMode(${w.id})">${w.mode ? esc(w.mode.name) : 'Not started: choose'} <span class="faint">→</span></button>
         </div>
         ${me.role === 'owner' ? `
         <div class="ws-field">
@@ -2398,7 +2339,7 @@ async function loadWorkspaces() {
                  title="Share of pipeline turns against other workspaces"
                  onchange="setWeight(${w.id}, this.value)">
         </div>` : ''}
-      </div>` : `<div class="src-state" style="margin-top:8px">Visibility: ${esc(w.visibility)} · Strategy: ${esc(w.strategy)} · Delivery: ${w.delivery === 'at_once' ? 'all at once' : 'drip'} · Template: ${esc(w.template.name)}</div>`;
+      </div>` : `<div class="src-state" style="margin-top:8px">Visibility: ${esc(w.visibility)} · Strategy: ${esc(w.strategy)} · Delivery: ${w.delivery === 'at_once' ? 'all at once' : 'drip'} · Mode: ${w.mode ? esc(w.mode.name) : 'not started'}</div>`;
 
     return `
       <div class="ws-card${isCurrent ? ' is-current' : ''}${w.deleted_at ? ' is-deleted' : ''}">
@@ -2529,210 +2470,91 @@ async function memberAction(action, id, user, access) {
   loadMembers(id);
 }
 
-// ---- Template ----
-// A workspace's instructions: started from a preset, saved as versions.
-// Edits not yet saved are kept per workspace, so switching away loses none.
+// ---- Mode ----
+// A workspace in setup reads its documents' text and nothing more; started
+// with a mode from the library, that mode is its for good.
 
-let tpl = null;                 // the workspace's template, as last loaded
-const tplDrafts = {};           // workspace -> unsaved { preset, compile, post, synthesis }
-const TPL_FIELDS = ['compile', 'post', 'synthesis'];
+let modeData = null;   // /api/mode for the workspace shown
 
-const tplValue = f => document.getElementById('tpl-' + f).value;
-const tplSaved = () => ({ preset: tpl.preset, compile: tpl.compile, post: tpl.post, synthesis: tpl.synthesis });
-const tplDraft = () => tplDrafts[workspace] || tplSaved();
-// Different from what is saved: its preset, or any instruction.
-const tplDirty = () => !!tpl
-  && (tplDraft().preset !== tpl.preset || TPL_FIELDS.some(f => tplValue(f).trim() !== tpl[f].trim()));
-const presetName = id => (tpl?.presets.find(p => p.id === id) || { name: id }).name;
-
-async function loadTemplate() {
-  let data;
+async function loadMode() {
   try {
-    const res = await fetch(withWs('/api/template'));
-    data = await res.json();
+    const res = await fetch(withWs('/api/mode'));
+    const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed');
+    modeData = data;
   } catch (e) {
-    toast(e.message || "Couldn't load the template", 'error');
+    toast(e.message || "Couldn't load the mode", 'error');
     return;
   }
-  tpl = data;
-  renderTemplate();
+  renderMode();
 }
 
-function renderTemplate() {
-  const draft = tplDraft();
-  TPL_FIELDS.forEach(f => {
-    const area = document.getElementById('tpl-' + f);
-    area.value = draft[f];
-    area.maxLength = tpl.max_chars;
-  });
-  document.getElementById('tpl-sub').textContent =
-    `What ${wsName(workspace)} looks for in its documents, and how it writes`;
-  renderInUse();
-  renderPresets();
-  renderBehind();
-  renderHistory();
-  tplEdited();
-}
+// A mode's instructions, to read (never to edit: a mode in use is fixed).
+const modeInstructions = m => `
+  <details class="mode-instructions">
+    <summary>Instructions</summary>
+    ${[['compile', 'Which points to take'], ['post', 'How to write a post'], ['synthesis', 'How to write a synthesis']]
+      .map(([k, label]) => `<div class="mode-ins-label">${label}</div><pre class="mode-ins">${esc(m.instructions[k])}</pre>`).join('')}
+  </details>`;
 
-// What the workspace reads with now: its preset, version, and whether its
-// instructions were changed from the preset's.
-const inUseText = t => t.version
-  ? `${presetName(t.preset)}${t.edited ? ', edited' : ''} · version ${t.version}`
-  : `${presetName(t.preset)} · built in, never changed`;
-
-function renderInUse() {
-  const last = tpl.history[0];
-  document.getElementById('tpl-in-use').innerHTML = `
-    <span class="in-use-label">In use</span>
-    <span class="in-use-name">${esc(presetName(tpl.preset))}</span>
-    <span class="in-use-meta">${tpl.version
-      ? `version ${tpl.version}${tpl.edited ? ' · instructions edited from the preset' : ''}${last ? ` · saved ${esc(reltime(last.at))}${last.by ? ' by ' + esc(last.by) : ''}` : ''}`
-      : "the built-in preset dwitter has always used; save to change it"}</span>`;
-}
-
-function renderPresets() {
-  const picked = tplDraft().preset;
-  document.getElementById('tpl-presets').innerHTML = tpl.presets.map(p => `
-    <button class="preset${p.id === picked ? ' chosen' : ''}" role="radio" aria-checked="${p.id === picked}"
-            onclick="choosePreset('${p.id}')">
-      <span class="preset-name">${esc(p.name)}${p.id === tpl.preset ? ' <span class="badge ok">in use</span>' : ''}</span>
-      <span class="preset-about">${esc(p.about)}</span>
-    </button>`).join('');
-}
-
-// The instructions shown equal [t]'s.
-const tplShows = t => TPL_FIELDS.every(f => tplValue(f).trim() === t[f].trim());
-
-// A preset's instructions in place of the ones shown.  Asked first only
-// when that would lose typing: text that is neither what is saved nor the
-// preset picked.
-async function choosePreset(id) {
-  const p = tpl.presets.find(p => p.id === id);
-  const picked = tpl.presets.find(p => p.id === tplDraft().preset);
-  if (id === picked?.id && tplShows(p)) return;   // already shown as it is
-  const typed = !tplShows(tpl) && !(picked && tplShows(picked));
-  if (typed) {
-    const ok = await openModal({
-      title: `Start from ${p.name}?`,
-      body: 'Its instructions replace the ones shown here. Nothing changes until you save.',
-      confirmLabel: `Use ${p.name}`,
-    });
-    if (!ok) return;
-  }
-  tplDrafts[workspace] = { preset: id, compile: p.compile, post: p.post, synthesis: p.synthesis };
-  renderTemplate();
-}
-
-// After an edit: the counts, the draft kept, Save and Discard on or off.
-function tplEdited() {
-  if (!tpl) return;
-  document.querySelectorAll('.tpl-count').forEach(c => {
-    const n = document.getElementById(c.dataset.for).value.length;
-    c.textContent = `${fmtNum(n)} / ${fmtNum(tpl.max_chars)}`;
-    c.classList.toggle('warn', n > tpl.max_chars * 0.9);
-  });
-  const dirty = tplDirty();
-  if (dirty) tplDrafts[workspace] = { preset: tplDraft().preset, ...Object.fromEntries(TPL_FIELDS.map(f => [f, tplValue(f)])) };
-  else delete tplDrafts[workspace];
-  const empty = TPL_FIELDS.find(f => !tplValue(f).trim());
-  setOff(document.getElementById('tpl-save'), !dirty ? 'nothing changed' : empty ? 'every instruction needs some text' : null);
-  setOff(document.getElementById('tpl-discard'), dirty ? null : 'nothing changed');
-  document.getElementById('tpl-save').textContent = `Save as version ${tpl.version + 1}`;
-  document.getElementById('tpl-state').textContent = dirty ? 'Unsaved changes' : '';
-  const picked = tplDraft().preset, notice = document.getElementById('tpl-unsaved');
-  notice.classList.toggle('visible', dirty);
-  notice.textContent = !dirty ? ''
-    : picked !== tpl.preset
-      ? `Not saved: you picked ${presetName(picked)}. ${wsName(workspace)} keeps using ${presetName(tpl.preset)} until you save.`
-      : `Not saved: your edits apply once you save. Until then ${wsName(workspace)} keeps using ${inUseText(tpl)}.`;
-}
-
-function discardTemplate() {
-  delete tplDrafts[workspace];
-  renderTemplate();
-}
-
-async function saveTemplate() {
-  const body = { preset: tplDraft().preset, ...Object.fromEntries(TPL_FIELDS.map(f => [f, tplValue(f)])) };
-  try {
-    const saved = await postJSON(withWs('/api/template'), body);
-    delete tplDrafts[workspace];
-    toast(`Saved as version ${saved.version}`, 'ok');
-    await loadTemplate();
-    if (saved.behind.length) document.getElementById('tpl-behind-block').scrollIntoView({ behavior: 'smooth', block: 'start' });
-  } catch (e) { toast(e.message || 'Failed to save', 'error'); }
-}
-
-function renderBehind() {
-  const behind = tpl.behind;
-  document.getElementById('tpl-behind-block').style.display = behind.length ? '' : 'none';
-  document.getElementById('tpl-behind-count').textContent = behind.length;
-  document.getElementById('tpl-all').checked = true;
-  document.getElementById('tpl-behind').innerHTML = behind.map(d => `
-    <label class="row tpl-doc">
-      <input type="checkbox" class="tpl-pick" value="${d.id}" checked onchange="tplPicked()">
-      <div class="row-main">
-        <div class="row-title" title="${esc(d.name)}">${esc(d.name.replace(/\.[^.]+$/, ''))}</div>
-        <div class="row-sub">read with ${d.version ? 'version ' + d.version : 'the template before versions'}</div>
+function renderMode() {
+  const { mode, library } = modeData;
+  const manage = accessHere() === 'manager';
+  document.getElementById('mode-sub').textContent = mode
+    ? `How ${wsName(workspace)} reads its documents and writes its posts`
+    : `${wsName(workspace)} hasn't started yet`;
+  document.getElementById('mode-current').innerHTML = mode ? `
+    <div class="card mode-current">
+      <div class="in-use">
+        <span class="in-use-label">In use</span>
+        <span class="in-use-name">${esc(mode.name)}</span>
+        <span class="in-use-meta">by ${esc(mode.author)} · version ${esc(mode.version)}</span>
       </div>
-    </label>`).join('');
-  tplPicked();
-}
-
-const tplPicks = () => [...document.querySelectorAll('.tpl-pick:checked')].map(i => Number(i.value));
-
-function tplSelectAll(on) {
-  document.querySelectorAll('.tpl-pick').forEach(i => { i.checked = on; });
-  tplPicked();
-}
-
-function tplPicked() {
-  const n = tplPicks().length;
-  const btn = document.getElementById('tpl-rerun');
-  btn.textContent = n ? `Re-run ${n} document${n === 1 ? '' : 's'}` : 'Re-run';
-  setOff(btn, n ? null : 'choose the documents to re-run');
-}
-
-async function rerunDocs() {
-  const docs = tplPicks();
-  const ok = await openModal({
-    title: `Re-run ${docs.length} document${docs.length === 1 ? '' : 's'}?`,
-    body: `They are read again with version ${tpl.version}. Their posts not yet published are replaced by new ones; published posts stay in the feed.`,
-    confirmLabel: 'Re-run',
-  });
-  if (!ok) return;
-  try {
-    const { rerun } = await postJSON(withWs('/api/template/rerun'), { docs });
-    toast(rerun === docs.length ? `Re-running ${rerun}: see Pipeline`
-          : `Re-running ${rerun} of ${docs.length}; the others have no text yet or were removed`, 'ok');
-    loadTemplate();
-  } catch (e) { toast(e.message || 'Failed to re-run', 'error'); }
-}
-
-function renderHistory() {
-  const rows = tpl.history;
-  document.getElementById('tpl-history-block').style.display = rows.length ? '' : 'none';
-  document.getElementById('tpl-history').innerHTML = rows.map(v => `
-    <div class="row">
-      <span class="badge${v.version === tpl.version ? ' ink' : ''}">v${v.version}</span>
-      <div class="row-main">
-        <div class="row-title">${esc(presetName(v.preset))}${v.version === tpl.version ? ' <span class="badge info">current</span>' : ''}</div>
-        <div class="row-sub">saved ${esc(reltime(v.at))}${v.by ? ' by ' + esc(v.by) : ''}</div>
+      <p class="mode-about">${esc(mode.about)}</p>
+      <p class="mode-fixed">A workspace's mode is chosen once, when it starts, and stays: every point and post here was made the same way.</p>
+      ${modeInstructions(mode)}
+    </div>` : `
+    <div class="card mode-setup">
+      <div class="mode-setup-title">Not started</div>
+      <p>${esc(wsName(workspace))} watches its sources and reads their text, but makes no points and no posts until it has a mode.
+         ${manage ? 'Choose one below. <b>A mode can\'t be changed once the workspace starts</b>, so read its instructions first.'
+                  : 'Its managers choose one.'}</p>
+    </div>`;
+  document.getElementById('mode-library-head').textContent = mode ? 'All modes' : 'Choose a mode';
+  document.getElementById('mode-library').innerHTML = library.map(m => `
+    <div class="card mode-card${mode && mode.id === m.id ? ' in-use-card' : ''}">
+      <div class="mode-card-head">
+        <span class="mode-name">${esc(m.name)}</span>
+        ${mode && mode.id === m.id ? '<span class="badge ok">in use</span>' : ''}
+        ${m.built_in ? '<span class="badge">built in</span>' : ''}
       </div>
+      <p class="mode-about">${esc(m.about)}</p>
+      <div class="mode-by">by ${esc(m.author)} · version ${esc(m.version)}</div>
+      ${modeInstructions(m)}
+      ${!mode && manage ? `<button class="src-btn primary mode-start" onclick="startWorkspace('${m.id}')">Start with ${esc(m.name)}</button>` : ''}
     </div>`).join('');
 }
 
-// A workspace's Template tab, from its card.
-function openTemplate(id) {
-  if (id !== workspace) switchWorkspace(id);
-  showView('template');
+async function startWorkspace(id) {
+  const m = modeData.library.find(m => m.id === id);
+  const ok = await openModal({
+    title: `Start ${wsName(workspace)} with ${m.name}?`,
+    body: `Its documents are read with the ${m.name} mode, and the feed fills from them. Once started, the mode can't be changed.`,
+    confirmLabel: `Start with ${m.name}`,
+  });
+  if (!ok) return;
+  try {
+    const { queued } = await postJSON('/api/workspaces/start', { id: workspace, mode: id });
+    toast(queued ? `Started: reading ${queued} document${queued === 1 ? '' : 's'}` : 'Started: documents are read as they arrive', 'ok');
+    loadMode();
+  } catch (e) { toast(e.message || 'Failed to start', 'error'); }
 }
 
-// Unsaved instructions in any workspace: leaving the page asks first.
-window.addEventListener('beforeunload', e => {
-  if (Object.keys(tplDrafts).length) e.preventDefault();
-});
+// A workspace's Mode tab, from its card.
+function openMode(id) {
+  if (id !== workspace) switchWorkspace(id);
+  showView('mode');
+}
 
 // ---- Audit ----
 
@@ -2828,7 +2650,7 @@ function switchWorkspace(id) {
   }
   if (currentView === 'pipeline') loadPipeline();
   if (currentView === 'sources')  loadSources();
-  if (currentView === 'template') loadTemplate();
+  if (currentView === 'mode')     loadMode();
   if (currentView === 'audit')    loadAudit();
   if (currentView === 'workspaces') loadWorkspaces();
 }
@@ -3293,6 +3115,7 @@ async function loadPipeline() {
       renderServeMode();
     } else {
       lastJobs = resp.jobs;
+      document.getElementById('pipeline-setup').classList.toggle('visible', !ws.mode);
       allPausedState = !!state.paused;
       wsPausedState = !!ws.paused;
       setPauseBtn(allPausedState);

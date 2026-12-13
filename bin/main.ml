@@ -111,6 +111,12 @@ let parse_llm_backends s =
 
 let flag name spec doc = (name, spec, doc)
 
+(* --export-mode ID: a built-in mode's document, to share or to start from *)
+let export_mode id =
+  match List.find_opt (fun (m : Mode.t) -> m.id = id) Mode.built_in with
+  | Some m -> print_endline (Yojson.Basic.pretty_to_string (Mode.to_json m)); exit 0
+  | None -> Printf.eprintf "no built-in mode %s\n" id; exit 2
+
 let () = Arg.parse [
   flag "--port"             (Arg.Int    (fun v -> port_ref            := v)) " HTTP port [DWITTER_PORT, default 8080]";
   flag "--data-dir"         (Arg.String (fun v -> data_dir_ref        := v)) " Where dwitter keeps its database, docs and caches [DWITTER_DATA_DIR, default $XDG_DATA_HOME/dwitter or ~/.local/share/dwitter]";
@@ -129,6 +135,8 @@ let () = Arg.parse [
   flag "--serve"            (Arg.Unit   (fun () -> serve_ref          := true)) " Serve-only mode: no pipeline [DWITTER_SERVE]";
   flag "--debug"            (Arg.String (fun v -> debug_path_ref      := v)) " Debug a single PDF and exit";
   flag "--version"          (Arg.Unit   (fun () -> print_endline ("dwitter " ^ Version.version); exit 0)) " Print the version and exit";
+  flag "--export-mode"      (Arg.String export_mode)
+    (" Print a built-in mode as JSON and exit: " ^ String.concat ", " (List.map (fun (m : Mode.t) -> m.id) Mode.built_in));
 ] (fun _ -> ())
   ("dwitter [options]\n\
     Sources (--source / DWITTER_SOURCES):\n" ^ Source.usage ())
@@ -183,7 +191,7 @@ let run_debug ~env ~cfg path =
   | chunk :: _ ->
     Printf.printf "sending to %s  (temperature=0.0)…\n%!" backend.Types.model;
     let t1 = Unix.gettimeofday () in
-    let pois = match Generate.compile_chunk ~env ~cfg ~backend ~instructions:Template.default.compile ~corrections:[] ~lang:"English" chunk with
+    let pois = match Generate.compile_chunk ~env ~cfg ~backend ~instructions:Mode.research.instructions.compile ~corrections:[] ~lang:"English" chunk with
       | Ok pois -> pois
       | Error e -> Printf.printf "\nCOMPILE FAILED — %s\n" e; []
     in
@@ -204,7 +212,7 @@ let run_debug ~env ~cfg path =
         poi.Types.fact backend.Types.model;
       let t2    = Unix.gettimeofday () in
       let name  = Filename.basename path in
-      (match Generate.generate_dweet ~env ~cfg ~backend ~instructions:Template.default.post ~source_doc:name ~lang:"English" poi with
+      (match Generate.generate_dweet ~env ~cfg ~backend ~instructions:Mode.research.instructions.post ~source_doc:name ~lang:"English" poi with
       | Error e -> Printf.printf "\nFAILED — %s\n" e
       | Ok d ->
         Printf.printf "\ndone in %.2fs\n\n\027[1m--- dweet ---\027[0m\n%s\n\027[1m--- end ---\027[0m\n\ntags  [%s]\n"

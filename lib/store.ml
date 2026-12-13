@@ -24,7 +24,9 @@ let schema = {|
     weight     INTEGER NOT NULL DEFAULT 1 CHECK (weight BETWEEN 1 AND 100),  -- its share of the pipeline's turns
     paused     INTEGER NOT NULL DEFAULT 0,                                   -- 1: its tasks wait
     strategy   TEXT    NOT NULL DEFAULT 'spread' CHECK (strategy IN ('spread', 'random', 'synthesis')),
-    delivery   TEXT    NOT NULL DEFAULT 'drip' CHECK (delivery IN ('drip', 'at_once'))
+    delivery   TEXT    NOT NULL DEFAULT 'drip' CHECK (delivery IN ('drip', 'at_once')),
+    mode       TEXT,                         -- its mode's JSON, fixed when started; NULL: in setup
+    started_at REAL
   );
   INSERT OR IGNORE INTO workspaces (id, name, created_at) VALUES (1, 'Default', unixepoch());
   -- Text extracted from a file, by its content hash: shared by the
@@ -62,9 +64,7 @@ let schema = {|
     tags           TEXT    NOT NULL,
     corrections    TEXT,
     synthesized_at REAL,
-    created_at     REAL    NOT NULL,
-    template_version INTEGER,   -- the workspace's template it was made with (NULL: before templates)
-    retired_at     REAL         -- re-run: no longer the doc's; kept for the posts it backs
+    created_at     REAL    NOT NULL
   );
   CREATE TABLE IF NOT EXISTS dweets (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -75,8 +75,7 @@ let schema = {|
     created_at REAL    NOT NULL,
     status     TEXT    NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','posted','flagged')),
     posted_at  REAL,
-    diagram    TEXT,
-    template_version INTEGER   -- the template its post style came from
+    diagram    TEXT
   );
   CREATE TABLE IF NOT EXISTS tasks (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -176,22 +175,15 @@ let schema = {|
     source_pois    TEXT NOT NULL,
     source_doc_ids TEXT NOT NULL,
     created_at  REAL NOT NULL,
-    diagram     TEXT,
-    template_version INTEGER
+    diagram     TEXT
   );
-  -- A workspace's template, every version kept: what its pipeline is told
-  -- to look for and how to write (Template).  None yet: the built-in
-  -- research preset, version 0.
-  CREATE TABLE IF NOT EXISTS templates (
-    workspace_id INTEGER NOT NULL,
-    version      INTEGER NOT NULL CHECK (version >= 1),
-    preset       TEXT    NOT NULL,   -- the preset it was started from
-    compile      TEXT    NOT NULL,   -- instructions: which points to take
-    post         TEXT    NOT NULL,   -- instructions: how to write a post
-    synthesis    TEXT    NOT NULL,   -- instructions: how to write a synthesis
-    created_at   REAL    NOT NULL,
-    created_by   TEXT    NOT NULL DEFAULT '',
-    PRIMARY KEY (workspace_id, version)
+  -- Modes saved in this instance (the built-in ones are dwitter's own):
+  -- each a mode's JSON document (Mode).
+  CREATE TABLE IF NOT EXISTS modes (
+    id       TEXT PRIMARY KEY,
+    doc      TEXT NOT NULL,
+    saved_at REAL NOT NULL,
+    saved_by TEXT NOT NULL DEFAULT ''
   );
   CREATE TABLE IF NOT EXISTS feed_tags (
     item_type TEXT    NOT NULL,
@@ -316,6 +308,11 @@ let int_opt_col s i =
 let float_opt_col s i =
   match Sqlite3.column s i with
   | Sqlite3.Data.FLOAT f -> Some f
+  | _ -> None
+
+let text_opt_col s i =
+  match Sqlite3.column s i with
+  | Sqlite3.Data.TEXT t -> Some t
   | _ -> None
 
 (* --- Opening --- *)
@@ -690,88 +687,24 @@ let purge_workspace store w =
     delete_unused_texts store "SELECT hash FROM purge";
     List.iter (fun table ->
       exec store (Printf.sprintf "DELETE FROM %s WHERE workspace_id = ?" table) ~args:[ws w])
-      ["source_entries"; "sources"; "memberships"; "invites"; "templates"];
+      ["source_entries"; "sources"; "memberships"; "invites"];
     exec store "DELETE FROM workspaces WHERE id = ?" ~args:[ws w])
 
-(* --- Templates ---
-   Only storage: presets, and what a template may hold, are Template's. *)
+(* --- Modes ---
+   Only storage: what a mode is, and the built-in ones, are Mode's. *)
 
-type template_row = {
-  tr_version   : int;
-  tr_preset    : string;
-  tr_compile   : string;
-  tr_post      : string;
-  tr_synthesis : string;
-  tr_at        : float;
-  tr_by        : string;
-}
+(* The documents of the modes saved in this instance, by id. *)
+let saved_modes store =
+  query store "SELECT doc FROM modes ORDER BY id" (fun s -> text_col s 0)
 
-let template_cols = "version, preset, compile, post, synthesis, created_at, created_by"
-let template_of s =
-  { tr_version   = int_col s 0
-  ; tr_preset    = text_col s 1
-  ; tr_compile   = text_col s 2
-  ; tr_post      = text_col s 3
-  ; tr_synthesis = text_col s 4
-  ; tr_at        = float_col s 5
-  ; tr_by        = text_col s 6
-  }
+(* A workspace's mode document; None: in setup. *)
+let workspace_mode store w =
+  query_one store "SELECT mode FROM workspaces WHERE id = ?" ~args:[ ws w ] (fun s -> text_opt_col s 0)
+  |> Option.join
 
-(* The latest version, if the workspace has saved one. *)
-let current_template store w =
-  query_one store
-    ("SELECT " ^ template_cols ^ " FROM templates WHERE workspace_id = ? ORDER BY version DESC LIMIT 1")
-    ~args:[ ws w ] template_of
-
-(* Every version, newest first. *)
-let template_history store w =
-  query store ("SELECT " ^ template_cols ^ " FROM templates WHERE workspace_id = ? ORDER BY version DESC")
-    ~args:[ ws w ] template_of
-
-(* Saved as the next version; -> that version. *)
-let insert_template store w ~by ~preset ~compile ~post ~synthesis =
-  with_transaction store (fun () ->
-    let version = 1 + count store "SELECT COALESCE(MAX(version), 0) FROM templates WHERE workspace_id = ?" ~args:[ ws w ] in
-    exec store
-      {|INSERT INTO templates (workspace_id, version, preset, compile, post, synthesis, created_at, created_by)
-        VALUES (?,?,?,?,?,?,?,?)|}
-      ~args:
-        [ ws w
-        ; Int version
-        ; Text preset
-        ; Text compile
-        ; Text post
-        ; Text synthesis
-        ; Float (Unix.gettimeofday ())
-        ; Text by
-        ];
-    version)
-
-(* A workspace's docs read with an older template than [current]: (id,
-   name, the oldest version among its points; 0 for before templates). *)
-let docs_behind_template store w ~current =
-  query store
-    {|SELECT d.id, d.file_name, MIN(COALESCE(p.template_version, 0))
-      FROM docs d JOIN pois p ON p.doc_id = d.id AND p.retired_at IS NULL
-      WHERE d.workspace_id = ? AND d.status <> 'removed'
-      GROUP BY d.id
-      HAVING MIN(COALESCE(p.template_version, 0)) < ?
-      ORDER BY d.file_name COLLATE NOCASE|}
-    ~args:[ ws w; Int current ]
-    (fun s -> (int_col s 0, text_col s 1, int_col s 2))
-
-(* A re-run of [doc_id]: its points retired (kept, for the published posts
-   they back, and the corrections they carry), its unpublished posts and
-   waiting tasks dropped.  Its next pass starts from nothing. *)
-let retire_doc_outputs store doc_id =
-  with_transaction store (fun () ->
-    let doc = [ Int doc_id ] in
-    exec store "UPDATE pois SET retired_at = ? WHERE doc_id = ? AND retired_at IS NULL"
-      ~args:[ Float (Unix.gettimeofday ()); Int doc_id ];
-    exec store {|DELETE FROM feed_tags WHERE item_type = 'dweet'
-                 AND item_id IN (SELECT id FROM dweets WHERE doc_id = ? AND status = 'queued')|} ~args:doc;
-    exec store "DELETE FROM dweets WHERE doc_id = ? AND status = 'queued'" ~args:doc;
-    exec store "DELETE FROM tasks WHERE doc_id = ? AND status IN ('pending', 'failed')" ~args:doc)
+let set_workspace_mode store w doc =
+  exec store "UPDATE workspaces SET mode = ?, started_at = ? WHERE id = ? AND mode IS NULL"
+    ~args:[ Text doc; Float (Unix.gettimeofday ()); ws w ]
 
 (* --- Users and invites ---
    Only storage: the rules (names, passwords, keeping an admin) are Auth's. *)
@@ -1311,22 +1244,21 @@ let poi_of_cols s i =
 (* Within the same (doc, chunk_idx), if an existing POI has a similar fact,
    merge it (pick longer fields, union tags) and return None.
    Otherwise insert a new POI and return Some id. *)
-let insert_poi_merge store ~version doc_id chunk_idx (p : poi) =
-  (* only the doc's own points: a re-run's retired ones are left alone *)
+let insert_poi_merge store doc_id chunk_idx (p : poi) =
   let candidates =
-    query store "SELECT id, fact, why, hook, tags FROM pois WHERE doc_id = ? AND chunk_idx = ? AND retired_at IS NULL"
+    query store "SELECT id, fact, why, hook, tags FROM pois WHERE doc_id = ? AND chunk_idx = ?"
       ~args:[ Int doc_id; Int chunk_idx ]
       (fun s -> (int_col s 0, poi_of_cols s 1))
   in
   let merge (id, existing) =
     let merged = Generate.merge_pois existing p in
-    exec store "UPDATE pois SET fact=?, why=?, hook=?, tags=?, template_version=? WHERE id=?"
-      ~args:[ Text merged.fact; Text merged.why; Text merged.hook; Text (tags_to_json merged.tags); Int version; Int id ]
+    exec store "UPDATE pois SET fact=?, why=?, hook=?, tags=? WHERE id=?"
+      ~args:[ Text merged.fact; Text merged.why; Text merged.hook; Text (tags_to_json merged.tags); Int id ]
   in
   let insert () =
     exec store
-      {|INSERT INTO pois (doc_id, chunk_idx, fact, why, hook, tags, created_at, template_version)
-        VALUES (?,?,?,?,?,?,?,?)|}
+      {|INSERT INTO pois (doc_id, chunk_idx, fact, why, hook, tags, created_at)
+        VALUES (?,?,?,?,?,?,?)|}
       ~args:
         [ Int doc_id
         ; Int chunk_idx
@@ -1335,7 +1267,6 @@ let insert_poi_merge store ~version doc_id chunk_idx (p : poi) =
         ; Text p.hook
         ; Text (tags_to_json p.tags)
         ; Float (Unix.gettimeofday ())
-        ; Int version
         ];
     last_id store
   in
@@ -1432,9 +1363,9 @@ let find_synthesis_seeds store ~limit =
   query store
     {|SELECT p.id, d.id
       FROM pois p JOIN docs d ON d.id = p.doc_id
-      WHERE p.synthesized_at IS NULL AND p.retired_at IS NULL
+      WHERE p.synthesized_at IS NULL
       AND d.status <> 'removed'
-      AND (SELECT COUNT(*) FROM pois p2 WHERE p2.doc_id = p.doc_id AND p2.retired_at IS NULL) >= 2
+      AND (SELECT COUNT(*) FROM pois p2 WHERE p2.doc_id = p.doc_id) >= 2
       AND NOT EXISTS (
         SELECT 1 FROM tasks t
         WHERE t.kind = ?
@@ -1449,7 +1380,7 @@ let find_synthesis_seeds store ~limit =
 let find_same_doc_companions store poi_id ~limit =
   query store
     {|SELECT p2.id FROM pois p
-      JOIN pois p2 ON p2.doc_id = p.doc_id AND p2.id <> p.id AND p2.retired_at IS NULL
+      JOIN pois p2 ON p2.doc_id = p.doc_id AND p2.id <> p.id
       WHERE p.id = ?
       ORDER BY (p2.synthesized_at IS NOT NULL) ASC,
                ABS(p2.chunk_idx - p.chunk_idx) ASC, p2.id ASC
@@ -1480,10 +1411,10 @@ let synth_doc_names alias =
     {|(SELECT json_group_array(dd.file_name)
         FROM json_each(%s.source_doc_ids) j JOIN docs dd ON dd.id = j.value)|} alias
 
-let insert_synthesis store ~version ~source_pois ~source_doc_ids ~source_docs (s : synthesis) =
+let insert_synthesis store ~source_pois ~source_doc_ids ~source_docs (s : synthesis) =
   exec store
-    {|INSERT INTO syntheses (content, tags, source_pois, source_doc_ids, created_at, diagram, template_version)
-      VALUES (?,?,?,?,?,?,?)|}
+    {|INSERT INTO syntheses (content, tags, source_pois, source_doc_ids, created_at, diagram)
+      VALUES (?,?,?,?,?,?)|}
     ~args:
       [ Text s.content
       ; Text (tags_to_json s.tags)
@@ -1491,7 +1422,6 @@ let insert_synthesis store ~version ~source_pois ~source_doc_ids ~source_docs (s
       ; Text (pois_to_json source_doc_ids)
       ; Float s.created_at
       ; text_opt s.diagram
-      ; Int version
       ];
   let id = last_id store in
   insert_item_tags store "synthesis" id s.tags;
@@ -1520,10 +1450,10 @@ let get_poi_doc_position store poi_id =
     (fun s -> float_opt_col s 0)
   |> Option.join
 
-let insert_dweet store ~version ~poi_id ~doc_id (d : dweet) =
+let insert_dweet store ~poi_id ~doc_id (d : dweet) =
   exec store
-    {|INSERT OR IGNORE INTO dweets (poi_id, content, tags, doc_id, created_at, diagram, template_version)
-      VALUES (?,?,?,?,?,?,?)|}
+    {|INSERT OR IGNORE INTO dweets (poi_id, content, tags, doc_id, created_at, diagram)
+      VALUES (?,?,?,?,?,?)|}
     ~args:
       [ Int poi_id
       ; Text d.content
@@ -1531,7 +1461,6 @@ let insert_dweet store ~version ~poi_id ~doc_id (d : dweet) =
       ; Int doc_id
       ; Float d.created_at
       ; text_opt d.diagram
-      ; Int version
       ];
   let id = last_id store in
   insert_item_tags store "dweet" id d.tags;
@@ -2004,7 +1933,7 @@ let get_stats store =
       SUM(CASE WHEN status='done'    THEN 1 ELSE 0 END) AS done_,
       SUM(CASE WHEN status='failed'  THEN 1 ELSE 0 END) AS failed_
       FROM tasks),
-    pc AS (SELECT COUNT(*) AS cnt FROM pois WHERE retired_at IS NULL),
+    pc AS (SELECT COUNT(*) AS cnt FROM pois),
     dw AS (SELECT
       SUM(CASE WHEN status='queued'  THEN 1 ELSE 0 END) AS queued,
       SUM(CASE WHEN status='posted'  THEN 1 ELSE 0 END) AS posted,
@@ -2118,7 +2047,7 @@ let get_pipeline_status store =
         ) GROUP BY doc_id
       ),
       poi_counts AS MATERIALIZED (
-        SELECT doc_id, COUNT(*) AS poi_count FROM pois WHERE retired_at IS NULL GROUP BY doc_id
+        SELECT doc_id, COUNT(*) AS poi_count FROM pois GROUP BY doc_id
       ),
       dweet_counts AS MATERIALIZED (
         SELECT doc_id, COUNT(*) AS dweet_count FROM dweets GROUP BY doc_id
