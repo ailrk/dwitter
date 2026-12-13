@@ -29,7 +29,7 @@ function arg(v) {
   return esc(JSON.stringify(v));
 }
 
-const filters = { type: null, tags: new Set(), docs: new Set(), sources: new Set() };
+const filters = { tags: new Set(), docs: new Set(), sources: new Set() };
 const LIMIT = 20;
 let oldest = null;
 let loading = false;
@@ -52,13 +52,11 @@ function withWs(url) {
 }
 
 function hasActiveFilters() {
-  return filters.type !== null || filters.tags.size > 0 || filters.docs.size > 0
-      || filters.sources.size > 0;
+  return filters.tags.size > 0 || filters.docs.size > 0 || filters.sources.size > 0;
 }
 
 function filtersToQuery() {
   const params = [];
-  if (filters.type) params.push('type=' + encodeURIComponent(filters.type));
   if (filters.tags.size > 0)
     params.push('tags=' + [...filters.tags].map(encodeURIComponent).join(','));
   if (filters.docs.size > 0)
@@ -69,7 +67,6 @@ function filtersToQuery() {
 }
 
 function matchesFilters(msg) {
-  if (filters.type && msg.type !== filters.type) return false;
   if (filters.tags.size) {
     const tags = msg.tags || [];
     for (const t of filters.tags) if (!tags.includes(t)) return false;
@@ -98,12 +95,6 @@ function resetFeed() {
   list.innerHTML = '';
   sentinel.innerHTML = '<div class="spinner"></div>';
   loadMore();
-}
-
-function toggleTypeFilter(t) {
-  filters.type = filters.type === t ? null : t;
-  renderFilterBar();
-  resetFeed();
 }
 
 function addTagFilter(tag) {
@@ -146,7 +137,6 @@ function removeDocFilter(doc) {
 }
 
 function clearFilters() {
-  filters.type = null;
   filters.tags.clear();
   filters.docs.clear();
   filters.sources.clear();
@@ -155,8 +145,6 @@ function clearFilters() {
 }
 
 function renderFilterBar() {
-  document.getElementById('filter-synth').classList.toggle('active', filters.type === 'synthesis');
-  document.getElementById('filter-dweet').classList.toggle('active', filters.type === 'dweet');
   const tagChips = [...filters.tags].map(t =>
     `<span class="filter-chip">#${esc(t)}<button class="chip-remove" onclick="removeTagFilter(${arg(t)})">×</button></span>`
   );
