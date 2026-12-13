@@ -15,51 +15,10 @@ let make_status_cache () = {
   leaderboard = [];
 }
 
-(* SSE fan-out.  Each subscriber has a bounded queue drained by its own
-   connection fiber.  [broadcast] must never block — it runs on pipeline
-   runners, the poster and the status loop — so a subscriber whose queue is
-   full (a client that stopped reading) is dropped and its connection shut
-   down; browsers' EventSource reconnects on its own. *)
-type event = {
-  cursor : Store.Cursor.t option;   (* feed items: the SSE event id *)
-  data   : string;
-}
+type broker = Sse.t
 
-type subscriber = {
-  queue     : event Eio.Stream.t;
-  close     : unit -> unit;
-  workspace : workspace_id;            (* it hears its workspace's items only *)
-}
-
-type broker = {
-  mutable subs : subscriber list;
-  mutex        : Eio.Mutex.t;
-}
-
-let subscriber_capacity = 64
-
-let make_broker () = { subs = []; mutex = Eio.Mutex.create () }
-
-let subscribe broker sub =
-  with_mutex broker.mutex (fun () -> broker.subs <- sub :: broker.subs)
-
-let unsubscribe broker sub =
-  with_mutex broker.mutex (fun () ->
-    broker.subs <- List.filter (fun s -> s != sub) broker.subs)
-
-(* [workspace]: a feed item's, heard by that workspace's subscribers only;
-   None (status pings): heard by all. *)
-let broadcast ?cursor ?workspace broker data =
-  let msg = { cursor; data } in
-  let stalled = with_mutex broker.mutex (fun () ->
-    let ok, stalled = List.partition (fun s ->
-      Eio.Stream.length s.queue < subscriber_capacity) broker.subs in
-    (* below capacity, so [add] returns immediately *)
-    List.iter (fun s ->
-      if workspace = None || workspace = Some s.workspace then Eio.Stream.add s.queue msg) ok;
-    broker.subs <- ok;
-    stalled) in
-  List.iter (fun s -> s.close ()) stalled
+let make_broker = Sse.create
+let broadcast = Sse.broadcast
 
 (* Background loop: runs the heavy queries in a systhread (doesn't block
    the Eio event loop) and updates the cache.  One systhread at a time —
@@ -256,53 +215,53 @@ let broadcast_item broker store ~item_type id =
 let replay_batch = 100
 
 let handle_sse ~workspace ~store broker flow (req : Http_server.request) =
-  let resume = Option.bind (List.assoc_opt "last-event-id" req.headers)
-                 (fun s -> Store.Cursor.of_string (String.trim s)) in
-  let headers =
-    "HTTP/1.1 200 OK\r\n" ^
-    "Content-Type: text/event-stream\r\n" ^
-    "Cache-Control: no-cache\r\n" ^
-    "Connection: keep-alive\r\n\r\n"
+  let resume =
+    List.assoc_opt "last-event-id" req.headers
+    |> Fun.flip Option.bind (fun id -> Store.Cursor.of_string (String.trim id))
   in
-  let sub = {
-    queue = Eio.Stream.create subscriber_capacity;
-    (* shutting the socket down makes a write stuck on a dead client fail *)
-    close = (fun () -> try Eio.Flow.shutdown flow `All with _ -> ());
-    workspace;
-  } in
-  subscribe broker sub;
-  Fun.protect
-    ~finally:(fun () -> unsubscribe broker sub)
-    (fun () ->
-      Eio.Buf_write.with_flow flow (fun bw ->
-        let send (ev : event) =
-          Option.iter (fun c ->
-            Eio.Buf_write.printf bw "id: %s\n" (Store.Cursor.to_string c)) ev.cursor;
-          Eio.Buf_write.printf bw "data: %s\n\n" ev.data;
-          Eio.Buf_write.flush bw
-        in
-        Eio.Buf_write.string bw headers;
-        send { cursor = None; data = {|{"type":"status"}|} };
-        (* replay what was published after the client's last event *)
-        let rec replay after =
-          let items = Store.get_feed store ~cursor:(`After after) ~workspace ~limit:replay_batch
-                        ~offset:0 ~item_type:None ~tags:[] ~docs:[] () in
-          List.iter (fun fi ->
-            send { cursor = Some (Store.Cursor.of_item fi); data = feed_item_to_json fi }) items;
-          match List.rev items with
-          | last :: _ when List.length items = replay_batch -> replay (Store.Cursor.of_item last)
-          | last :: _ -> Store.Cursor.of_item last
-          | [] -> after
-        in
-        let seen = Option.map replay resume in
-        while true do
-          let ev = Eio.Stream.take sub.queue in
-          match ev.cursor, seen with
-          | Some c, Some last when Store.Cursor.compare c last <= 0 -> ()
-          | _ -> send ev
-        done
-      )
-    )
+  let head =
+    "HTTP/1.1 200 OK\r\n\
+     Content-Type: text/event-stream\r\n\
+     Cache-Control: no-cache\r\n\
+     Connection: keep-alive\r\n\r\n"
+  in
+  (* shutting the socket down makes a write stuck on a dead client fail *)
+  let close () = try Eio.Flow.shutdown flow `All with _ -> () in
+  let sub = Sse.subscriber ~close ~workspace in
+  let stream bw =
+    let send (event : Sse.event) =
+      Option.iter (fun c -> Eio.Buf_write.printf bw "id: %s\n" (Store.Cursor.to_string c)) event.cursor;
+      Eio.Buf_write.printf bw "data: %s\n\n" event.data;
+      Eio.Buf_write.flush bw
+    in
+    let send_item fi = send { cursor = Some (Store.Cursor.of_item fi); data = feed_item_to_json fi } in
+    (* what was published after the client's last event: -> the last sent *)
+    let rec replay after =
+      let items =
+        Store.get_feed store ~cursor:(`After after) ~workspace ~limit:replay_batch ~offset:0 ~item_type:None
+          ~tags:[] ~docs:[] ()
+      in
+      List.iter send_item items;
+      match List.rev items with
+      | last :: _ when List.length items = replay_batch -> replay (Store.Cursor.of_item last)
+      | last :: _ -> Store.Cursor.of_item last
+      | [] -> after
+    in
+    (* live events, but those the replay already sent *)
+    let rec live seen =
+      let event = Sse.next sub in
+      (match event.cursor, seen with
+       | Some c, Some last when Store.Cursor.compare c last <= 0 -> ()
+       | _ -> send event);
+      live seen
+    in
+    Eio.Buf_write.string bw head;
+    send { cursor = None; data = {|{"type":"status"}|} };
+    live (Option.map replay resume)
+  in
+  (* subscribed before the replay, so nothing published meanwhile is lost *)
+  Sse.subscribe broker sub;
+  Fun.protect ~finally:(fun () -> Sse.unsubscribe broker sub) (fun () -> Eio.Buf_write.with_flow flow stream)
 
 let doc_status_to_json ~llm_active (r : Store.doc_status_row) =
   `Assoc [
