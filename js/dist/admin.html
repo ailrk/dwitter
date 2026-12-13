@@ -168,6 +168,7 @@ select.src-input, input[type=number].src-input { cursor: pointer; }
 .stat-row .src-state { margin-top: 0; white-space: nowrap; }
 .uploads .stat-row .src-state { overflow: hidden; text-overflow: ellipsis; max-width: 65%; }
 .src-msg.error, .src-state.error { color: var(--warn); }
+.src-state.ok { color: var(--accent); }
 .src-msg.ok { color: var(--accent); }
 .user-role { flex: 0 0 auto; width: auto; }
 .user-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; flex-shrink: 0; }
@@ -176,14 +177,6 @@ body:not(.is-owner) .owner-only, body:not(.can-manage) .manager-only,
 body:not(.can-edit) .editor-only, body:not(.can-read) .reader-only,
 body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only { display: none !important; }
 .ws-weight { width: 4.5em; }
-.audit-all { font-family: var(--sans); font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 6px; margin-right: auto; }
-.audit-row { display: grid; grid-template-columns: 9em 8em 1fr; gap: 4px 12px; padding: 8px 0;
-             border-bottom: 1px solid var(--line-soft); font-family: var(--sans); font-size: 13px; }
-.audit-row .when, .audit-row .who { color: var(--faint); }
-.audit-row .what { overflow-wrap: anywhere; color: var(--ink-2); }
-.audit-row .why { grid-column: 3; color: var(--warn); }
-.audit-row.refused .what::before { content: "refused · "; color: var(--warn); font-weight: 600; }
-.audit-row.failed  .what::before { content: "failed · ";  color: var(--warn); font-weight: 600; }
 .members {
   margin-top: 12px;
   padding: 12px 14px;
@@ -617,8 +610,6 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   .job-name   { font-size: 14px; }
   .job-bottom { flex-wrap: wrap; gap: 2px 10px; }
   .job-detail { flex: 1 1 100%; }
-  .audit-row  { grid-template-columns: 1fr auto; }
-  .audit-row .what, .audit-row .why { grid-column: 1 / -1; }
 }
 
 .strategy-btn { font-weight: 600; flex-shrink: 0; }
@@ -903,6 +894,197 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 }
 .toast.ok { background: var(--accent-bg); color: var(--accent); border: 1px solid var(--accent-line); }
 .toast.error { background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn-line); }
+
+/* ---- Shared building blocks (Stats, Sources, Users, Audit) ---- */
+
+.view-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 26px 24px 6px;
+}
+.view-title { font-family: var(--serif); font-size: 22px; font-weight: 700; color: var(--ink); }
+.view-sub { font-family: var(--sans); font-size: 13px; color: var(--faint); margin-top: 3px; }
+
+.card {
+  background: var(--paper-elev);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 16px 18px;
+}
+.card-list { display: flex; flex-direction: column; gap: 12px; padding: 12px 24px 0; }
+.block { padding: 18px 24px 4px; }
+.block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.block-head .stats-heading { margin-bottom: 0; }
+
+/* key numbers */
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.kpi {
+  background: var(--paper-elev);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-family: var(--sans);
+  min-width: 0;
+}
+.kpi-label { font-size: 11px; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase; color: var(--faint); }
+.kpi-value { font-size: 24px; font-weight: 700; color: var(--ink); font-variant-numeric: tabular-nums; margin-top: 4px; }
+.kpi-hint { font-size: 12px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kpi.warn .kpi-value { color: var(--warn); }
+.kpi.active .kpi-value { color: var(--info); }
+
+/* a bar split into parts, with its legend */
+.split-bar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--paper-2); }
+.split-bar div { height: 100%; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 10px; font: 12px var(--sans); color: var(--muted); }
+.legend b { color: var(--ink-2); font-weight: 600; font-variant-numeric: tabular-nums; }
+.swatch { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: -0.5px; }
+
+/* rows in a bordered list: one line on a wide screen, stacked on a phone */
+.row-list { border: 1px solid var(--line); border-radius: 10px; background: var(--paper-elev); overflow: hidden; }
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line-soft);
+  font-family: var(--sans);
+  font-size: 13.5px;
+  min-width: 0;
+}
+.row:last-child { border-bottom: none; }
+.row-main { flex: 1 1 auto; min-width: 0; }
+.row-title { color: var(--ink); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-sub { color: var(--faint); font-size: 12px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; flex: 0 0 auto; }
+.row-actions .src-btn.danger { margin-left: 0; }
+.row-empty { padding: 14px; font: 13px var(--sans); color: var(--faint); }
+
+.avatar {
+  flex: 0 0 auto;
+  width: 30px; height: 30px; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  font: 700 13px var(--sans);
+  background: var(--paper-tint); color: var(--muted);
+  text-transform: uppercase;
+}
+
+.badge {
+  display: inline-block;
+  font: 600 11px var(--sans);
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--paper-2);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  white-space: nowrap;
+  vertical-align: 1px;
+}
+.badge.ok   { background: var(--accent-bg); color: var(--accent); border-color: var(--accent-line); }
+.badge.warn { background: var(--warn-bg); color: var(--warn); border-color: var(--warn-line); }
+.badge.info { background: var(--info-bg); color: var(--info); border-color: transparent; }
+.badge.ink  { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: 0 0 auto; }
+.dot.ok { background: var(--accent); }
+.dot.warn { background: var(--warn); }
+.dot.info { background: var(--info); }
+
+/* a row of filters above a list */
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.toolbar .src-input[type=search] { flex: 1 1 200px; }
+.toolbar select.src-input { flex: 0 0 auto; }
+.toolbar .check { font: 13px var(--sans); color: var(--muted); display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+
+/* ---- Logs ---- */
+
+.log-panel {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  max-height: 360px;
+}
+.log-entry.is-error .log-msg { color: #e88b7a; }
+.log-empty { padding: 14px 16px; font: 12px var(--mono); color: #9a9088; }
+
+/* ---- Audit ---- */
+
+.audit-row { display: flex; align-items: flex-start; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--line-soft);
+             font-family: var(--sans); font-size: 13px; }
+.audit-row:last-child { border-bottom: none; }
+.audit-row .when { flex: 0 0 6.5em; color: var(--faint); padding-top: 1px; }
+.audit-row .body { flex: 1 1 auto; min-width: 0; }
+.audit-row .what { color: var(--ink); font-weight: 600; }
+.audit-row .target { color: var(--muted); overflow-wrap: anywhere; margin-top: 2px; font-size: 12.5px; }
+.audit-row .why { color: var(--warn); margin-top: 2px; font-size: 12.5px; overflow-wrap: anywhere; }
+.audit-row .who { flex: 0 0 auto; color: var(--muted); text-align: right; max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---- Phones ---- */
+
+@media (max-width: 720px) {
+  /* the header: brand and links on one line, the tabs a row that scrolls */
+  header { padding: 8px 12px 0; }
+  .header-inner { gap: 6px 8px; }
+  .brand { flex: 1 1 auto; gap: 8px; }
+  .brand h1 { font-size: 19px; }
+  .ws-select { max-width: 9.5em; }
+  .ws-access-pill { display: none !important; }
+  .header-right { order: 2; margin-left: 0; gap: 0; font-size: 12px; }
+  .nav {
+    order: 3; flex: 1 1 100%; flex-wrap: nowrap; overflow-x: auto;
+    margin: 0 -12px; padding: 0 12px 8px;
+    scrollbar-width: none; -webkit-overflow-scrolling: touch;
+    /* a soft edge: there are more tabs than fit */
+    mask-image: linear-gradient(to right, transparent 0, #000 10px, #000 calc(100% - 28px), transparent);
+    -webkit-mask-image: linear-gradient(to right, transparent 0, #000 10px, #000 calc(100% - 28px), transparent);
+  }
+  .nav::-webkit-scrollbar { display: none; }
+  .nav-btn { flex: 0 0 auto; }
+
+  .view-head { padding: 20px 16px 4px; }
+  .view-title { font-size: 20px; }
+  .card-list, .block { padding-left: 16px; padding-right: 16px; }
+  .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .kpi-value { font-size: 21px; }
+
+  .row { flex-wrap: wrap; }
+  .row-main { flex: 1 1 0; }
+  .row-actions { flex: 1 1 100%; }
+  .row-actions .src-input { flex: 1 1 auto; }
+
+  .ws-card { padding: 14px; }
+  .ws-card-head .user-actions { flex: 1 1 100%; }
+  .ws-settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+  .lb-name { flex: 0 0 38%; }
+  .lb-section { padding: 18px 16px 0; }
+  .lb-scroll { margin: 0 -16px; padding: 0 16px 16px; }
+
+  .log-entry { grid-template-columns: minmax(0, 1fr) auto; white-space: normal; }
+  .log-entry .log-msg { grid-column: 1 / -1; color: #b8b0a5; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+  .audit-row { flex-wrap: wrap; gap: 2px 10px; }
+  .audit-row .when { flex: 0 0 auto; order: 2; font-size: 12px; }
+  .audit-row .who { order: 3; max-width: none; text-align: left; font-size: 12px; }
+  .audit-row .body { flex: 1 1 100%; order: 1; }
+
+  /* 16px keeps iOS from zooming in when a field is tapped */
+  .src-input, .pipeline-search, .modal-input, .modal-textarea, .ws-select, .pipeline-ctrl-group select { font-size: 16px; }
+  .toast-host { left: 12px; right: 12px; bottom: 12px; }
+  .toast { max-width: none; }
+  .modal-card { padding: 18px; }
+}
 </style>
 </head>
 <body>
@@ -961,8 +1143,24 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 
 <div id="view-stats" style="display:none">
   <div class="admin-page">
-    <div id="log-panel" class="log-panel owner-only"><div id="log-entries"></div></div>
+    <div class="view-head">
+      <div>
+        <div class="view-title">Instance</div>
+        <div class="view-sub">Every workspace together: documents, work, model servers, sources</div>
+      </div>
+    </div>
     <div id="stats-page"></div>
+    <div class="block owner-only">
+      <div class="block-head">
+        <div class="stats-heading">Pipeline log</div>
+      </div>
+      <div class="toolbar">
+        <input id="log-filter" class="src-input" type="search" placeholder="filter by document or message…" oninput="renderLogs()">
+        <label class="check"><input type="checkbox" id="log-errors" onchange="renderLogs()"> errors only</label>
+        <label class="check"><input type="checkbox" id="log-follow" checked onchange="renderLogs()"> follow</label>
+      </div>
+      <div id="log-panel" class="log-panel"><div id="log-entries"></div></div>
+    </div>
   </div>
 </div>
 
@@ -1008,29 +1206,47 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 
 <div id="view-audit" style="display:none">
   <div class="admin-page">
-    <div class="stats-section">
-      <div class="src-add-row" style="margin-bottom:8px">
-        <label class="owner-only audit-all"><input type="checkbox" id="audit-all" onchange="loadAudit()"> everyone's, not just this workspace</label>
-        <a id="audit-export" class="src-btn" href="#" onclick="exportAudit(event)">Export CSV</a>
+    <div class="view-head">
+      <div>
+        <div class="view-title">Audit log</div>
+        <div id="audit-sub" class="view-sub">Every change, sign-in and export, newest first</div>
       </div>
-      <div id="audit-list"></div>
-      <button id="audit-older" class="src-btn" style="display:none; margin-top:8px" onclick="loadAudit(true)">older</button>
+      <a id="audit-export" class="src-btn" href="#" onclick="exportAudit(event)">Export CSV</a>
+    </div>
+    <div class="block">
+      <div class="toolbar">
+        <input id="audit-filter" class="src-input" type="search" placeholder="filter by person, action or detail…" oninput="renderAudit()">
+        <select id="audit-outcome" class="src-input" onchange="renderAudit()">
+          <option value="">all outcomes</option>
+          <option value="ok">ok</option>
+          <option value="refused">refused</option>
+          <option value="failed">failed</option>
+        </select>
+        <label class="check owner-only"><input type="checkbox" id="audit-all" onchange="loadAudit()"> all workspaces</label>
+      </div>
+      <div id="audit-list" class="row-list"></div>
+      <button id="audit-older" class="src-btn" style="display:none; margin-top:10px" onclick="loadAudit(true)">Load older</button>
     </div>
   </div>
 </div>
 
 <div id="view-workspaces" style="display:none">
   <div class="admin-page">
-    <div class="stats-section creator-only">
-      <div class="stats-heading">New workspace</div>
+    <div class="view-head">
+      <div>
+        <div class="view-title">Workspaces</div>
+        <div class="view-sub">Each holds its own sources, members, pipeline and feed</div>
+      </div>
+    </div>
+    <div class="block creator-only">
+      <div class="block-head"><div class="stats-heading">New workspace</div></div>
       <form class="src-add-row" onsubmit="createWorkspace(event)">
         <input id="ws-name" class="src-input" placeholder="name, e.g. a client or a case" maxlength="64" required>
         <button class="src-btn primary" type="submit">Create</button>
       </form>
-      <div id="ws-msg" class="src-msg"></div>
     </div>
-    <div class="stats-section">
-      <div class="stats-heading">Workspaces</div>
+    <div class="block">
+      <div class="block-head"><div class="stats-heading">Your workspaces</div></div>
       <div id="ws-list" class="ws-list-grid"></div>
     </div>
   </div>
@@ -1038,38 +1254,46 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 
 <div id="view-users" style="display:none">
   <div class="admin-page">
-    <div class="stats-section">
-      <div class="stats-heading">Invite someone</div>
-      <div class="form-grid">
-        <div class="form-field">
-          <label for="invite-role">Account role</label>
-          <select id="invite-role" class="src-input" title="Their role across this instance"></select>
-        </div>
-        <div class="form-field">
-          <label for="invite-ws">Workspace (optional)</label>
-          <select id="invite-ws" class="src-input" title="A workspace they join, optional"
-                  onchange="inviteWsChanged()"></select>
-        </div>
-        <div class="form-field">
-          <label for="invite-access">Workspace access</label>
-          <select id="invite-access" class="src-input" disabled title="What they may do in it">
-            <option>reader</option><option>editor</option><option>manager</option>
-          </select>
-        </div>
-        <button class="src-btn primary" onclick="createInvite()">Create invite link</button>
+    <div class="view-head">
+      <div>
+        <div class="view-title">People</div>
+        <div class="view-sub">Accounts across the instance, and invite links waiting to be used</div>
       </div>
-      <div id="invite-out" class="src-add-row" style="display:none; margin-top:10px">
-        <input id="invite-link" class="src-input" readonly onclick="this.select()">
-        <button class="src-btn" onclick="copyInvite()">Copy</button>
-      </div>
-      <div id="invite-msg" class="src-msg"></div>
     </div>
-    <div class="stats-section">
-      <div class="stats-heading">Add a user</div>
-      <form class="form-grid" onsubmit="addUser(event)">
+    <div class="block">
+      <div class="block-head"><div class="stats-heading">Invite someone</div></div>
+      <div class="card">
+        <div class="form-grid">
+          <div class="form-field">
+            <label for="invite-role">Account role</label>
+            <select id="invite-role" class="src-input" title="Their role across this instance"></select>
+          </div>
+          <div class="form-field">
+            <label for="invite-ws">Workspace (optional)</label>
+            <select id="invite-ws" class="src-input" title="A workspace they join, optional"
+                    onchange="inviteWsChanged()"></select>
+          </div>
+          <div class="form-field">
+            <label for="invite-access">Workspace access</label>
+            <select id="invite-access" class="src-input" disabled title="What they may do in it">
+              <option>reader</option><option>editor</option><option>manager</option>
+            </select>
+          </div>
+          <button class="src-btn primary" onclick="createInvite()">Create invite link</button>
+        </div>
+        <div id="invite-out" class="src-add-row" style="display:none; margin-top:12px">
+          <input id="invite-link" class="src-input" readonly onclick="this.select()">
+          <button class="src-btn" onclick="copyInvite()">Copy</button>
+        </div>
+        <div class="view-sub" style="margin-top:10px">A link works once, for a week. The person chooses their own name and password.</div>
+      </div>
+    </div>
+    <div class="block">
+      <div class="block-head"><div class="stats-heading">Add an account directly</div></div>
+      <form class="card form-grid" onsubmit="addUser(event)">
         <div class="form-field">
           <label for="nu-name">Name</label>
-          <input id="nu-name" class="src-input" placeholder="name" maxlength="32" required>
+          <input id="nu-name" class="src-input" placeholder="name" maxlength="32" required autocomplete="off">
         </div>
         <div class="form-field">
           <label for="nu-role">Role</label>
@@ -1077,34 +1301,42 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
         </div>
         <div class="form-field">
           <label for="nu-pw">Temporary password</label>
-          <input id="nu-pw" class="src-input" type="password" placeholder="at least 8 characters" minlength="8" required>
+          <input id="nu-pw" class="src-input" type="password" placeholder="at least 8 characters" minlength="8" required autocomplete="new-password">
         </div>
-        <button class="src-btn primary" type="submit">Add user</button>
+        <button class="src-btn primary" type="submit">Add account</button>
       </form>
-      <div id="user-msg" class="src-msg"></div>
     </div>
-    <div class="stats-section">
-      <div class="stats-heading">Users</div>
-      <div id="users-list"></div>
+    <div class="block">
+      <div class="block-head">
+        <div class="stats-heading">Accounts</div>
+        <input id="users-filter" class="src-input" type="search" placeholder="filter…" style="flex:0 1 220px" oninput="renderUsers()">
+      </div>
+      <div id="users-list" class="row-list"></div>
     </div>
-    <div id="invites-section" class="stats-section" style="display:none">
-      <div class="stats-heading">Pending invites</div>
-      <div id="invites-list"></div>
+    <div id="invites-section" class="block" style="display:none">
+      <div class="block-head"><div class="stats-heading">Pending invites</div></div>
+      <div id="invites-list" class="row-list"></div>
     </div>
   </div>
 </div>
 
 <div id="view-sources" style="display:none">
   <div class="admin-page">
-    <div class="stats-section manager-only">
-      <div class="stats-heading">Add a feed</div>
+    <div class="view-head">
+      <div>
+        <div class="view-title">Sources</div>
+        <div id="sources-sub" class="view-sub">Where this workspace's documents come from</div>
+      </div>
+    </div>
+    <div class="block manager-only">
+      <div class="block-head"><div class="stats-heading">Add a feed</div></div>
       <form class="src-add-row" onsubmit="addFeed(event)">
         <input id="feed-url" class="src-input" type="url" placeholder="paste an RSS or Atom link" required>
-        <button id="feed-add" class="src-btn primary" type="submit">Add</button>
+        <button id="feed-add" class="src-btn primary" type="submit">Add feed</button>
       </form>
       <div id="feed-msg" class="src-msg"></div>
     </div>
-    <div id="sources-list"></div>
+    <div id="sources-list" class="card-list"></div>
   </div>
 </div>
 
@@ -1286,6 +1518,8 @@ function showView(view) {
   document.getElementById('view-audit').style.display = view === 'audit' ? '' : 'none';
   document.querySelectorAll('.nav-btn').forEach(b =>
     b.classList.toggle('active', b.dataset.view === view));
+  // on a phone the tabs scroll sideways: keep the one shown in sight
+  document.querySelector(`.nav-btn[data-view="${view}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   window.scrollTo(0, scrollPositions[view] || 0);
   if (view === 'pipeline') loadPipeline();
   if (view === 'stats')    loadStats();
@@ -1326,84 +1560,97 @@ async function flagDweet(btn, id) {
 }
 
 // ---- Stats ----
+// The instance as a whole (the owner's): key numbers, the documents'
+// states, model servers, every workspace's sources, the leaderboard.
 
-function statRow(label, value, cls) {
-  const vc = cls ? cls : (value === 0 ? 'zero' : '');
-  return `<div class="stat-row">
-    <span class="stat-label">${label}</span>
-    <span class="stat-value ${vc}">${value}</span>
+const fmtNum = n => Number(n || 0).toLocaleString();
+
+function kpi(label, value, hint = '', cls = '') {
+  return `<div class="kpi ${cls}">
+    <div class="kpi-label">${label}</div>
+    <div class="kpi-value">${fmtNum(value)}</div>
+    <div class="kpi-hint" title="${esc(hint)}">${esc(hint) || '&nbsp;'}</div>
   </div>`;
 }
 
-// One row per LLM backend: breaker state, full reason on hover.
+// One bar split into parts [label, count, color], with its legend.
+function splitBar(parts) {
+  const total = parts.reduce((n, [, count]) => n + count, 0) || 1;
+  const shown = parts.filter(([, count]) => count > 0);
+  return `<div class="split-bar">${shown.map(([label, count, color]) =>
+      `<div style="width:${(100 * count / total).toFixed(2)}%;background:${color}" title="${label}: ${fmtNum(count)}"></div>`).join('')}</div>
+    <div class="legend">${parts.map(([label, count, color]) =>
+      `<span><span class="swatch" style="background:${color}"></span>${label} <b>${fmtNum(count)}</b></span>`).join('')}</div>`;
+}
+
+// One row per LLM backend: its breaker state, the full reason on hover.
 function backendRow(b) {
-  const up    = b.state === 'up';
+  const up = b.state === 'up';
+  const probing = b.state === 'probing';
   const short = up ? 'up' : b.state.split(':')[0];
-  const host  = b.url.replace(/^https?:\/\//, '');
-  return `<div class="stat-row" title="${esc(b.state)}">
-    <span class="stat-label">${esc(host)}</span>
-    <span class="stat-value ${up ? '' : 'warn'}">${esc(short)}</span>
+  return `<div class="row" title="${esc(b.state)}">
+    <span class="dot ${up ? 'ok' : probing ? 'info' : 'warn'}"></span>
+    <div class="row-main"><div class="row-title">${esc(b.url.replace(/^https?:\/\//, ''))}</div>
+      ${up ? '' : `<div class="row-sub">${esc(b.state)}</div>`}</div>
+    <span class="badge ${up ? 'ok' : probing ? 'info' : 'warn'}">${esc(short)}</span>
   </div>`;
 }
 
-// One row per source: its docs, and an error if its last listing failed;
-// interval, entries and last listing on hover.
+// One row per source, with its workspace: its docs and listing state.
 function sourceRow(src) {
-  let state, cls = '';
-  if (!src.watched)      { state = 'not watched'; cls = 'zero'; }
-  else if (src.error)    { state = 'error';       cls = 'warn'; }
-  else if (!src.last_ok) { state = 'listing…'; }
-  else                   { state = src.docs + ' docs'; }
-  const tip = !src.watched
-    ? src.docs + ' docs; not in the current configuration'
-    : [src.docs + ' docs, ' + src.entries + ' entries in the last listing',
-       'listed every ' + src.interval + 's' + (src.keeps ? ', keeps items that leave the feed' : ''),
-       src.last_ok ? 'last listed ' + reltime(src.last_ok) : 'not listed yet',
-       src.error ? 'error: ' + src.error : ''].filter(Boolean).join('\n');
-  return `<div class="stat-row" title="${esc(tip)}">
-    <span class="stat-label source-name">${esc(src.name)}</span>
-    <span class="stat-value ${cls}">${esc(state)}</span>
+  const { kind, short } = sourceParts(src.name);
+  const [state, failed] = srcState(src);
+  const dot = !src.watched ? '' : failed ? 'warn' : src.last_ok ? 'ok' : 'info';
+  return `<div class="row" title="${esc(src.name)}">
+    <span class="dot ${dot}"></span>
+    <div class="row-main">
+      <div class="row-title"><span class="badge">${esc(kind)}</span> ${esc(short)}</div>
+      <div class="row-sub">${esc(state)}</div>
+    </div>
+    <span class="badge">${esc(wsName(src.workspace))}</span>
   </div>`;
 }
 
 function renderStats(s) {
-  const docPending = s.doc_total - s.doc_processing - s.doc_done - s.doc_failed - (s.doc_removed || 0);
+  const removed = s.doc_removed || 0;
+  const docPending = Math.max(0, s.doc_total - s.doc_processing - s.doc_done - s.doc_failed - removed);
+  const sources = s.sources || [];
+  const backends = s.llm_backends || [];
   return `
-    <div class="stats-section">
-      <div class="stats-heading">Documents</div>
-      ${statRow('total',      s.doc_total)}
-      ${statRow('processing', s.doc_processing, s.doc_processing > 0 ? 'active' : 'zero')}
-      ${statRow('done',       s.doc_done)}
-      ${statRow('pending',    docPending)}
-      ${statRow('failed',     s.doc_failed,     s.doc_failed     > 0 ? 'warn'   : 'zero')}
-      ${statRow('removed',    s.doc_removed || 0, (s.doc_removed || 0) > 0 ? '' : 'zero')}
+    <div class="block">
+      <div class="kpi-grid">
+        ${kpi('Documents', s.doc_total, `${fmtNum(s.doc_processing)} in progress`)}
+        ${kpi('Posts', s.dweet_posted, `${fmtNum(s.dweet_queued)} queued`)}
+        ${kpi('Syntheses', s.synth_count)}
+        ${kpi('Points of interest', s.poi_count)}
+        ${kpi('Tasks waiting', s.task_pending, `${fmtNum(s.task_running)} running`, s.task_pending + s.task_running > 0 ? 'active' : '')}
+        ${kpi('Failed tasks', s.task_failed, s.doc_failed ? `${fmtNum(s.doc_failed)} documents` : 'none', s.task_failed > 0 ? 'warn' : '')}
+      </div>
     </div>
-    <div class="stats-section">
-      <div class="stats-heading">Content</div>
-      ${statRow('POIs extracted',  s.poi_count)}
-      ${statRow('dweets posted',   s.dweet_posted)}
-      ${statRow('dweets queued',   s.dweet_queued,  s.dweet_queued  > 0 ? 'active' : 'zero')}
-      ${statRow('syntheses',       s.synth_count)}
-      ${statRow('flagged',         s.dweet_flagged, s.dweet_flagged > 0 ? 'warn'   : 'zero')}
+    <div class="block">
+      <div class="block-head"><div class="stats-heading">Documents</div></div>
+      <div class="card">
+        ${splitBar([
+          ['in progress', s.doc_processing, 'var(--info)'],
+          ['done', s.doc_done, 'var(--accent)'],
+          ['waiting', docPending, 'var(--progress-fill)'],
+          ['failed', s.doc_failed, 'var(--warn)'],
+          ['removed', removed, 'var(--line-ctrl)'],
+        ])}
+        ${s.dweet_flagged ? `<div class="view-sub" style="margin-top:10px">${fmtNum(s.dweet_flagged)} posts flagged for a correction</div>` : ''}
+      </div>
+      ${s.task_failed > 0 ? `<button class="src-btn" style="margin-top:10px" onclick="retryDoc(this,null)">↻ Retry all failed tasks</button>` : ''}
     </div>
-    ${(s.sources || []).length ? `
-    <div class="stats-section">
-      <div class="stats-heading">Sources</div>
-      ${s.sources.map(sourceRow).join('')}
+    ${backends.length ? `
+    <div class="block">
+      <div class="block-head"><div class="stats-heading">Model servers</div></div>
+      <div class="row-list">${backends.map(backendRow).join('')}</div>
     </div>` : ''}
-    ${(s.llm_backends || []).length ? `
-    <div class="stats-section">
-      <div class="stats-heading">LLM backends</div>
-      ${s.llm_backends.map(backendRow).join('')}
+    ${sources.length ? `
+    <div class="block">
+      <div class="block-head"><div class="stats-heading">Sources · every workspace</div></div>
+      <div class="row-list">${sources.map(sourceRow).join('')}</div>
     </div>` : ''}
-    <div class="stats-section">
-      <div class="stats-heading">Tasks</div>
-      ${statRow('pending', s.task_pending, s.task_pending > 0 ? 'active' : 'zero')}
-      ${statRow('running', s.task_running, s.task_running > 0 ? 'active' : 'zero')}
-      ${statRow('done',    s.task_done)}
-      ${statRow('failed',  s.task_failed,  s.task_failed  > 0 ? 'warn'   : 'zero')}
-      ${s.task_failed > 0 ? `<button class="retry-btn" onclick="retryDoc(this,null)">↻ retry all failed</button>` : ''}
-    </div>
   `;
 }
 
@@ -1458,8 +1705,9 @@ function renderLeaderboard(rows) {
 }
 
 async function loadStats() {
+  const page = document.getElementById('stats-page');
   if (!cacheReady) {
-    document.getElementById('stats-page').innerHTML = '<div class="empty"><p>Loading…</p></div>';
+    page.innerHTML = '<div class="empty"><p>Loading…</p></div>';
     return;
   }
   try {
@@ -1467,14 +1715,12 @@ async function loadStats() {
       fetch('/api/stats').then(r => r.json()),
       fetch('/api/leaderboard').then(r => r.json()),
     ]);
-    document.getElementById('stats-page').innerHTML = renderStats(s) + renderLeaderboard(lb);
+    page.innerHTML = renderStats(s) + renderLeaderboard(lb);
   } catch {
-    document.getElementById('stats-page').innerHTML =
-      '<div class="empty"><p>Failed to load stats</p></div>';
+    page.innerHTML = '<div class="empty"><p>Failed to load stats</p></div>';
   }
   if (me.role === 'owner') loadLogs();
 }
-
 
 // ---- Sources ----
 // One card per source, built once per set of sources and then updated in
@@ -1509,11 +1755,12 @@ async function loadSources() {
   document.getElementById('feed-add').disabled =
     document.getElementById('feed-url').disabled = data.serve_mode;
   if (data.serve_mode) setFeedMsg('Serve-only mode: sources are not watched.', '');
+  document.getElementById('sources-sub').textContent = `Where ${wsName(workspace)}'s documents come from`;
   const list  = document.getElementById('sources-list');
   const names = data.sources.map(s => s.name).join('\n');
   if (list.dataset.names !== names) {
     list.dataset.names = names;
-    list.innerHTML = data.sources.length ? '' : '<div class="empty"><p>No sources.</p></div>';
+    list.innerHTML = data.sources.length ? '' : '<div class="row-empty">No sources yet.</div>';
     for (const name of [...srcCards.keys()])
       if (!data.sources.some(s => s.name === name)) srcCards.delete(name);
     data.sources.forEach(src => {
@@ -1529,6 +1776,8 @@ async function loadSources() {
     const line = card.el.querySelector('.src-state');
     line.textContent = text;
     line.classList.toggle('error', error);
+    card.el.querySelector('.src-head .dot').className =
+      'dot ' + (!src.watched ? '' : error ? 'warn' : src.last_ok ? 'ok' : 'info');
     if (card.open) loadSourceFiles(src.name);
   });
 }
@@ -1536,10 +1785,11 @@ async function loadSources() {
 function buildSourceCard(src) {
   const { kind, short } = sourceParts(src.name);
   const el = document.createElement('div');
-  el.className = 'stats-section';
+  el.className = 'card';
   el.innerHTML = `
     <div class="src-head">
-      <span class="source-badge">${esc(kind)}</span>
+      <span class="dot"></span>
+      <span class="badge">${esc(kind)}</span>
       <span class="stat-label source-name" title="${esc(src.name)}">${esc(short)}</span>
       ${src.removable ? `<button class="src-btn danger">Remove</button>` : ''}
     </div>
@@ -1648,7 +1898,7 @@ function uploadOne(name, file, row) {
   const end = (msg, ok) => {
     status.textContent = msg;
     status.title = msg;   // the row is one line: the whole message on hover
-    status.style.color = ok ? '#4a7a4a' : '#bf3a3a';
+    status.classList.add(ok ? 'ok' : 'error');
     bar.remove();
     if (ok) setTimeout(() => row.remove(), 15000);
   };
@@ -1733,12 +1983,6 @@ async function postJSON(url, body) {
   return data;
 }
 
-function setMsg(id, text, cls) {
-  const m = document.getElementById(id);
-  m.textContent = text;
-  m.className = 'src-msg' + (cls ? ' ' + cls : '');
-}
-
 // The roles this admin may give (from the server: an owner any, an admin
 // only reader) — plus [role] itself, shown on accounts they can't change.
 const label = r => r.replace('_', ' ');   // "account_manager" -> "account manager"
@@ -1769,22 +2013,33 @@ function fillWorkspaceSelect() {
     `<option value="${w.id}"${w.id === workspace ? ' selected' : ''}>${esc(w.name)}</option>`).join('');
 }
 
+// Copy [text]; on a plain-HTTP address the clipboard API is missing, so
+// fall back to selecting [input] and copying the selection.
+async function copyText(text, input) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(text);
+    else {
+      input.focus();
+      input.select();
+      if (!document.execCommand('copy')) throw new Error('copy refused');
+    }
+    toast('Link copied', 'ok');
+  } catch {
+    input?.select();
+    toast('Select the link and copy it by hand', 'error');
+  }
+}
+
+const initial = name => (name || '?').trim().charAt(0) || '?';
+const shortDate = t => new Date(t * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+const wsName = id => (me?.workspaces.find(w => w.id === id) || { name: 'workspace #' + id }).name;
+
+let usersData = null;   // last /api/users
+
 async function loadUsers() {
   let data;
   try { [data] = await Promise.all([fetch('/api/users').then(r => r.json()), loadMe()]); } catch { return; }
-  document.getElementById('users-list').innerHTML =
-    (data.owner_password_account ? `<div class="stat-row"><span class="stat-label">owner</span>
-       <span class="src-state">owner · --owner-password</span></div>` : '') +
-    data.users.map(u => `
-      <div class="stat-row">
-        <span class="stat-label" title="since ${esc(new Date(u.created_at * 1000).toLocaleDateString())}">${esc(u.name)}</span>
-        <span class="user-actions">
-          ${roleSelect(u.role, data.grantable, u.manageable, `setRole(${u.id}, this)`)}
-          ${u.manageable ? `
-          <button class="src-btn" onclick="resetPassword(${u.id}, ${esc(JSON.stringify(u.name))})">set password</button>
-          <button class="src-btn danger" onclick="deleteUser(${u.id}, ${esc(JSON.stringify(u.name))})">delete</button>` : ''}
-        </span>
-      </div>`).join('');
+  usersData = data;
   roleOptions('nu-role', data.grantable);
   // an invite makes a user (or, from those who manage accounts, an account
   // manager); into a workspace, always a user
@@ -1794,24 +2049,84 @@ async function loadUsers() {
     me.granted.map(w => `<option value="${w.id}">${esc(w.name)}</option>`).join('');
   wsSel.value = me.granted.some(w => String(w.id) === keep) ? keep : '';
   inviteWsChanged();
-  const wsName = id => (me.workspaces.find(w => w.id === id) || { name: 'workspace ' + id }).name;
-  document.getElementById('invites-section').style.display = data.invites.length ? '' : 'none';
-  document.getElementById('invites-list').innerHTML = data.invites.map(i => `
-    <div class="stat-row">
-      <span class="stat-label">${esc(label(i.role))} invite${i.workspace ? ' · ' + esc(i.access) + ' of ' + esc(wsName(i.workspace)) : ''} · ${reltime(i.created_at)}</span>
-      <span class="user-actions"><span class="src-state">until ${esc(new Date(i.expires_at * 1000).toLocaleDateString())}</span>
-        <button class="src-btn danger" onclick="deleteInvite(${i.id})">revoke</button></span>
-    </div>`).join('');
+  renderUsers();
+  renderInvites();
 }
 
-async function act(fn) {
-  try { await fn(); setMsg('user-msg', '', ''); }
-  catch (e) { setMsg('user-msg', e.message, 'error'); }
-  loadUsers();
+// Is [u] the account using the panel?  The built-in owner has no account.
+const isMe = u => me.fixed_password ? !!u.builtin : (!u.builtin && u.name === me.name);
+
+function userRow(u) {
+  const you = isMe(u) ? ' <span class="badge info">you</span>' : '';
+  const sub = u.builtin
+    ? 'owner · password set by --owner-password'
+    : `${label(u.role)} · since ${shortDate(u.created_at)}`;
+  const actions = u.builtin ? '<span class="badge">built-in</span>'
+    : u.manageable ? `
+        ${roleSelect(u.role, usersData.grantable, true, `setRole(${u.id}, this)`)}
+        <button class="src-btn" onclick="resetPassword(${u.id}, ${esc(JSON.stringify(u.name))})">Set password</button>
+        <button class="src-btn danger" onclick="deleteUser(${u.id}, ${esc(JSON.stringify(u.name))})">Delete</button>`
+    : `<span class="badge">${esc(label(u.role))}</span>`;
+  return `
+    <div class="row">
+      <span class="avatar">${esc(initial(u.name))}</span>
+      <div class="row-main">
+        <div class="row-title">${esc(u.name)}${you}</div>
+        <div class="row-sub">${esc(sub)}</div>
+      </div>
+      <div class="row-actions">${actions}</div>
+    </div>`;
 }
 
-const setRole = (id, sel) => act(() => postJSON('/api/users/role', { id, role: sel.value }));
-const deleteInvite = id => act(() => postJSON('/api/invites/delete', { id }));
+function renderUsers() {
+  if (!usersData) return;
+  const q = document.getElementById('users-filter').value.trim().toLowerCase();
+  const builtin = usersData.owner_password_account ? [{ builtin: true, name: 'owner', role: 'owner' }] : [];
+  const matches = u => !q || u.name.toLowerCase().includes(q) || label(u.role).includes(q);
+  const rows = [...builtin, ...usersData.users].filter(matches);
+  document.getElementById('users-list').innerHTML = rows.length
+    ? rows.map(userRow).join('')
+    : `<div class="row-empty">${q ? 'No account matches.' : 'No accounts yet.'}</div>`;
+}
+
+function inviteRow(i) {
+  const what = i.workspace
+    ? `${i.access} of ${wsName(i.workspace)}`
+    : `${label(i.role)} account`;
+  return `
+    <div class="row">
+      <span class="avatar">✉</span>
+      <div class="row-main">
+        <div class="row-title">${esc(what.charAt(0).toUpperCase() + what.slice(1))}</div>
+        <div class="row-sub">created ${esc(reltime(i.created_at))} · expires ${esc(shortDate(i.expires_at))}</div>
+      </div>
+      <div class="row-actions"><button class="src-btn danger" onclick="deleteInvite(${i.id})">Revoke</button></div>
+    </div>`;
+}
+
+function renderInvites() {
+  const invites = usersData?.invites || [];
+  document.getElementById('invites-section').style.display = invites.length ? '' : 'none';
+  document.getElementById('invites-list').innerHTML = invites.map(inviteRow).join('');
+}
+
+// Run a change; say how it went; show the accounts as they are now.
+// -> whether it worked.
+async function act(fn, done) {
+  try {
+    await fn();
+    if (done) toast(done, 'ok');
+    return true;
+  } catch (e) {
+    toast(e.message || 'Failed', 'error');
+    return false;
+  } finally {
+    loadUsers();
+  }
+}
+
+const setRole = (id, sel) => act(() => postJSON('/api/users/role', { id, role: sel.value }), 'Role changed');
+const deleteInvite = id => act(() => postJSON('/api/invites/delete', { id }), 'Invite revoked');
 
 async function resetPassword(id, name) {
   const password = await openModal({
@@ -1823,10 +2138,7 @@ async function resetPassword(id, name) {
     minLength: 8,
     confirmLabel: 'Update password',
   });
-  if (password) {
-    await act(() => postJSON('/api/users/password', { id, password }));
-    toast(`Password updated for ${name}`, 'ok');
-  }
+  if (password) act(() => postJSON('/api/users/password', { id, password }), `Password updated for ${name}`);
 }
 
 async function deleteUser(id, name) {
@@ -1836,19 +2148,17 @@ async function deleteUser(id, name) {
     confirmLabel: 'Delete account',
     danger: true,
   });
-  if (ok) act(() => postJSON('/api/users/delete', { id }));
+  if (ok) act(() => postJSON('/api/users/delete', { id }), `Deleted ${name}`);
 }
 
 async function addUser(e) {
   e.preventDefault();
   const name = document.getElementById('nu-name'), pw = document.getElementById('nu-pw');
-  try {
-    await postJSON('/api/users/add', { name: name.value.trim(), role: document.getElementById('nu-role').value,
-                                       password: pw.value });
-    setMsg('user-msg', `Added ${name.value.trim()}: give them the password; they can change it on their profile.`, 'ok');
-    name.value = pw.value = '';
-  } catch (err) { setMsg('user-msg', err.message, 'error'); }
-  loadUsers();
+  const who = name.value.trim();
+  const added = await act(
+    () => postJSON('/api/users/add', { name: who, role: document.getElementById('nu-role').value, password: pw.value }),
+    `Added ${who}: give them the password; they can change it on their profile`);
+  if (added) name.value = pw.value = '';
 }
 
 // Into a workspace, an invite makes a user: the role is fixed, the access chosen.
@@ -1860,22 +2170,21 @@ function inviteWsChanged() {
 }
 
 async function createInvite() {
-  try {
-    const ws = document.getElementById('invite-ws').value;
-    const { link } = await postJSON('/api/invites', ws
-      ? { role: 'user', workspace: Number(ws), access: document.getElementById('invite-access').value }
-      : { role: document.getElementById('invite-role').value });
-    const url = location.origin + link;
-    document.getElementById('invite-link').value = url;
+  const ws = document.getElementById('invite-ws').value;
+  const body = ws
+    ? { role: 'user', workspace: Number(ws), access: document.getElementById('invite-access').value }
+    : { role: document.getElementById('invite-role').value };
+  const made = await act(async () => {
+    const { link } = await postJSON('/api/invites', body);
+    document.getElementById('invite-link').value = location.origin + link;
     document.getElementById('invite-out').style.display = '';
-    setMsg('invite-msg', 'Send this link: it works once, for a week.', 'ok');
-  } catch (err) { setMsg('invite-msg', err.message, 'error'); }
-  loadUsers();
+  }, 'Invite link created: it works once, for a week');
+  if (made) document.getElementById('invite-link').select();
 }
 
 function copyInvite() {
-  navigator.clipboard.writeText(document.getElementById('invite-link').value)
-    .then(() => { setMsg('invite-msg', 'Copied.', 'ok'); toast('Invite link copied', 'ok'); });
+  const input = document.getElementById('invite-link');
+  copyText(input.value, input);
 }
 
 
@@ -1921,7 +2230,7 @@ async function loadWorkspaces() {
           <label>Visibility</label>
           <select class="src-input" title="Who reads it besides its members"
                   onchange="setVisibility(${w.id}, this.value)">
-            ${[['private', 'Members only'], ['internal', 'All signed-in users'], ['public', 'Anyone (public)']].map(([v, l]) =>
+            ${[['private', 'Members only'], ['internal', 'Signed-in users'], ['public', 'Anyone']].map(([v, l]) =>
               `<option value="${v}"${v === w.visibility ? ' selected' : ''}>${l}</option>`).join('')}
           </select>
         </div>
@@ -2055,8 +2364,8 @@ async function createWorkspaceInvite(id) {
 }
 
 function copyWsInvite(id) {
-  const inp = document.getElementById(`ws-invite-link-${id}`);
-  if (inp) navigator.clipboard.writeText(inp.value).then(() => toast('Invite link copied', 'ok'));
+  const input = document.getElementById(`ws-invite-link-${id}`);
+  if (input) copyText(input.value, input);
 }
 
 async function revokeWorkspaceInvite(wsId, inviteId) {
@@ -2067,62 +2376,121 @@ async function revokeWorkspaceInvite(wsId, inviteId) {
   } catch (err) { toast(err.message || 'Failed to revoke invite', 'error'); }
 }
 
-async function setWorkspacePaused(id, on) {
-  try {
-    await postJSON('/api/workspaces/pause', { id, on });
-    toast(on ? 'Workspace paused' : 'Workspace resumed', 'ok');
-  } catch (err) { toast(err.message || 'Failed', 'error'); }
-  loadWorkspaces();
-}
-
-async function setWorkspaceSetting(kind, id, value) {
-  try {
-    await postJSON('/api/workspaces/' + kind, { id, [kind]: value });
-    toast(`Updated ${kind}`, 'ok');
-  } catch (err) { toast(err.message || 'Failed', 'error'); }
-  loadWorkspaces();
-}
+const setWorkspacePaused = (id, on) => workspaceChange('pause', { id, on }, on ? 'Workspace paused' : 'Workspace resumed');
+const setWorkspaceSetting = (kind, id, value) => workspaceChange(kind, { id, [kind]: value }, `${kind.charAt(0).toUpperCase() + kind.slice(1)} updated`);
 
 async function memberAction(action, id, user, access) {
   try {
     await postJSON('/api/workspaces/members/' + action, { id, user, access });
-    setMsg('ws-msg', '', '');
-  } catch (err) { setMsg('ws-msg', err.message, 'error'); }
+    toast(action === 'remove' ? 'Member removed' : 'Member access updated', 'ok');
+  } catch (err) { toast(err.message || 'Failed', 'error'); }
   loadMembers(id);
 }
 
 // ---- Audit ----
 
 // The log of the workspace shown (the owner: everyone's, if chosen),
-// newest first, fifty at a time.
+// newest first, fifty at a time; filtered here, by outcome and text.
+let auditEntries = [];
 let auditOldest = null;
 const auditScope = () => document.getElementById('audit-all').checked ? 'all' : workspace;
 
+// What a recorded request did, said plainly.
+const AUDIT_ACTIONS = {
+  'POST /api/logout': 'Signed out',
+  'POST /api/me/password': 'Changed their password',
+  'POST /api/users/add': 'Added an account',
+  'POST /api/users/role': 'Changed a role',
+  'POST /api/users/password': 'Set a password',
+  'POST /api/users/delete': 'Deleted an account',
+  'POST /api/invites': 'Created an invite',
+  'POST /api/invites/delete': 'Revoked an invite',
+  'POST /api/workspaces/add': 'Created a workspace',
+  'POST /api/workspaces/delete': 'Deleted a workspace',
+  'POST /api/workspaces/restore': 'Restored a workspace',
+  'POST /api/workspaces/hold': 'Changed a legal hold',
+  'POST /api/workspaces/visibility': 'Changed visibility',
+  'POST /api/workspaces/weight': 'Changed pipeline weight',
+  'POST /api/workspaces/pause': 'Paused or resumed a workspace',
+  'POST /api/workspaces/strategy': 'Changed strategy',
+  'POST /api/workspaces/delivery': 'Changed delivery',
+  'POST /api/workspaces/members/set': 'Set member access',
+  'POST /api/workspaces/members/remove': 'Removed a member',
+  'POST /api/post': 'Posted the next item',
+  'POST /api/reset-feed': 'Rewound the feed',
+  'POST /api/pause': 'Paused everything',
+  'POST /api/resume': 'Resumed everything',
+  'POST /api/bump': 'Bumped a document',
+  'POST /api/drop': 'Dropped a document',
+  'POST /api/reset-boost': 'Reset a document\'s priority',
+  'POST /api/retry': 'Retried failed tasks',
+  'POST /api/flag': 'Flagged a post',
+  'POST /api/sources/feed': 'Added a feed',
+  'POST /api/sources/remove': 'Removed a source',
+  'PUT /api/sources/upload': 'Uploaded a file',
+};
+const auditAction = a => AUDIT_ACTIONS[a] || (a.charAt(0).toUpperCase() + a.slice(1));
+
+// "id=2 visibility=internal" -> "#2 · visibility: internal"; free text (a
+// flag's comment, a feed's link) stays as it is.
+function auditTarget(target) {
+  const pair = /^([a-z_]+)=(.*)$/;
+  const segments = [];
+  for (const word of target.split(' ')) {
+    const m = word.match(pair);
+    if (m) segments.push(m[1] === 'id' ? '#' + m[2] : `${m[1].replace('_', ' ')}: ${m[2]}`);
+    else if (segments.length) segments[segments.length - 1] += ' ' + word;   // a value with spaces, or free text
+    else segments.push(word);
+  }
+  return segments.join(' · ');
+}
+
 async function loadAudit(older = false) {
-  if (!older) auditOldest = null;
-  const before = auditOldest ? '&before=' + auditOldest : '';
+  const before = older && auditOldest ? '&before=' + auditOldest : '';
   let entries;
   try {
     const res = await fetch(`/api/audit?workspace=${auditScope()}&limit=50${before}`);
     entries = await res.json();
-    if (!res.ok) throw new Error(entries.error);
+    if (!res.ok) throw new Error(entries.error || 'failed');
   } catch (err) {
-    document.getElementById('audit-list').innerHTML = `<div class="empty"><p>${esc(err.message)}</p></div>`;
+    auditEntries = [];
+    document.getElementById('audit-list').innerHTML = `<div class="row-empty">${esc(err.message)}</div>`;
+    document.getElementById('audit-older').style.display = 'none';
     return;
   }
-  const html = entries.map(e => `
-    <div class="audit-row ${esc(e.outcome)}">
-      <span class="when" title="${esc(new Date(e.at * 1000).toLocaleString())}">${reltime(e.at)}</span>
-      <span class="who">${esc(e.actor || 'not signed in')}</span>
-      <span class="what">${esc(e.action)}${e.target ? ' · ' + esc(e.target) : ''}${
-        auditScope() === 'all' && e.workspace_name ? ' · in ' + esc(e.workspace_name) : ''}</span>
-      ${e.detail ? `<span class="why">${esc(e.detail)}</span>` : ''}
-    </div>`).join('');
-  const list = document.getElementById('audit-list');
-  if (older) list.insertAdjacentHTML('beforeend', html);
-  else list.innerHTML = html || '<div class="empty"><p>Nothing yet</p></div>';
-  if (entries.length) auditOldest = entries[entries.length - 1].id;
+  auditEntries = older ? auditEntries.concat(entries) : entries;
+  auditOldest = auditEntries.length ? auditEntries[auditEntries.length - 1].id : null;
   document.getElementById('audit-older').style.display = entries.length === 50 ? '' : 'none';
+  document.getElementById('audit-sub').textContent = auditScope() === 'all'
+    ? 'Every workspace, and the instance itself, newest first'
+    : `${wsName(workspace)}: every change, sign-in and export, newest first`;
+  renderAudit();
+}
+
+function auditRow(e) {
+  const where = auditScope() === 'all' && e.workspace_name ? ` · ${e.workspace_name}` : '';
+  const outcome = e.outcome === 'ok' ? '' : ` <span class="badge warn">${esc(e.outcome)}</span>`;
+  return `
+    <div class="audit-row">
+      <span class="when" title="${esc(new Date(e.at * 1000).toLocaleString())}">${esc(reltime(e.at))}</span>
+      <div class="body">
+        <div class="what" title="${esc(e.action)}">${esc(auditAction(e.action))}${outcome}</div>
+        ${e.target || where ? `<div class="target">${esc(auditTarget(e.target))}${esc(where)}</div>` : ''}
+        ${e.detail ? `<div class="why">${esc(e.detail)}</div>` : ''}
+      </div>
+      <span class="who" title="${esc(e.actor || 'not signed in')}">${esc(e.actor || 'not signed in')}</span>
+    </div>`;
+}
+
+function renderAudit() {
+  const q = document.getElementById('audit-filter').value.trim().toLowerCase();
+  const outcome = document.getElementById('audit-outcome').value;
+  const text = e => [e.actor, e.action, auditAction(e.action), e.target, e.detail, e.workspace_name].join(' ').toLowerCase();
+  const shown = auditEntries.filter(e => (!outcome || e.outcome === outcome) && (!q || text(e).includes(q)));
+  const filtering = q || outcome;
+  document.getElementById('audit-list').innerHTML = shown.length
+    ? shown.map(auditRow).join('')
+    : `<div class="row-empty">${filtering ? 'Nothing matches in what is loaded.' : 'Nothing recorded yet.'}</div>`;
 }
 
 function exportAudit(e) {
@@ -2157,11 +2525,11 @@ async function createWorkspace(e) {
   const name = document.getElementById('ws-name');
   try {
     const { id } = await postJSON('/api/workspaces/add', { name: name.value.trim() });
-    setMsg('ws-msg', `Created ${name.value.trim()}. Its inbox is watched; add sources or upload files in Sources.`, 'ok');
+    toast(`Created ${name.value.trim()}: upload files or add feeds in Sources`, 'ok');
     name.value = '';
     await loadWorkspaces();
     switchWorkspace(id);
-  } catch (err) { setMsg('ws-msg', err.message, 'error'); }
+  } catch (err) { toast(err.message || 'Failed', 'error'); }
 }
 
 async function deleteWorkspace(id, name) {
@@ -2174,28 +2542,25 @@ async function deleteWorkspace(id, name) {
   if (ok) workspaceAction('delete', id);
 }
 
-async function setWeight(id, weight) {
+// A change to a workspace; say how it went; show the workspaces as they are now.
+async function workspaceChange(path, body, done) {
   try {
-    await postJSON('/api/workspaces/weight', { id, weight: Number(weight) });
-    setMsg('ws-msg', '', '');
-  } catch (err) { setMsg('ws-msg', err.message, 'error'); }
+    await postJSON('/api/workspaces/' + path, body);
+    if (done) toast(done, 'ok');
+  } catch (err) { toast(err.message || 'Failed', 'error'); }
   loadWorkspaces();
 }
 
-async function setVisibility(id, visibility) {
-  try {
-    await postJSON('/api/workspaces/visibility', { id, visibility });
-    setMsg('ws-msg', '', '');
-  } catch (err) { setMsg('ws-msg', err.message, 'error'); }
-  loadWorkspaces();
-}
+const setWeight = (id, weight) => workspaceChange('weight', { id, weight: Number(weight) }, 'Weight updated');
+const setVisibility = (id, visibility) => workspaceChange('visibility', { id, visibility }, 'Visibility updated');
 
-async function workspaceAction(action, id, on) {
-  try {
-    await postJSON('/api/workspaces/' + action, { id, on });
-    setMsg('ws-msg', '', '');
-  } catch (err) { setMsg('ws-msg', err.message, 'error'); }
-  loadWorkspaces();
+function workspaceAction(action, id, on) {
+  const done = {
+    delete: 'Workspace deleted: restorable for 7 days',
+    restore: 'Workspace restored',
+    hold: on ? 'Legal hold placed' : 'Legal hold lifted',
+  }[action];
+  return workspaceChange(action, { id, on }, done);
 }
 
 start();
@@ -2644,17 +3009,34 @@ async function setStrategy(next) {
   }
 }
 
+// The pipeline's recent log: filtered as asked; kept at its end while
+// following, else left where it was scrolled to.
+let logEntries = [];
+
 async function loadLogs() {
-  try {
-    const entries = await fetch('/api/logs').then(r => r.json());
-    const container = document.getElementById('log-entries');
-    if (!container) return;
-    container.innerHTML = entries.map(e => `<div class="log-entry">
-      <span class="log-doc" title="${esc(e.doc)}">${esc(e.doc)}</span><span class="log-tag">${esc(e.tag)}</span><span class="log-msg">${esc(e.msg)}</span>
-    </div>`).join('');
-    const panel = document.getElementById('log-panel');
-    if (panel) panel.scrollTop = panel.scrollHeight;
-  } catch { /* ignore */ }
+  try { logEntries = await fetch('/api/logs').then(r => r.json()); } catch { return; }
+  renderLogs();
+}
+
+const isErrorLog = e => /error|failed|dead/i.test(e.tag + ' ' + e.msg);
+
+function renderLogs() {
+  const container = document.getElementById('log-entries');
+  const panel = document.getElementById('log-panel');
+  const q = document.getElementById('log-filter').value.trim().toLowerCase();
+  const errorsOnly = document.getElementById('log-errors').checked;
+  const follow = document.getElementById('log-follow').checked;
+  const matches = e =>
+    (!errorsOnly || isErrorLog(e)) &&
+    (!q || (e.doc + ' ' + e.tag + ' ' + e.msg).toLowerCase().includes(q));
+  const shown = logEntries.filter(matches);
+  const top = panel.scrollTop;
+  container.innerHTML = shown.length
+    ? shown.map(e => `<div class="log-entry${isErrorLog(e) ? ' is-error' : ''}">
+        <span class="log-doc" title="${esc(e.doc)}">${esc(e.doc)}</span><span class="log-tag">${esc(e.tag)}</span><span class="log-msg">${esc(e.msg)}</span>
+      </div>`).join('')
+    : `<div class="log-empty">${logEntries.length ? 'nothing matches' : 'nothing logged yet'}</div>`;
+  panel.scrollTop = follow ? panel.scrollHeight : top;
 }
 
 
@@ -2672,10 +3054,11 @@ async function confirmResetFeed() {
   if (!btn || btn.disabled) return;
   btn.disabled = true;
   try {
-    await fetch(withWs('/api/reset-feed'), { method: 'POST' });
+    const res = await fetch(withWs('/api/reset-feed'), { method: 'POST' });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error);
     resetFeed();
     toast('Feed rewound', 'ok');
-  } catch { toast('Failed to rewind feed', 'error'); }
+  } catch (err) { toast(err.message || 'Failed to rewind feed', 'error'); }
   setTimeout(() => { btn.disabled = false; }, 1500);
 }
 
@@ -2687,7 +3070,9 @@ async function forcePost() {
   try {
     const res  = await fetch(withWs('/api/post'), { method: 'POST' });
     const data = await res.json();
-    if (data.ok) {
+    if (!res.ok) {
+      toast(data.error || 'Failed to post', 'error');
+    } else if (data.ok) {
       toast('Posted next item', 'ok');
     } else {
       btn.classList.add('empty');

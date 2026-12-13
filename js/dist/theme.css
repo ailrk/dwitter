@@ -555,6 +555,7 @@ header h1 a {
   .dweet.is-synthesis, .shared-item { padding-left: 13px; }
   .doc-position { margin: 14px -16px; }
   .dweet.is-synthesis .doc-position { margin-left: -13px; }
-  .filter-search-input { width: 140px; font-size: 14px; }
-  .filter-search-input:focus { width: 170px; }
+  /* the search gets a row of its own, the filters and actions the next */
+  .filter-search-wrap { flex: 1 1 100%; }
+  .filter-search-input, .filter-search-input:focus { width: 100%; font-size: 16px; }
 }
