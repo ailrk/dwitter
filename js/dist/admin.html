@@ -805,7 +805,7 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 .row-sub { color: var(--faint); font-size: 12px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; flex: 0 0 auto; }
 .row-actions .src-btn.danger { margin-left: 0; }
-.row-empty { padding: 14px; font: 13px var(--sans); color: var(--faint); }
+.row-empty { padding: 22px 16px; text-align: center; font: 13px var(--sans); color: var(--faint); }
 
 .avatar {
   flex: 0 0 auto;
@@ -1075,6 +1075,19 @@ select.src-input, .ws-select, .pipeline-ctrl-group select {
 .chev { font-size: 10px; transition: transform 0.15s var(--ease); }
 [aria-expanded="true"] > .chev { transform: rotate(180deg); }
 .ws-card-head .user-actions { align-items: center; }
+
+/* ---- Loading: grey shapes that breathe ---- */
+.sk {
+  display: block; height: 11px; margin: 4px 0; border-radius: 999px;
+  background: var(--paper-tint);
+  animation: sk-breathe 1.4s ease-in-out infinite;
+}
+.sk.thin  { height: 8px; }
+.sk.tall  { height: 22px; border-radius: var(--radius-sm); margin-top: 10px; }
+.sk.round { height: 30px; border-radius: 50%; flex: 0 0 auto; margin: 0; }
+.sk-card  { margin-bottom: 0; }
+.sk-wrap .card-list, .sk-wrap { display: contents; }
+@keyframes sk-breathe { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
 </style>
 </head>
 <body>
@@ -1147,7 +1160,7 @@ select.src-input, .ws-select, .pipeline-ctrl-group select {
         <div class="view-sub">Every workspace together: documents, work, model servers, sources</div>
       </div>
     </div>
-    <div id="stats-page"></div>
+    <div id="stats-page" data-skeleton="stats"></div>
     <div class="block owner-only">
       <div class="block-head">
         <div class="stats-heading">Pipeline log</div>
@@ -1204,7 +1217,7 @@ select.src-input, .ws-select, .pipeline-ctrl-group select {
         </label>
       </div>
     </div>
-    <div id="pipeline-list"></div>
+    <div id="pipeline-list" data-skeleton="jobs"></div>
   </div>
 </div>
 
@@ -1228,7 +1241,7 @@ select.src-input, .ws-select, .pipeline-ctrl-group select {
         </select>
         <label class="check owner-only"><input type="checkbox" id="audit-all" onchange="loadAudit()"> all workspaces</label>
       </div>
-      <div id="audit-list" class="row-list"></div>
+      <div id="audit-list" class="row-list" data-skeleton="rows"></div>
       <button id="audit-older" class="src-btn" style="display:none; margin-top:10px" onclick="loadAudit(true)">Load older</button>
     </div>
   </div>
@@ -1251,7 +1264,7 @@ select.src-input, .ws-select, .pipeline-ctrl-group select {
     </div>
     <div class="block">
       <div class="block-head"><div class="stats-heading">Your workspaces</div></div>
-      <div id="ws-list" class="ws-list-grid"></div>
+      <div id="ws-list" class="ws-list-grid" data-skeleton="cards"></div>
     </div>
   </div>
 </div>
@@ -1321,7 +1334,7 @@ select.src-input, .ws-select, .pipeline-ctrl-group select {
         <div class="stats-heading">Accounts</div>
         <input id="users-filter" class="src-input" type="search" placeholder="filter…" style="flex:0 1 220px" oninput="renderUsers()">
       </div>
-      <div id="users-list" class="row-list"></div>
+      <div id="users-list" class="row-list" data-skeleton="rows"></div>
     </div>
     <div id="invites-section" class="block" style="display:none">
       <div class="block-head"><div class="stats-heading">Pending invites</div></div>
@@ -1346,7 +1359,7 @@ select.src-input, .ws-select, .pipeline-ctrl-group select {
       </form>
       <div id="feed-msg" class="src-msg"></div>
     </div>
-    <div id="sources-list" class="card-list"></div>
+    <div id="sources-list" class="card-list" data-skeleton="cards"></div>
   </div>
 </div>
 
@@ -1613,6 +1626,31 @@ async function flagDweet(btn, id) {
 
 const fmtNum = n => Number(n || 0).toLocaleString();
 
+// ---- Loading and empty ----
+// What a list looks like before its first answer: grey shapes where its
+// rows will be, so the page doesn't jump when they come.
+const bar = (w, cls = '') => `<span class="sk ${cls}" style="width:${w}"></span>`;
+const skRow = () => `<div class="row">${bar('30px', 'round')}<div class="row-main">${bar('38%')}${bar('22%', 'thin')}</div></div>`;
+const SKELETONS = {
+  rows: () => Array(4).fill(0).map(skRow).join(''),
+  cards: () => Array(2).fill(0).map(() => `<div class="card sk-card">${bar('30%')}${bar('55%', 'thin')}${bar('100%', 'tall')}</div>`).join(''),
+  jobs: () => `<div class="block"><div class="job-list">${Array(4).fill(0).map(() =>
+    `<div class="job">${bar('45%')}${bar('100%', 'thin')}${bar('30%', 'thin')}</div>`).join('')}</div></div>`,
+  stats: () => `<div class="block"><div class="kpi-grid">${Array(6).fill(0).map(() =>
+    `<div class="kpi">${bar('50%', 'thin')}${bar('40%', 'tall')}</div>`).join('')}</div></div>
+    <div class="block"><div class="row-list">${SKELETONS.rows()}</div></div>`,
+};
+const skeleton = kind => `<div class="sk-wrap" aria-busy="true" aria-label="Loading">${SKELETONS[kind]()}</div>`;
+document.querySelectorAll('[data-skeleton]').forEach(el => { el.innerHTML = skeleton(el.dataset.skeleton); });
+
+// Nothing to show: a title, what to do about it.
+const emptyState = (title, text) => `
+  <div class="empty-state">
+    <div class="empty-icon" aria-hidden="true">◌</div>
+    <div class="empty-title">${title}</div>
+    ${text ? `<p>${text}</p>` : ''}
+  </div>`;
+
 function kpi(label, value, hint = '', cls = '') {
   return `<div class="kpi ${cls}">
     <div class="kpi-label">${label}</div>
@@ -1755,7 +1793,7 @@ function renderLeaderboard(rows) {
 async function loadStats() {
   const page = document.getElementById('stats-page');
   if (!cacheReady) {
-    page.innerHTML = '<div class="empty"><p>Loading…</p></div>';
+    page.innerHTML = skeleton('stats');
     return;
   }
   try {
@@ -1765,7 +1803,7 @@ async function loadStats() {
     ]);
     page.innerHTML = renderStats(s) + renderLeaderboard(lb);
   } catch {
-    page.innerHTML = '<div class="empty"><p>Failed to load stats</p></div>';
+    page.innerHTML = `<div class="block">${emptyState('Couldn\'t load the numbers', 'They are tried again in a moment.')}</div>`;
   }
   if (me.role === 'owner') loadLogs();
 }
@@ -1811,7 +1849,7 @@ async function loadSources() {
   const names = data.sources.map(s => s.name).join('\n');
   if (list.dataset.names !== names) {
     list.dataset.names = names;
-    list.innerHTML = data.sources.length ? '' : '<div class="row-empty">No sources yet.</div>';
+    list.innerHTML = data.sources.length ? '' : emptyState('No sources yet', 'Add a feed above; a folder or bucket is set when dwitter starts.');
     for (const name of [...srcCards.keys()])
       if (!data.sources.some(s => s.name === name)) srcCards.delete(name);
     data.sources.forEach(src => {
@@ -2952,11 +2990,7 @@ function setPipelineMode(isServe) {
 function renderServeMode() {
   document.getElementById('pipeline-pause-banner').classList.remove('visible');
   document.getElementById('pipeline-list').innerHTML = `
-    <div class="block"><div class="empty-state">
-      <div class="empty-icon" aria-hidden="true">◌</div>
-      <div class="empty-title">Serve-only mode</div>
-      <p>This instance runs with --serve: it shows the feed, and runs no pipeline.</p>
-    </div></div>`;
+    <div class="block">${emptyState('Serve-only mode', 'This instance runs with --serve: it shows the feed, and runs no pipeline.')}</div>`;
 }
 
 // Removed docs are hidden unless asked for: nothing more happens to them.
@@ -2997,12 +3031,8 @@ function renderPipelineJobs(jobs) {
   const empty = pipelineSearch
     ? ['Nothing matches', `No document's name contains "${esc(pipelineSearch)}".`]
     : ['No documents yet', 'Upload files or add a feed in Sources; they show up here as they are read.'];
-  document.getElementById('pipeline-list').innerHTML = [0, 1, 2].map(section).join('') || `
-    <div class="block"><div class="empty-state">
-      <div class="empty-icon" aria-hidden="true">◌</div>
-      <div class="empty-title">${empty[0]}</div>
-      <p>${empty[1]}</p>
-    </div></div>`;
+  document.getElementById('pipeline-list').innerHTML =
+    [0, 1, 2].map(section).join('') || `<div class="block">${emptyState(...empty)}</div>`;
   renderPipelineKpis(jobs);
   document.getElementById('pipeline-sub').textContent = pipelineSearch
     ? `${filtered.length} of ${jobs.length} documents in ${wsName(workspace)}`
@@ -3037,7 +3067,7 @@ async function loadPipeline() {
       renderPipelineJobs(lastJobs);
     }
   } catch {
-    document.getElementById('pipeline-list').innerHTML = '<div class="block"><div class="empty-state"><div class="empty-title">Couldn\'t load the pipeline</div><p>It tries again in a moment.</p></div></div>';
+    document.getElementById('pipeline-list').innerHTML = `<div class="block">${emptyState('Couldn\'t load the pipeline', 'It is tried again in a moment.')}</div>`;
   }
 }
 
