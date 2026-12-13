@@ -92,19 +92,26 @@ type state = {
 
 (* Run [f] on runner [runner]'s slot and report the outcome to the breaker. *)
 let use_slot (s : state) ~runner (slot : Types.llm_backend) ~doc_id f =
-  s.llm_active_docs := doc_id :: !(s.llm_active_docs);
-  Fun.protect
-    ~finally:(fun () -> s.llm_active_docs := list_remove_one doc_id !(s.llm_active_docs))
-    (fun () ->
-      match f slot with
-      | v -> Breaker.success s.breaker slot.url; v
-      | exception (Llm.Unavailable reason as e) ->
-        Breaker.failure s.breaker slot.url reason; raise e
-      | exception (Eio.Cancel.Cancelled _ as e) ->
-        Breaker.abort s.breaker slot.url ~runner; raise e
-      | exception e ->
+  let url = slot.url in
+  let run () =
+    match f slot with
+    | result ->
+        Breaker.success s.breaker url;
+        result
+    | exception (Llm.Unavailable reason as e) ->
+        Breaker.failure s.breaker url reason;
+        raise e
+    | exception (Eio.Cancel.Cancelled _ as e) ->
+        Breaker.abort s.breaker url ~runner;
+        raise e
+    | exception e ->
         (* the server answered; the problem is this request *)
-        Breaker.success s.breaker slot.url; raise e)
+        Breaker.success s.breaker url;
+        raise e
+  in
+  let done_with () = s.llm_active_docs := list_remove_one doc_id !(s.llm_active_docs) in
+  s.llm_active_docs := doc_id :: !(s.llm_active_docs);
+  Fun.protect ~finally:done_with run
 
 (* --- Execute one task; enqueues children directly --- *)
 
@@ -116,9 +123,12 @@ let use_slot (s : state) ~runner (slot : Types.llm_backend) ~doc_id f =
    over hundreds of docs a cache would hold every text in memory while rarely
    being hit. *)
 let doc_text_chunks (s : state) ~doc_id hash =
-  Option.map (fun (text, complete) ->
-      (text, (if complete then Generate.chunk_text else Generate.settled_chunks) text, complete))
-    (Store.doc_text_so_far s.store ~doc_id hash)
+  let with_chunks (text, complete) =
+    let chunks = if complete then Generate.chunk_text text else Generate.settled_chunks text in
+    (text, chunks, complete)
+  in
+  Store.doc_text_so_far s.store ~doc_id hash
+  |> Option.map with_chunks
 
 (* The source file isn't ready yet—it may be missing, still downloading, or
    renamed/modified. The watcher will handle this by re-fetching the file,
@@ -127,9 +137,10 @@ let doc_text_chunks (s : state) ~doc_id hash =
    attempt. *)
 exception Source_pending of string
 
-let () = Printexc.register_printer (function
-  | Source_pending m -> Some ("waiting for source: " ^ m)
-  | _ -> None)
+let () =
+  Printexc.register_printer (function
+    | Source_pending m -> Some ("waiting for source: " ^ m)
+    | _ -> None)
 
 let source_wait = 30.0
 
@@ -138,9 +149,10 @@ let source_wait = 30.0
    once and the doc marked failed with this message. *)
 exception Unusable_output of string
 
-let () = Printexc.register_printer (function
-  | Unusable_output m -> Some ("unusable output: " ^ m)
-  | _ -> None)
+let () =
+  Printexc.register_printer (function
+    | Unusable_output m -> Some ("unusable output: " ^ m)
+    | _ -> None)
 
 (* A new synthesis sharing this share of its POIs (or more) with an existing
    one would mostly repeat it: the attempt is discarded. *)
@@ -152,7 +164,8 @@ let ocr_min_page_chars = 20
 let ocr_min_text_share = 0.5
 
 let ocr_readable texts =
-  let with_text = List.length (List.filter (fun t -> Ocr.nonws t >= ocr_min_page_chars) texts) in
+  let has_text t = Ocr.nonws t >= ocr_min_page_chars in
+  let with_text = List.length (List.filter has_text texts) in
   float with_text >= ocr_min_text_share *. float (List.length texts)
 
 (* Before reading a doc's source, make sure it still holds the doc's content.
@@ -163,18 +176,24 @@ let ocr_readable texts =
    the whole PDF.  A replaced or edited file has a new stat and is hashed
    again. *)
 let verify_source (s : state) (doc : doc) =
-  let pending m = raise (Source_pending m) in
-  let id = try file_id_of doc.file_path with Unix.Unix_error (e, _, _) ->
-    pending (doc.file_path ^ ": " ^ Unix.error_message e) in
-  let hash = match Hashtbl.find_opt s.verified doc.file_path with
-    | Some (id', h) when id' = id -> h
-    | _ ->
-      let h = try Watcher.hash_file doc.file_path with Sys_error e -> pending e in
-      if Hashtbl.length s.verified > 4096 then Hashtbl.reset s.verified;
-      Hashtbl.replace s.verified doc.file_path (id, h);
-      h in
-  if hash <> doc.hash then
-    pending (doc.file_path ^ " no longer holds this doc's content")
+  let pending message = raise (Source_pending message) in
+  let path = doc.file_path in
+  let id =
+    try file_id_of path with
+    | Unix.Unix_error (e, _, _) -> pending (path ^ ": " ^ Unix.error_message e)
+  in
+  let hash_again () =
+    let hash = try Watcher.hash_file path with Sys_error e -> pending e in
+    if Hashtbl.length s.verified > 4096 then Hashtbl.reset s.verified;
+    Hashtbl.replace s.verified path (id, hash);
+    hash
+  in
+  let hash =
+    match Hashtbl.find_opt s.verified path with
+    | Some (same, hash) when same = id -> hash
+    | _ -> hash_again ()
+  in
+  if hash <> doc.hash then pending (path ^ " no longer holds this doc's content")
 
 (* What every task's step needs: the environment, the state, the task's doc,
    and a way to run on its LLM slot. *)
@@ -419,43 +438,43 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
 (* --- Worker fiber: pop -> execute -> mark done -> check completion --- *)
 
 (* Returns false when there is no text to re-pass over. *)
-let enqueue_repass (s : state) doc doc_id =
-  match doc_text_chunks s ~doc_id doc.Types.hash with
-  | None -> false
+let enqueue_repass (s : state) (doc : doc) doc_id =
+  match doc_text_chunks s ~doc_id doc.hash with
+  | None ->
+      false
   | Some (_, chunks, _) ->
-    let total = List.length chunks in
-    let pass  = Store.get_pass_count s.store doc_id in
-    Store.increment_pass_count s.store doc_id;
-    log ~log_fn:s.log_fn doc.Types.file_name "re-pass"
-      (Printf.sprintf "pass %d — %d chunks" (pass + 1) total);
-    Store.start_pass s.store doc_id;
-    enqueue_many s.store s.queue doc doc_id (compile_kinds chunks);
-    true
+      let pass = Store.get_pass_count s.store doc_id + 1 in
+      Store.increment_pass_count s.store doc_id;
+      log ~log_fn:s.log_fn doc.file_name "re-pass" (Printf.sprintf "pass %d — %d chunks" pass (List.length chunks));
+      Store.start_pass s.store doc_id;
+      enqueue_many s.store s.queue doc doc_id (compile_kinds chunks);
+      true
 
 (* When a doc has no pending/running tasks left, decide what happens next:
    - dead-lettered tasks  -> 'failed'; wait for a manual retry
    - pass found no new POIs -> 'done'; the doc has converged
    - otherwise             -> start another pass *)
 let check_doc_complete (s : state) (task : Task.t) =
-  let doc = task.doc and doc_id = task.doc_id in
-  let finish status msg =
-    Store.update_doc_status s.store doc_id status;
-    log ~log_fn:s.log_fn doc.file_name (Doc_status.to_string status) msg
+  let store = s.store in
+  let doc_id = task.doc_id in
+  let finish status message =
+    Store.update_doc_status store doc_id status;
+    log ~log_fn:s.log_fn task.doc.file_name (Doc_status.to_string status) message
+  in
+  let next_step () =
+    let failed = Store.failed_task_count store doc_id in
+    if failed > 0 then finish Doc_status.Failed (Printf.sprintf "%d dead-lettered tasks; retry to resume" failed)
+    else if Store.new_pois_this_pass store doc_id = 0 then finish Doc_status.Done "pass produced no new POIs — converged"
+    else if not (enqueue_repass s task.doc doc_id) then finish Doc_status.Done "no text to re-pass"
+  in
+  let settled () =
+    Store.get_doc_status store doc_id <> Some Doc_status.Removed && Store.pending_task_count store doc_id = 0
   in
   with_mutex s.fan_in_mutex (fun () ->
-    if Store.get_doc_status s.store doc_id <> Some Doc_status.Removed
-    && Store.pending_task_count s.store doc_id = 0 then begin
+    if settled () then begin
       Task_queue.set_boost s.queue doc_id Boost.Normal;
-      Store.set_doc_boost s.store doc_id Boost.Normal;
-      let failed = Store.failed_task_count s.store doc_id in
-      if failed > 0 then
-        finish Doc_status.Failed (Printf.sprintf "%d dead-lettered tasks; retry to resume" failed)
-      else
-        let fresh = Store.new_pois_this_pass s.store doc_id in
-        if fresh = 0 then
-          finish Doc_status.Done "pass produced no new POIs — converged"
-        else if not (enqueue_repass s doc doc_id) then
-          finish Doc_status.Done "no text to re-pass"
+      Store.set_doc_boost store doc_id Boost.Normal;
+      next_step ()
     end)
 
 (* Backoff after failure n (1-based): 30s, 5 min, 30 min. Long enough to ride
@@ -467,88 +486,96 @@ let retry_delays = [| 30.0; 300.0; 1800.0 |]
 let retry_delay attempts =
   retry_delays.(max 0 (min (attempts - 1) (Array.length retry_delays - 1)))
 
-let handle_task_failure ~sw ~clock (s : state) (task : Task.t) msg =
-  let tag = Task.kind_name task.kind in
-  match Store.record_task_failure s.store task.id msg with
+let handle_task_failure ~sw ~clock (s : state) (task : Task.t) message =
+  let log_task = log ~log_fn:s.log_fn task.doc.file_name (Task.kind_name task.kind) in
+  match Store.record_task_failure s.store task.id message with
   | `Retry attempts ->
-    let delay = retry_delay attempts in
-    log ~log_fn:s.log_fn task.doc.file_name tag
-      (Printf.sprintf "ERROR (attempt %d/%d, retry in %.0fs): %s"
-         attempts Store.max_task_attempts delay msg);
-    (* Task is already 'pending' in the DB, so a restart during the backoff
-       still resumes it; the fiber just delays re-queuing in memory. *)
-    Eio.Fiber.fork ~sw (fun () ->
-      Eio.Time.sleep clock delay;
-      Task_queue.push s.queue task.doc_id task)
+      let delay = retry_delay attempts in
+      log_task
+        (Printf.sprintf "ERROR (attempt %d/%d, retry in %.0fs): %s" attempts Store.max_task_attempts delay message);
+      (* Task is already 'pending' in the DB, so a restart during the backoff
+         still resumes it; the fiber just delays re-queuing in memory. *)
+      Eio.Fiber.fork ~sw (fun () ->
+        Eio.Time.sleep clock delay;
+        Task_queue.push s.queue task.doc_id task)
   | `Dead ->
-    log ~log_fn:s.log_fn task.doc.file_name tag
-      (Printf.sprintf "DEAD after %d attempts: %s" Store.max_task_attempts msg);
-    (* A dead task must not block the rest of the doc *)
-    check_doc_complete s task
+      log_task (Printf.sprintf "DEAD after %d attempts: %s" Store.max_task_attempts message);
+      (* A dead task must not block the rest of the doc *)
+      check_doc_complete s task
 
-(* Run one popped task to completion and record the outcome. *)
-(* Garbage collection happens here, once a task has ended: whatever it (or
-   its doc) held may have just died — not inside the task, which, still
-   running, is itself a root keeping everything it reads alive. *)
+(* Garbage collection happens once a task has ended: whatever it (or its
+   doc) held may have just died — not inside the task, which, still running,
+   is itself a root keeping everything it reads alive. *)
 let collect_after (s : state) (task : Task.t) =
   try Gc.collect s.gc ~doc_id:task.doc_id task.doc.hash with
   | Eio.Cancel.Cancelled _ as e -> raise e
   | exn -> log ~log_fn:s.log_fn task.doc.file_name "gc" ("ERROR: " ^ Printexc.to_string exn)
 
+(* Run one popped task to completion and record the outcome. *)
 let run_task ~env ~sw ~cfg (s : state) ~slot (task : Task.t) =
+  let store = s.store in
   (* The doc's name/path can change while a task waits (rename in the
      source); always run against the current row, not the queued copy. *)
-  let task = match Store.get_doc_by_id s.store task.doc_id with
+  let task =
+    match Store.get_doc_by_id store task.doc_id with
     | Some doc -> { task with doc }
-    | None     -> task
+    | None -> task
   in
-  (* Tasks of a removed doc can still surface: children enqueued by a task
-     that was running at removal, or a retry waiting out its backoff. *)
-  if Store.get_doc_status s.store task.doc_id = Some Doc_status.Removed then begin
-    Store.mark_task_cancelled s.store task.id;
+  let log_task = log ~log_fn:s.log_fn task.doc.file_name (Task.kind_name task.kind) in
+  let succeeded () =
+    Store.mark_task_done store task.id;
+    (try check_doc_complete s task with
+     | exn -> log ~log_fn:s.log_fn task.doc.file_name "re-pass" (Printf.sprintf "ERROR: %s" (Printexc.to_string exn)));
     collect_after s task
-  end else
-  match
-    Store.mark_task_running s.store task.id;
-    execute ~env ~cfg s ~slot task
-  with
-  | () ->
-    Store.mark_task_done s.store task.id;
-    (try check_doc_complete s task
-     with exn ->
-       log ~log_fn:s.log_fn task.doc.file_name "re-pass"
-         (Printf.sprintf "ERROR: %s" (Printexc.to_string exn)));
-    collect_after s task
-  | exception (Eio.Cancel.Cancelled _ as e) -> raise e
-  | exception Llm.Unavailable _ ->
-    (* The backend is down, not the task: requeue without charging an
-       attempt.  The breaker holds this backend's runners back meanwhile. *)
-    Store.mark_task_pending s.store task.id;
+  in
+  (* The backend is down, not the task: requeue without charging an
+     attempt.  The breaker holds this backend's runners back meanwhile. *)
+  let backend_down () =
+    Store.mark_task_pending store task.id;
     Task_queue.push s.queue task.doc_id task
-  | exception Unusable_output reason ->
-    (* a no-op when the result's owner already recorded the failure (the OCR
-       guard replaces its doc's page tasks with one failed Render task) *)
-    Store.mark_task_dead s.store task.id reason;
-    log ~log_fn:s.log_fn task.doc.file_name (Task.kind_name task.kind) ("FAILED: " ^ reason);
+  in
+  (* a no-op when the result's owner already recorded the failure (the OCR
+     guard replaces its doc's page tasks with one failed Render task) *)
+  let unusable reason =
+    Store.mark_task_dead store task.id reason;
+    log_task ("FAILED: " ^ reason);
     check_doc_complete s task;
     collect_after s task
-  | exception Source_pending reason ->
-    (* Not the task's fault either: wait for the watcher, attempt-free.  The
-       source is the doc's, so the whole doc waits: parked, its tasks are
-       tried again together after [source_wait], with one log line. *)
-    Store.mark_task_pending s.store task.id;
-    if Task_queue.park s.queue task.doc_id [task] then begin
-      log ~log_fn:s.log_fn task.doc.file_name (Task.kind_name task.kind)
-        (Printf.sprintf "waiting for source, retry in %.0fs: %s" source_wait reason);
+  in
+  (* Not the task's fault either: wait for the watcher, attempt-free.  The
+     source is the doc's, so the whole doc waits: parked, its tasks are
+     tried again together after [source_wait], with one log line. *)
+  let waiting_for_source reason =
+    Store.mark_task_pending store task.id;
+    if Task_queue.park s.queue task.doc_id [ task ] then begin
+      log_task (Printf.sprintf "waiting for source, retry in %.0fs: %s" source_wait reason);
       Eio.Fiber.fork ~sw (fun () ->
         Eio.Time.sleep s.clock source_wait;
         Task_queue.unpark s.queue task.doc_id)
     end
-  | exception exn ->
-    (try handle_task_failure ~sw ~clock:s.clock s task (Printexc.to_string exn)
-     with exn2 ->
-       Printf.eprintf "  failure handling error for task %d: %s\n%!"
-         task.id (Printexc.to_string exn2))
+  in
+  let failed exn =
+    try handle_task_failure ~sw ~clock:s.clock s task (Printexc.to_string exn) with
+    | again -> Printf.eprintf "  failure handling error for task %d: %s\n%!" task.id (Printexc.to_string again)
+  in
+  let run () =
+    Store.mark_task_running store task.id;
+    execute ~env ~cfg s ~slot task
+  in
+  (* Tasks of a removed doc can still surface: children enqueued by a task
+     that was running at removal, or a retry waiting out its backoff. *)
+  if Store.get_doc_status store task.doc_id = Some Doc_status.Removed then begin
+    Store.mark_task_cancelled store task.id;
+    collect_after s task
+  end
+  else
+    match run () with
+    | () -> succeeded ()
+    | exception (Eio.Cancel.Cancelled _ as e) -> raise e
+    | exception Llm.Unavailable _ -> backend_down ()
+    | exception Unusable_output reason -> unusable reason
+    | exception Source_pending reason -> waiting_for_source reason
+    | exception exn -> failed exn
 
 (* [run_task], for the runners: a store write that fails while recording
    the outcome (the DB locked past its timeout, a full disk) is logged and
@@ -558,9 +585,8 @@ let run_task_guarded ~env ~sw ~cfg (s : state) ~slot (task : Task.t) =
   try run_task ~env ~sw ~cfg s ~slot task with
   | Eio.Cancel.Cancelled _ as e -> raise e
   | exn ->
-    log ~log_fn:s.log_fn task.doc.file_name (Task.kind_name task.kind)
-      (Printf.sprintf "ERROR recording the outcome, resumes after a restart: %s"
-         (Printexc.to_string exn))
+      log ~log_fn:s.log_fn task.doc.file_name (Task.kind_name task.kind)
+        (Printf.sprintf "ERROR recording the outcome, resumes after a restart: %s" (Printexc.to_string exn))
 
 (* --- Runners ---
    Concurrency follows resources: one runner per LLM slot, plus
@@ -574,307 +600,340 @@ let run_task_guarded ~env ~sw ~cfg (s : state) ~slot (task : Task.t) =
    the runner waited for work): give it back. *)
 let give_back (s : state) (task : Task.t) = Task_queue.push s.queue task.doc_id task
 
-let llm_runner ~env ~sw ~cfg (s : state) ~runner (slot : Types.llm_backend) =
-  let url = slot.url in
+(* [step ()] over and over, waiting while paused. *)
+let run_forever (s : state) step =
   let rec loop () =
-    if !(s.paused) then Eio.Time.sleep s.clock 0.5
-    else begin
-      match Breaker.admit s.breaker url ~runner with
-      | `Wait d -> Eio.Time.sleep s.clock (Float.min d 1.0)
-      | `Go ->
-        let task = Task_queue.pop s.queue ~accept:(fun t -> Task.needs_llm t.Task.kind) in
-        if !(s.paused) || Breaker.blocked s.breaker url ~runner then begin
-          give_back s task;
-          Breaker.abort s.breaker url ~runner
-        end else
-          run_task_guarded ~env ~sw ~cfg s ~slot:(Some (runner, slot)) task
-    end;
+    if !(s.paused) then Eio.Time.sleep s.clock 0.5 else step ();
     Eio.Fiber.yield ();
     loop ()
   in
   loop ()
 
-let local_runner ~env ~sw ~cfg (s : state) =
-  let rec loop () =
-    if !(s.paused) then Eio.Time.sleep s.clock 0.5
-    else begin
-      let task = Task_queue.pop s.queue ~accept:(fun t -> not (Task.needs_llm t.Task.kind)) in
-      if !(s.paused) then give_back s task
-      else run_task_guarded ~env ~sw ~cfg s ~slot:None task
-    end;
-    Eio.Fiber.yield ();
-    loop ()
+let llm_runner ~env ~sw ~cfg (s : state) ~runner (slot : Types.llm_backend) =
+  let url = slot.url in
+  let take_and_run () =
+    let task = Task_queue.pop s.queue ~accept:(fun t -> Task.needs_llm t.Task.kind) in
+    if !(s.paused) || Breaker.blocked s.breaker url ~runner then begin
+      give_back s task;
+      Breaker.abort s.breaker url ~runner
+    end
+    else run_task_guarded ~env ~sw ~cfg s ~slot:(Some (runner, slot)) task
   in
-  loop ()
+  run_forever s (fun () ->
+    match Breaker.admit s.breaker url ~runner with
+    | `Wait d -> Eio.Time.sleep s.clock (Float.min d 1.0)
+    | `Go -> take_and_run ())
+
+let local_runner ~env ~sw ~cfg (s : state) =
+  run_forever s (fun () ->
+    let task = Task_queue.pop s.queue ~accept:(fun t -> not (Task.needs_llm t.Task.kind)) in
+    if !(s.paused) then give_back s task else run_task_guarded ~env ~sw ~cfg s ~slot:None task)
 
 (* --- Main entry point --- *)
 
-let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list) ~log_fn (ctl : Types.pipeline_control) =
-  let fan_in_mutex = Eio.Mutex.create () in
+let create_state ~env ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list) ~log_fn
+    (ctl : Types.pipeline_control) =
   let breaker =
     Breaker.create
-      ~urls:    (List.map (fun (b : Types.llm_backend) -> b.url) cfg.llm_backends)
-      ~log:     (fun url msg -> log ~log_fn "(llm)" "breaker" (url ^ " " ^ msg))
-      ~publish: (fun st -> ctl.llm_status := st) in
-  Breaker.publish breaker;
+      ~urls:(List.map (fun (b : Types.llm_backend) -> b.url) cfg.llm_backends)
+      ~log:(fun url message -> log ~log_fn "(llm)" "breaker" (url ^ " " ^ message))
+      ~publish:(fun states -> ctl.llm_status := states)
+  in
   let workspace_of doc_id =
     Store.doc_workspace store doc_id
     |> Option.value ~default:default_workspace
   in
   let settings_of w : Task_queue.settings =
     match Store.get_workspace store w with
-    | Some ws -> { weight = ws.ws_weight
-                 ; paused = ws.ws_paused
-                 ; strategy = ws.ws_strategy
-                 }
-    | None    -> { weight = 1
-                 ; paused = false
-                 ; strategy = Spread
-                 }
+    | Some ws -> { weight = ws.ws_weight; paused = ws.ws_paused; strategy = ws.ws_strategy }
+    | None -> { weight = 1; paused = false; strategy = Spread }
   in
-  let queue = Task_queue.create ~workspace_of ~settings_of in
-  let clock = Eio.Stdenv.clock env in
-  let s = { store
-          ; fan_in_mutex
-          ; queue
-          ; on_dweet
-          ; on_synthesis
-          ; paused          = ctl.paused
-          ; log_fn
-          ; llm_active_docs = ctl.llm_active_docs
-          ; breaker
-          ; clock           = (clock :> float Eio.Time.clock_ty Eio.Resource.t)
-          ; verified        = Hashtbl.create 64
-          ; gc              = Gc.create ~store
-                                ~data_dir:    cfg.data_dir
-                                ~tmp_dir:     (Ocr.tmp_dir ~data_dir:cfg.data_dir)
-                                ~cache_dirs:  (cache_dirs sources)
-                                ~cache_roots: (Source.cache_roots ~data_dir:cfg.data_dir)
-          }
+  let gc =
+    Gc.create ~store ~data_dir:cfg.data_dir
+      ~tmp_dir:(Ocr.tmp_dir ~data_dir:cfg.data_dir)
+      ~cache_dirs:(cache_dirs sources)
+      ~cache_roots:(Source.cache_roots ~data_dir:cfg.data_dir)
   in
-  Eio.Fiber.yield ();  (* let server start accepting before we do heavy startup work *)
+  Breaker.publish breaker;
+  { store
+  ; fan_in_mutex    = Eio.Mutex.create ()
+  ; queue           = Task_queue.create ~workspace_of ~settings_of
+  ; on_dweet
+  ; on_synthesis
+  ; paused          = ctl.paused
+  ; log_fn
+  ; llm_active_docs = ctl.llm_active_docs
+  ; breaker
+  ; gc
+  ; verified        = Hashtbl.create 64
+  ; clock           = (Eio.Stdenv.clock env :> float Eio.Time.clock_ty Eio.Resource.t)
+  }
+
+(* At startup: tasks running when dwitter stopped run again, lost OCR pages
+   are read again, and the stored queue (with its bumps) is loaded. *)
+let resume (s : state) =
+  let store = s.store in
+  let log = log ~log_fn:s.log_fn in
   Store.reset_running_tasks store;
   (match Store.repair_lost_ocr_pages store with
    | 0 -> ()
-   | n -> log ~log_fn "(startup)" "repair"
-            (Printf.sprintf "%d OCR pages marked done had lost their text: read again" n));
-
-  let resumed       = Store.load_pending_tasks store in
-  let resume_counts = Hashtbl.create 64 in
-  List.iter (fun (t : Task.t) ->
-    let n = Option.value ~default:0 (Hashtbl.find_opt resume_counts t.doc.file_name) in
-    Hashtbl.replace resume_counts t.doc.file_name (n + 1)) resumed;
-  Task_queue.bulk_load queue (List.map (fun (t : Task.t) -> (t.doc_id, t)) resumed);
-  Eio.Fiber.yield ();  (* let server breathe after O(N) bulk load *)
-  Hashtbl.iter (fun name count ->
-    log ~log_fn name "resume" (Printf.sprintf "%d tasks" count)
-  ) resume_counts;
-  Store.get_all_boosts store |> List.iter (fun (doc_id, b) -> Task_queue.set_boost queue doc_id b);
-
-  (* Watcher handles the sources -> docs logic. *)
-  let watcher = Watcher.create ~store ~sources ~status:ctl.source_status ~hooks:{
-      log     = log ~log_fn;
-      queue   = (fun doc doc_id -> enqueue store queue doc doc_id Task.Extract);
-      requeue = (fun doc_id tasks -> Task_queue.push_many queue doc_id tasks);
-      drop    = (fun doc_id hash ~also ->
-                   Task_queue.remove_doc queue doc_id;
-                   Gc.collect ~also s.gc ~doc_id hash);
-    } in
-
-  (* Per item, one failure is logged and the loop goes on. *)
-  let guarded label f =
-    match f () with
-    | () -> ()
-    | exception (Eio.Cancel.Cancelled _ as e) -> raise e
-    | exception exn -> log ~log_fn label "error" (Printexc.to_string exn)
+   | n -> log "(startup)" "repair" (Printf.sprintf "%d OCR pages marked done had lost their text: read again" n));
+  let resumed = Store.load_pending_tasks store in
+  let per_doc = Hashtbl.create 64 in
+  let count (t : Task.t) =
+    let n = Option.value ~default:0 (Hashtbl.find_opt per_doc t.doc.file_name) in
+    Hashtbl.replace per_doc t.doc.file_name (n + 1)
   in
+  List.iter count resumed;
+  Task_queue.bulk_load s.queue (List.map (fun (t : Task.t) -> (t.doc_id, t)) resumed);
+  Eio.Fiber.yield ();   (* let the server breathe after the O(N) load *)
+  Hashtbl.iter (fun name n -> log name "resume" (Printf.sprintf "%d tasks" n)) per_doc;
+  Store.get_all_boosts store
+  |> List.iter (fun (doc_id, boost) -> Task_queue.set_boost s.queue doc_id boost)
 
-  (* Periodic sweep (see Gc). The first runs at startup to clean up after a
-     crash. Only log if something is freed. *)
-  let gc_interval = 60.0 and gc_grace = 120.0 in
-  let gc_total = ref 0 in   (* bytes freed since start *)
+(* Per item, one failure is logged and the loop goes on. *)
+let guarded (s : state) label f =
+  match f () with
+  | () -> ()
+  | exception (Eio.Cancel.Cancelled _ as e) -> raise e
+  | exception exn -> log ~log_fn:s.log_fn label "error" (Printexc.to_string exn)
+
+let gc_interval = 60.0
+let gc_grace = 120.0
+
+(* What a sweep freed, for its log line; [] when nothing. *)
+let freed_parts (collected : Gc.stats) (swept : Gc.stats) =
+  let files label (g : Gc.stats) =
+    if g.files + g.pages = 0 then []
+    else [ Printf.sprintf "%s %d files/dirs (%s), %d page texts" label g.files (fmt_size g.bytes) g.pages ]
+  in
+  let count n text = if n = 0 then [] else [ Printf.sprintf "%d %s" n text ] in
+  List.concat
+    [ files (Printf.sprintf "after %d tasks:" collected.tasks) collected
+    ; files "sweep:" swept
+    ; count swept.evicted "removed docs deleted"
+    ; count swept.purged "deleted workspaces purged"
+    ; count swept.forgotten "audit entries past a year forgotten"
+    ; (if swept.db_bytes = 0 then [] else [ "database file " ^ fmt_size swept.db_bytes ^ " smaller" ])
+    ]
+
+(* The periodic sweep (see Gc).  The first runs at startup, to clean up
+   after a crash.  Logged only when something is freed. *)
+let gc_loop (s : state) () =
+  let total = ref 0 in   (* bytes freed since start *)
   let sweep () =
     let swept = Gc.sweep s.gc ~grace:gc_grace in
-    let c     = Gc.take_collected s.gc in
-    gc_total := !gc_total + c.bytes + swept.bytes + swept.db_bytes;
-    let part label (g : Gc.stats) =
-      if g.files + g.pages = 0 then []
-      else [ (Printf.sprintf "%s %d files/dirs (%s), %d page texts" label g.files (fmt_size g.bytes) g.pages) ] in
-    let parts = List.concat [
-      part (Printf.sprintf "after %d tasks:" c.tasks) c;
-      part "sweep:" swept;
-      (if swept.evicted   = 0 then [] else [Printf.sprintf "%d removed docs deleted" swept.evicted]);
-      (if swept.purged    = 0 then [] else [Printf.sprintf "%d deleted workspaces purged" swept.purged]);
-      (if swept.forgotten = 0 then [] else [Printf.sprintf "%d audit entries past a year forgotten" swept.forgotten]);
-      (if swept.db_bytes  = 0 then [] else ["database file " ^ fmt_size swept.db_bytes ^ " smaller"]);
-    ] in
-    if parts <> [] then
-      log ~log_fn "(gc)" "run"
-        (Printf.sprintf "freed %s; %s; %s since start"
-           (fmt_size (c.bytes + swept.bytes + swept.db_bytes))
-           (String.concat "; " parts) (fmt_size !gc_total))
+    let collected = Gc.take_collected s.gc in
+    let freed = collected.bytes + swept.bytes + swept.db_bytes in
+    total := !total + freed;
+    match freed_parts collected swept with
+    | [] -> ()
+    | parts ->
+        log ~log_fn:s.log_fn "(gc)" "run"
+          (Printf.sprintf "freed %s; %s; %s since start" (fmt_size freed) (String.concat "; " parts) (fmt_size !total))
   in
-  let gc_loop () =
-    let rec loop () =
-      guarded "(gc)" sweep;
-      Eio.Time.sleep clock gc_interval;
-      loop ()
-    in
+  let rec loop () =
+    guarded s "(gc)" sweep;
+    Eio.Time.sleep s.clock gc_interval;
     loop ()
   in
+  loop ()
 
-  (* A source added from the admin UI. Souce added is persisted *)
-  let add_source ~workspace spec =
-    let ( let* ) = Result.bind in
-    let* src     = Source.of_spec ~env ~data_dir:cfg.data_dir spec in
-    let src      = { src with workspace } in
-    let* () =
-      if List.exists (fun (b : Source.t) -> b.workspace = workspace && b.name = src.name)
-           (Watcher.sources watcher)
-      then Error "already watched" else Ok () in
-    let* () = match src.list_docs () with
-      | exception (Eio.Cancel.Cancelled _ as e) -> raise e
-      | exception exn ->
-        Error ("couldn't read it: " ^ Util.error_message exn)
-      | [] -> Error "nothing found there: is it an RSS or Atom feed?"
-      | _ -> Ok () in
-    let* () = Watcher.add_source watcher src in
-    Store.add_source store ~workspace ~name:src.name ~spec;
-    Gc.set_cache_dirs s.gc (cache_dirs (Watcher.sources watcher));
-    Ok src.name
-  in
+(* Every [synth_interval] seconds, unless paused, a few POIs ready for a
+   synthesis get one queued. *)
+let synth_interval = 300.0
 
-  (* Workspaces: created with their inbox watched.
-     deleted: their sources stop and their docs are removed;
-     restored: their inbox and added sources are watched again. *)
-  let refresh_cache_dirs () = Gc.set_cache_dirs s.gc (cache_dirs (Watcher.sources watcher)) in
-  let create_workspace name =
-    let ( let* ) = Result.bind in
-    let* workspace = Workspace.create store ~name in
-    ignore (Watcher.add_source watcher (Source.inbox ~data_dir:cfg.data_dir workspace));
-    log ~log_fn "(admin)" "workspace" ("created: " ^ name);
-    Ok workspace
+let synth_loop (s : state) () =
+  let queue_synthesis (poi_id, doc_id) =
+    Store.get_doc_by_id s.store doc_id
+    |> Option.iter (fun doc -> enqueue s.store s.queue doc doc_id (Task.Synthesize { poi_id }))
   in
-  let delete_workspace workspace =
-    let ( let* ) = Result.bind in
-    let stop (src : Source.t) =
-      if src.workspace = workspace then ignore (Watcher.remove_source watcher ~workspace src.name)
-    in
-    let remove (doc_id, w, hash, _) =
-      if w = workspace then begin
-        ignore (Store.mark_doc_removed store doc_id);
-        Task_queue.remove_doc queue doc_id;
-        Gc.collect s.gc ~doc_id hash
-      end
-    in
-    let* () = Workspace.delete store workspace in
-    (* its sources stop: their docs are removed as when a source goes *)
-    List.iter stop (Watcher.sources watcher);
-    (* and docs no source held any more *)
-    List.iter remove (Store.live_docs store);
-    refresh_cache_dirs ();
-    log ~log_fn "(admin)" "workspace" "deleted: restorable for 7 days, then purged";
+  let seed () =
+    let seeds = Store.find_synthesis_seeds s.store ~limit:5 in
+    if seeds <> [] then
+      log ~log_fn:s.log_fn "(synthesis)" "synth-loop" (Printf.sprintf "enqueuing %d seeds" (List.length seeds));
+    List.iter queue_synthesis seeds
+  in
+  let rec loop () =
+    Eio.Time.sleep s.clock synth_interval;
+    if not !(s.paused) then guarded s "(synthesis)" seed;
+    loop ()
+  in
+  loop ()
+
+(* --- Admin commands --- *)
+
+(* What the admin commands act on. *)
+type admin = {
+  a_env     : Eio_unix.Stdenv.base;
+  a_cfg     : Types.config;
+  a_state   : state;
+  a_watcher : Watcher.t;
+}
+
+let refresh_cache_dirs (a : admin) = Gc.set_cache_dirs a.a_state.gc (cache_dirs (Watcher.sources a.a_watcher))
+
+let admin_log (a : admin) tag message = log ~log_fn:a.a_state.log_fn "(admin)" tag message
+
+let ( let* ) = Result.bind
+
+(* A source added from the admin UI (a feed).  It is listed once first, so
+   a link that isn't a feed is refused now rather than failing at every
+   poll; then watched, and stored to be watched again after a restart. *)
+let add_source (a : admin) ~workspace spec =
+  let already_watched (src : Source.t) =
+    Watcher.sources a.a_watcher
+    |> List.exists (fun (other : Source.t) -> other.workspace = workspace && other.name = src.name)
+  in
+  let lists_something (src : Source.t) =
+    match src.list_docs () with
+    | exception (Eio.Cancel.Cancelled _ as e) -> raise e
+    | exception exn -> Error ("couldn't read it: " ^ Util.error_message exn)
+    | [] -> Error "nothing found there: is it an RSS or Atom feed?"
+    | _ -> Ok ()
+  in
+  let* src = Source.of_spec ~env:a.a_env ~data_dir:a.a_cfg.data_dir spec in
+  let src = { src with workspace } in
+  let* () = if already_watched src then Error "already watched" else Ok () in
+  let* () = lists_something src in
+  let* () = Watcher.add_source a.a_watcher src in
+  Store.add_source a.a_state.store ~workspace ~name:src.name ~spec;
+  refresh_cache_dirs a;
+  Ok src.name
+
+(* Only a source added from the admin UI can be removed there. *)
+let remove_source (a : admin) ~workspace name =
+  let store = a.a_state.store in
+  let added = List.exists (fun (w, n, _) -> w = workspace && n = name) (Store.added_sources store) in
+  if not added then Error "only sources added from the admin UI can be removed there"
+  else begin
+    ignore (Watcher.remove_source a.a_watcher ~workspace name);
+    Store.remove_source store ~workspace ~name;
+    refresh_cache_dirs a;
     Ok ()
-  in
-  let restore_workspace workspace =
-    let ( let* ) = Result.bind in
-    let added_source (w, _name, spec) =
-      if w <> workspace then None
-      else
-        Source.of_spec ~env ~data_dir:cfg.data_dir spec
-        |> Result.to_option
-        |> Option.map (fun (src : Source.t) -> { src with workspace })
-    in
-    let* () = Workspace.restore store workspace in
-    (* its inbox and added sources again; their docs come back as their
-       content is found again *)
-    let inbox = Source.inbox ~data_dir:cfg.data_dir workspace in
-    let added = List.filter_map added_source (Store.added_sources store) in
-    List.iter (fun src -> ignore (Watcher.add_source watcher src)) (inbox :: added);
-    refresh_cache_dirs ();
-    log ~log_fn "(admin)" "workspace" "restored";
-    Ok ()
-  in
+  end
 
-  (* Admin actions, handled as they arrive
-     Note: it's independent of the scan tick and of pause, pausing stops the
-     runners, not bookkeeping. *)
-  let handle_command (cmd : Types.command) =
-    match cmd with
-    | Types.Set_boost (id, b) -> Task_queue.set_boost queue id b   (* the server stored it *)
-    | Types.Workspace_resumed -> Task_queue.wake queue             (* likewise *)
-    | Types.Retry_failed doc_id ->
-      let tasks = Store.requeue_failed store ~doc_id in
-      List.iter (fun (t : Task.t) -> Task_queue.push queue t.doc_id t) tasks;
-      if tasks <> [] then
-        log ~log_fn "(dead-letter)" "retry"
-          (Printf.sprintf "requeued %d failed tasks" (List.length tasks))
-    | Types.Add_source { workspace; spec; reply } ->
+(* Workspaces: created with their inbox watched; deleted, their sources stop
+   and their docs are removed; restored, their inbox and added sources are
+   watched again. *)
+let create_workspace (a : admin) name =
+  let* workspace = Workspace.create a.a_state.store ~name in
+  ignore (Watcher.add_source a.a_watcher (Source.inbox ~data_dir:a.a_cfg.data_dir workspace));
+  admin_log a "workspace" ("created: " ^ name);
+  Ok workspace
+
+let delete_workspace (a : admin) workspace =
+  let s = a.a_state in
+  let stop (src : Source.t) =
+    if src.workspace = workspace then ignore (Watcher.remove_source a.a_watcher ~workspace src.name)
+  in
+  let remove (doc_id, w, hash, _) =
+    if w = workspace then begin
+      ignore (Store.mark_doc_removed s.store doc_id);
+      Task_queue.remove_doc s.queue doc_id;
+      Gc.collect s.gc ~doc_id hash
+    end
+  in
+  let* () = Workspace.delete s.store workspace in
+  (* its sources stop: their docs are removed as when a source goes *)
+  List.iter stop (Watcher.sources a.a_watcher);
+  (* and docs no source held any more *)
+  List.iter remove (Store.live_docs s.store);
+  refresh_cache_dirs a;
+  admin_log a "workspace" "deleted: restorable for 7 days, then purged";
+  Ok ()
+
+let restore_workspace (a : admin) workspace =
+  let data_dir = a.a_cfg.data_dir in
+  let added_source (w, _name, spec) =
+    if w <> workspace then None
+    else
+      Source.of_spec ~env:a.a_env ~data_dir spec
+      |> Result.to_option
+      |> Option.map (fun (src : Source.t) -> { src with workspace })
+  in
+  let* () = Workspace.restore a.a_state.store workspace in
+  (* its inbox and added sources again; their docs come back as their
+     content is found again *)
+  let inbox = Source.inbox ~data_dir workspace in
+  let added = List.filter_map added_source (Store.added_sources a.a_state.store) in
+  List.iter (fun src -> ignore (Watcher.add_source a.a_watcher src)) (inbox :: added);
+  refresh_cache_dirs a;
+  admin_log a "workspace" "restored";
+  Ok ()
+
+(* Flagged posts: their docs compiled again, with the corrections. *)
+let recompile_flagged (a : admin) =
+  let s = a.a_state in
+  let repass (doc_id, (doc : doc)) =
+    Store.set_needs_recompile s.store doc_id false;
+    Store.update_doc_status s.store doc_id Doc_status.Processing;
+    log ~log_fn:s.log_fn doc.file_name "flagged" "re-pass with corrections";
+    ignore (enqueue_repass s doc doc_id)
+  in
+  List.iter repass (Store.docs_needing_recompile s.store)
+
+let retry_failed (a : admin) doc_id =
+  let s = a.a_state in
+  let tasks = Store.requeue_failed s.store ~doc_id in
+  List.iter (fun (t : Task.t) -> Task_queue.push s.queue t.doc_id t) tasks;
+  if tasks <> [] then
+    log ~log_fn:s.log_fn "(dead-letter)" "retry" (Printf.sprintf "requeued %d failed tasks" (List.length tasks))
+
+(* Admin actions, handled as they arrive: independent of the scan tick and
+   of pause (pausing stops the runners, not bookkeeping). *)
+let handle_command ~sw (a : admin) (command : Types.command) =
+  let queue = a.a_state.queue in
+  match command with
+  | Types.Set_boost (id, boost) -> Task_queue.set_boost queue id boost   (* the server stored it *)
+  | Types.Workspace_resumed -> Task_queue.wake queue                     (* likewise *)
+  | Types.Retry_failed doc_id -> retry_failed a doc_id
+  | Types.Recompile_flagged -> recompile_flagged a
+  | Types.Add_source { workspace; spec; reply } ->
       (* its first listing is a network fetch: don't hold up other commands *)
-      Eio.Fiber.fork ~sw (fun () -> Eio.Promise.resolve reply (add_source ~workspace spec))
-    | Types.Remove_source { workspace; name; reply } ->
-      Eio.Promise.resolve reply (
-        if not (List.exists (fun (w, n, _) -> w = workspace && n = name) (Store.added_sources store)) then
-          Error "only sources added from the admin UI can be removed there"
-        else begin
-          ignore (Watcher.remove_source watcher ~workspace name);
-          Store.remove_source store ~workspace ~name;
-          Gc.set_cache_dirs s.gc (cache_dirs (Watcher.sources watcher));
-          Ok ()
-        end)
-    | Types.Create_workspace { name; reply } -> Eio.Promise.resolve reply (create_workspace name)
-    | Types.Delete_workspace { workspace; reply } -> Eio.Promise.resolve reply (delete_workspace workspace)
-    | Types.Restore_workspace { workspace; reply } -> Eio.Promise.resolve reply (restore_workspace workspace)
-    | Types.Recompile_flagged ->
-      List.iter (fun (doc_id, (doc : doc)) ->
-        Store.set_needs_recompile store doc_id false;
-        Store.update_doc_status store doc_id Doc_status.Processing;
-        log ~log_fn doc.file_name "flagged" "re-pass with corrections";
-        ignore (enqueue_repass s doc doc_id)
-      ) (Store.docs_needing_recompile store)
-  in
+      Eio.Fiber.fork ~sw (fun () -> Eio.Promise.resolve reply (add_source a ~workspace spec))
+  | Types.Remove_source { workspace; name; reply } -> Eio.Promise.resolve reply (remove_source a ~workspace name)
+  | Types.Create_workspace { name; reply } -> Eio.Promise.resolve reply (create_workspace a name)
+  | Types.Delete_workspace { workspace; reply } -> Eio.Promise.resolve reply (delete_workspace a workspace)
+  | Types.Restore_workspace { workspace; reply } -> Eio.Promise.resolve reply (restore_workspace a workspace)
 
-  let commander () =
-    (* flags set while we were down *)
-    Eio.Stream.add ctl.commands Types.Recompile_flagged;
-    let rec loop () =
-      let cmd = Eio.Stream.take ctl.commands in
-      (match handle_command cmd with
-       | () -> ()
-       | exception (Eio.Cancel.Cancelled _ as e) -> raise e
-       | exception exn ->
-         log ~log_fn "(admin)" "command" (Printf.sprintf "ERROR: %s" (Printexc.to_string exn)));
-      loop ()
-    in
+let commander ~sw (a : admin) (ctl : Types.pipeline_control) () =
+  let handle command =
+    match handle_command ~sw a command with
+    | () -> ()
+    | exception (Eio.Cancel.Cancelled _ as e) -> raise e
+    | exception exn -> admin_log a "command" (Printf.sprintf "ERROR: %s" (Printexc.to_string exn))
+  in
+  let rec loop () =
+    handle (Eio.Stream.take ctl.commands);
     loop ()
   in
+  (* flags set while we were down *)
+  Eio.Stream.add ctl.commands Types.Recompile_flagged;
+  loop ()
 
-  let synth_loop () =
-    let interval = 300.0 in
-    let rec loop () =
-      Eio.Time.sleep clock interval;
-      if not !(ctl.paused) then guarded "(synthesis)" (fun () ->
-        let seeds = Store.find_synthesis_seeds store ~limit:5 in
-        if seeds <> [] then
-          log ~log_fn "(synthesis)" "synth-loop"
-            (Printf.sprintf "enqueuing %d seeds" (List.length seeds));
-        List.iter (fun (seed_poi_id, seed_doc_id) ->
-          match Store.get_doc_by_id store seed_doc_id with
-          | None -> ()
-          | Some seed_doc ->
-            enqueue store queue seed_doc seed_doc_id
-              (Task.Synthesize { poi_id = seed_poi_id })
-        ) seeds);
-      loop ()
-    in
-    loop ()
+(* --- Main entry point --- *)
+
+let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list) ~log_fn
+    (ctl : Types.pipeline_control) =
+  let s = create_state ~env ~cfg ~store ~on_dweet ~on_synthesis ~sources ~log_fn ctl in
+  Eio.Fiber.yield ();   (* let the server start accepting before the heavy startup work *)
+  resume s;
+  (* the watcher turns sources into docs; what that means for queued work is ours *)
+  let hooks : Watcher.hooks =
+    { log     = log ~log_fn
+    ; queue   = (fun doc doc_id -> enqueue store s.queue doc doc_id Task.Extract)
+    ; requeue = (fun doc_id tasks -> Task_queue.push_many s.queue doc_id tasks)
+    ; drop    =
+        (fun doc_id hash ~also ->
+          Task_queue.remove_doc s.queue doc_id;
+          Gc.collect ~also s.gc ~doc_id hash)
+    }
   in
-
+  let watcher = Watcher.create ~store ~sources ~status:ctl.source_status ~hooks in
+  let admin = { a_env = env; a_cfg = cfg; a_state = s; a_watcher = watcher } in
   let llm_runners = List.mapi (fun runner slot () -> llm_runner ~env ~sw ~cfg s ~runner slot) (llm_slots cfg) in
-  let local       = List.init cfg.local_concurrency (fun _ () -> local_runner ~env ~sw ~cfg s) in
-  let watcher     = fun () -> Watcher.run watcher ~clock:s.clock ~paused:ctl.paused in
-  [ [watcher; commander; synth_loop; gc_loop]
-  ; llm_runners
-  ; local
-  ] |> List.concat
-    |> Eio.Fiber.all
+  let local_runners = List.init cfg.local_concurrency (fun _ () -> local_runner ~env ~sw ~cfg s) in
+  let watching () = Watcher.run watcher ~clock:s.clock ~paused:ctl.paused in
+  [ watching; commander ~sw admin ctl; synth_loop s; gc_loop s ] @ llm_runners @ local_runners
+  |> Eio.Fiber.all
