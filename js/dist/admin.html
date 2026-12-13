@@ -1465,9 +1465,13 @@ function applyAccess() {
   cls.toggle('manages-accounts', me.manages_accounts);
   cls.toggle('can-create', me.granted.length > 0);   // the owner, or a manager
   const pill = document.getElementById('ws-access-pill');
+  // who one is here: the owner is that everywhere, else one's access to
+  // the workspace shown
   if (pill) {
-    pill.textContent = acc || '';
-    pill.style.display = acc ? '' : 'none';
+    const owner = me.role === 'owner';
+    pill.textContent = owner ? 'owner' : acc || '';
+    pill.title = owner ? 'You own this instance' : `Your access to ${wsName(workspace)}`;
+    pill.style.display = owner || acc ? '' : 'none';
   }
   const pub = document.getElementById('public-feed-link');
   if (pub) pub.href = workspace === 1 ? '/' : '/?workspace=' + workspace;
