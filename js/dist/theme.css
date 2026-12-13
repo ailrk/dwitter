@@ -2,7 +2,11 @@
 :root {
   --paper: #f7f4ef;
   --paper-2: #f1ede7;
-  --paper-elev: #ffffff;
+  --paper-elev: #fbf8f2;   /* cards: a warmer cream than the page, not white */
+  --field: #f3eee6;        /* input fields sit sunk into a card */
+  --field-off: #e9e3d9;    /* a field that can't be used now */
+  --card-line: #e2dbcf;
+  --card-shadow: 0 1px 2px rgba(74, 58, 36, 0.06), 0 2px 8px rgba(74, 58, 36, 0.04);
   --paper-tint: #ede8df;
   --line: #ddd8d0;
   --line-soft: #ece8e1;
@@ -43,7 +47,11 @@
   :root {
     --paper: #191714;
     --paper-2: #211e1a;
-    --paper-elev: #27231f;
+    --paper-elev: #24201c;
+    --field: #1c1916;
+    --field-off: #2c2823;
+    --card-line: #39332c;
+    --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
     --paper-tint: #2d2823;
     --line: #38322c;
     --line-soft: #2c2722;
@@ -274,7 +282,7 @@ header h1 a {
 
 .more-btn { color: var(--muted); }
 .more-btn:hover:not(:disabled) { background: var(--paper-2); color: var(--ink); }
-.more-btn:disabled { opacity: 0.45; cursor: default; }
+.more-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .more-btn.empty    { color: var(--faint); border-color: var(--line); }
 .more-btn.danger   { color: var(--warn); border-color: var(--warn-line); }
 .more-btn.danger:hover:not(:disabled) { background: var(--warn-bg); }
@@ -282,7 +290,7 @@ header h1 a {
 .filter-search-wrap { position: relative; }
 .filter-search-input {
   color: var(--ink);
-  background: var(--paper-elev);
+  background: var(--field);
   width: 170px;
   cursor: text;
   transition: border-color 0.15s, width 0.2s;
@@ -559,3 +567,24 @@ header h1 a {
   .filter-search-wrap { flex: 1 1 100%; }
   .filter-search-input, .filter-search-input:focus { width: 100%; font-size: 16px; }
 }
+
+/* A control that can't be used now looks it, everywhere: a dashed, sunk,
+   faded field; a faded button; the cursor says no.  Why, the page says
+   next to it (.field-hint). */
+input:disabled, select:disabled, textarea:disabled {
+  background: var(--field-off) !important;
+  color: var(--faint) !important;
+  border-style: dashed !important;
+  cursor: not-allowed !important;
+  opacity: 1;
+}
+button:disabled { cursor: not-allowed !important; }
+.field-hint {
+  min-height: 15px;
+  margin-top: 4px;
+  font-family: var(--sans);
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--faint);
+}
+.field-hint:empty { visibility: hidden; }

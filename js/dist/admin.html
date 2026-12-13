@@ -148,11 +148,11 @@
 /* ---- Sources ---- */
 
 .src-add-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.src-input { flex: 1; min-width: 0; color: var(--ink); background: var(--paper-elev); cursor: text; }
+.src-input { flex: 1; min-width: 0; color: var(--ink); background: var(--field); cursor: text; }
 .src-input:focus { border-color: var(--muted); }
 select.src-input, input[type=number].src-input { cursor: pointer; }
 .src-btn:hover:not(:disabled) { background: var(--paper-2); color: var(--ink); }
-.src-btn:disabled { opacity: 0.5; cursor: default; }
+.src-btn:disabled { opacity: 0.45; }
 .src-btn.primary { background: var(--ink); color: var(--paper); border-color: var(--ink); font-weight: 600; }
 .src-btn.primary:hover:not(:disabled) { opacity: 0.85; background: var(--ink); color: var(--paper); }
 .src-btn.danger { margin-left: auto; color: var(--warn); border-color: var(--warn-line); }
@@ -193,7 +193,8 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 
 .ws-card {
   background: var(--paper-elev);
-  border: 1px solid var(--line);
+  border: 1px solid var(--card-line);
+  box-shadow: var(--card-shadow);
   border-radius: 10px;
   padding: 16px 18px;
   transition: border-color 0.15s;
@@ -288,6 +289,7 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   color: var(--faint);
 }
 .form-field .src-input { width: 100%; }
+.form-field .field-hint { margin-top: -1px; }
 
 .members-subhead {
   font-family: var(--sans);
@@ -330,7 +332,7 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 0 12px;
-  background: var(--paper-elev);
+  background: var(--field);
 }
 .files .stat-label, .uploads .stat-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 12px; }
 .files-more { padding: 6px 0; font-size: 12px; color: var(--faint); }
@@ -594,7 +596,7 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 .log-doc { overflow: hidden; text-overflow: ellipsis; }
 .log-tag { overflow: hidden; color: #9a9088; }
 
-.pipeline-search { color: var(--ink); background: var(--paper-elev); width: 180px; cursor: text; transition: border-color 0.15s, width 0.2s; }
+.pipeline-search { color: var(--ink); background: var(--field); width: 180px; cursor: text; transition: border-color 0.15s, width 0.2s; }
 .pipeline-search:focus { border-color: var(--muted); width: 240px; }
 .pipeline-search::placeholder { color: var(--faint); }
 
@@ -629,13 +631,13 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
 .bump-btn:hover    { background: var(--ink); color: var(--paper); border-color: var(--ink); }
-.bump-btn:disabled { opacity: 0.5; cursor: default; }
+.bump-btn:disabled { opacity: 0.45; }
 .bump-btn.bumped   { background: var(--accent); color: var(--paper); border-color: var(--accent); }
 .retry-btn         { color: var(--warn); border-color: var(--warn-line); }
 .retry-btn:hover   { background: var(--warn); color: var(--paper); border-color: var(--warn); }
-.retry-btn:disabled { opacity: 0.5; cursor: default; }
+.retry-btn:disabled { opacity: 0.45; }
 .drop-btn:hover    { background: var(--warn); color: var(--paper); border-color: var(--warn); }
-.drop-btn:disabled { opacity: 0.5; cursor: default; }
+.drop-btn:disabled { opacity: 0.45; }
 .drop-btn.dropped  { background: var(--muted); color: var(--paper); border-color: var(--muted); }
 
 .priority-num {
@@ -855,7 +857,7 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   padding: 9px 11px;
   border: 1px solid var(--line-ctrl);
   border-radius: 8px;
-  background: var(--paper);
+  background: var(--field);
   color: var(--ink);
   outline: none;
   margin-bottom: 14px;
@@ -910,7 +912,8 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 
 .card {
   background: var(--paper-elev);
-  border: 1px solid var(--line);
+  border: 1px solid var(--card-line);
+  box-shadow: var(--card-shadow);
   border-radius: 10px;
   padding: 16px 18px;
 }
@@ -933,7 +936,8 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 }
 .kpi {
   background: var(--paper-elev);
-  border: 1px solid var(--line);
+  border: 1px solid var(--card-line);
+  box-shadow: var(--card-shadow);
   border-radius: 10px;
   padding: 12px 14px;
   font-family: var(--sans);
@@ -953,7 +957,7 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 .swatch { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: -0.5px; }
 
 /* rows in a bordered list: one line on a wide screen, stacked on a phone */
-.row-list { border: 1px solid var(--line); border-radius: 10px; background: var(--paper-elev); overflow: hidden; }
+.row-list { border: 1px solid var(--card-line); border-radius: 10px; background: var(--paper-elev); box-shadow: var(--card-shadow); overflow: hidden; }
 .row {
   display: flex;
   align-items: center;
@@ -1081,6 +1085,7 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 
   /* 16px keeps iOS from zooming in when a field is tapped */
   .src-input, .pipeline-search, .modal-input, .modal-textarea, .ws-select, .pipeline-ctrl-group select { font-size: 16px; }
+  .field-hint:empty { display: none; }   /* fields stack: no row to line up */
   .toast-host { left: 12px; right: 12px; bottom: 12px; }
   .toast { max-width: none; }
   .modal-card { padding: 18px; }
@@ -1265,19 +1270,25 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
           <div class="form-field">
             <label for="invite-role">Account role</label>
             <select id="invite-role" class="src-input" title="Their role across this instance"></select>
+            <div class="field-hint"></div>
           </div>
           <div class="form-field">
             <label for="invite-ws">Workspace (optional)</label>
             <select id="invite-ws" class="src-input" title="A workspace they join, optional"
                     onchange="inviteWsChanged()"></select>
+            <div class="field-hint"></div>
           </div>
           <div class="form-field">
             <label for="invite-access">Workspace access</label>
             <select id="invite-access" class="src-input" disabled title="What they may do in it">
               <option>reader</option><option>editor</option><option>manager</option>
             </select>
+            <div class="field-hint"></div>
           </div>
-          <button class="src-btn primary" onclick="createInvite()">Create invite link</button>
+          <div class="form-field">
+            <button class="src-btn primary" onclick="createInvite()">Create invite link</button>
+            <div class="field-hint"></div>
+          </div>
         </div>
         <div id="invite-out" class="src-add-row" style="display:none; margin-top:12px">
           <input id="invite-link" class="src-input" readonly onclick="this.select()">
@@ -1754,9 +1765,12 @@ async function loadSources() {
   let data;
   try { data = await fetch(withWs('/api/sources')).then(r => r.json()); } catch { return; }
   sourcesData = data;
-  document.getElementById('feed-add').disabled =
-    document.getElementById('feed-url').disabled = data.serve_mode;
-  if (data.serve_mode) setFeedMsg('Serve-only mode: sources are not watched.', '');
+  const offline = data.serve_mode
+    ? 'This instance runs with --serve: it shows the feed but watches no sources, so feeds can\'t be added.'
+    : null;
+  setOff(document.getElementById('feed-url'), offline);
+  setOff(document.getElementById('feed-add'), offline);
+  if (offline) setFeedMsg(offline, '');
   document.getElementById('sources-sub').textContent = `Where ${wsName(workspace)}'s documents come from`;
   const list  = document.getElementById('sources-list');
   const names = data.sources.map(s => s.name).join('\n');
@@ -1989,10 +2003,10 @@ async function postJSON(url, body) {
 // only reader) — plus [role] itself, shown on accounts they can't change.
 const label = r => r.replace('_', ' ');   // "account_manager" -> "account manager"
 
-function roleSelect(role, grantable, manageable, onchange) {
-  const roles = manageable ? grantable : [role];
-  return `<select class="src-input user-role" onchange="${onchange}"${manageable ? '' : ' disabled'}>` +
-    roles.map(r => `<option value="${r}"${r === role ? ' selected' : ''}>${label(r)}</option>`).join('') +
+// a role picker for an account one may manage: its role is one of [grantable]
+function roleSelect(role, grantable, onchange) {
+  return `<select class="src-input user-role" onchange="${onchange}">` +
+    grantable.map(r => `<option value="${r}"${r === role ? ' selected' : ''}>${label(r)}</option>`).join('') +
     '</select>';
 }
 
@@ -2032,6 +2046,16 @@ async function copyText(text, input) {
   }
 }
 
+// A control turned on, or off with the reason shown in its field's hint
+// (and on hover): one that can't be used always says why.
+function setOff(el, reason) {
+  el.disabled = !!reason;
+  el.dataset.title ??= el.title;
+  el.title = reason || el.dataset.title;
+  const hint = el.closest('.form-field')?.querySelector('.field-hint');
+  if (hint) hint.textContent = reason || '';
+}
+
 const initial = name => (name || '?').trim().charAt(0) || '?';
 const shortDate = t => new Date(t * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 const wsName = id => (me?.workspaces.find(w => w.id === id) || { name: 'workspace #' + id }).name;
@@ -2065,7 +2089,7 @@ function userRow(u) {
     : `${label(u.role)} · since ${shortDate(u.created_at)}`;
   const actions = u.builtin ? '<span class="badge">built-in</span>'
     : u.manageable ? `
-        ${roleSelect(u.role, usersData.grantable, true, `setRole(${u.id}, this)`)}
+        ${roleSelect(u.role, usersData.grantable, `setRole(${u.id}, this)`)}
         <button class="src-btn" onclick="resetPassword(${u.id}, ${esc(JSON.stringify(u.name))})">Set password</button>
         <button class="src-btn danger" onclick="deleteUser(${u.id}, ${esc(JSON.stringify(u.name))})">Delete</button>`
     : `<span class="badge">${esc(label(u.role))}</span>`;
@@ -2167,8 +2191,8 @@ async function addUser(e) {
 function inviteWsChanged() {
   const ws = document.getElementById('invite-ws').value, role = document.getElementById('invite-role');
   if (ws) role.value = 'user';
-  role.disabled = !!ws;
-  document.getElementById('invite-access').disabled = !ws;
+  setOff(role, ws ? 'into a workspace, always a user' : null);
+  setOff(document.getElementById('invite-access'), ws ? null : 'choose a workspace first');
 }
 
 async function createInvite() {

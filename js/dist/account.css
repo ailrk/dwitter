@@ -12,7 +12,7 @@
 
 .card {
   background: var(--paper-elev);
-  border: 1px solid var(--line);
+  border: 1px solid var(--card-line);
   border-radius: 12px;
   padding: 28px 26px;
   box-shadow: var(--shadow);
@@ -70,7 +70,7 @@
   padding: 9px 12px;
   border: 1px solid var(--line-ctrl);
   border-radius: 8px;
-  background: var(--paper);
+  background: var(--field);
   color: var(--ink);
   outline: none;
   transition: border-color 0.15s, background 0.15s;
