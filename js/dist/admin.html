@@ -18,7 +18,7 @@
 .ws-select {
   font-family: var(--sans);
   font-size: 13px; padding: 4px 10px; border: 1px solid var(--line-ctrl); border-radius: 6px;
-  background: var(--paper-2); color: var(--ink-2); max-width: 14em; cursor: pointer;
+  background-color: var(--paper-2); color: var(--ink-2); max-width: 14em; cursor: pointer;
 }
 .ws-access-pill {
   font-family: var(--sans);
@@ -148,7 +148,7 @@
 /* ---- Sources ---- */
 
 .src-add-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.src-input { flex: 1; min-width: 0; color: var(--ink); background: var(--field); cursor: text; }
+.src-input { flex: 1; min-width: 0; color: var(--ink); background-color: var(--field); cursor: text; }
 .src-input:focus { border-color: var(--muted); }
 select.src-input, input[type=number].src-input { cursor: pointer; }
 .src-btn:hover:not(:disabled) { background: var(--paper-2); color: var(--ink); }
@@ -380,7 +380,7 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   padding: 4px 10px;
   border: 1px solid var(--line-ctrl);
   border-radius: 7px;
-  background: var(--paper-elev);
+  background-color: var(--paper-elev);
   color: var(--ink-2);
   cursor: pointer;
 }
@@ -1090,6 +1090,49 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   .toast { max-width: none; }
   .modal-card { padding: 18px; }
 }
+
+/* ---- Controls: the panel's buttons and fields on the shared scale ---- */
+.src-btn, .sort-btn, .strategy-btn, .pause-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: var(--ctrl-h);
+  border-radius: var(--radius);
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  transition: background 0.15s var(--ease), color 0.15s var(--ease),
+              border-color 0.15s var(--ease), box-shadow 0.15s var(--ease), transform 0.08s;
+}
+.src-btn { color: var(--ink-2); background: var(--paper-elev); }
+.src-btn.primary { font-weight: 600; }
+.src-btn.primary:hover:not(:disabled) { opacity: 1; background: var(--ink-2); border-color: var(--ink-2); }
+.src-input, .pipeline-search { min-height: var(--ctrl-h); border-radius: var(--radius); }
+.src-input:focus, .pipeline-search:focus, .modal-input:focus, .modal-textarea:focus { border-color: var(--info); }
+.bump-btn, .drop-btn, .retry-btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--ctrl-h-sm);
+  border-radius: var(--radius-sm);
+}
+.nav-btn { border-radius: var(--radius); }
+
+/* selects: no browser chrome, one chevron */
+select.src-input, .ws-select, .pipeline-ctrl-group select {
+  -webkit-appearance: none;
+  appearance: none;
+  padding-right: 30px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238a8178' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 11px center;
+}
+.ws-select, .pipeline-ctrl-group select { min-height: 30px; border-radius: var(--radius); }
+
+/* rows and cards answer the pointer */
+.row { transition: background 0.12s var(--ease); }
+.row:hover { background: color-mix(in srgb, var(--paper-2) 55%, transparent); }
+.card, .ws-card, .kpi { transition: border-color 0.15s var(--ease), box-shadow 0.15s var(--ease); }
 </style>
 </head>
 <body>

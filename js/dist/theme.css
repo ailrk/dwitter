@@ -38,6 +38,14 @@
   --progress-fill: #b8aa96;
   --header-bg: rgba(247, 244, 239, 0.92);
   --shadow: 0 8px 24px rgba(26, 26, 26, 0.10);
+  /* one scale for corners, control heights and motion */
+  --radius-sm: 6px;
+  --radius: 8px;
+  --radius-lg: 12px;
+  --ctrl-h: 32px;
+  --ctrl-h-sm: 26px;
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --ring: 0 0 0 3px rgba(42, 122, 191, 0.28);
   --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --serif: Georgia, "Times New Roman", serif;
   --mono: ui-monospace, "Cascadia Code", Menlo, Consolas, monospace;
@@ -83,6 +91,7 @@
     --progress-fill: #8c7e6c;
     --header-bg: rgba(25, 23, 20, 0.92);
     --shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+    --ring: 0 0 0 3px rgba(98, 168, 229, 0.35);
   }
 }
 
@@ -206,7 +215,7 @@ header h1 a {
   min-height: 44px;
 }
 
-.filter-type-btn, .random-btn, .more-btn, .filter-search-input {
+.random-btn, .more-btn, .filter-search-input {
   font-family: var(--sans);
   font-size: 12.5px;
   font-weight: 500;
@@ -220,12 +229,6 @@ header h1 a {
   transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
 
-.filter-type-btn:hover { background: var(--paper-2); color: var(--ink); }
-.filter-type-btn.active {
-  background: var(--ink);
-  color: var(--paper);
-  border-color: var(--ink);
-}
 
 .filter-chips {
   display: contents;
@@ -588,3 +591,32 @@ button:disabled { cursor: not-allowed !important; }
   color: var(--faint);
 }
 .field-hint:empty { visibility: hidden; }
+
+/* ---- Controls ----
+   Every button and field: one height, one corner, one motion; a press
+   that gives; a focus ring for the keyboard (never for a mouse click). */
+.random-btn, .more-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: var(--ctrl-h);
+  border-radius: var(--radius);
+  line-height: 1.2;
+  white-space: nowrap;
+  transition: background 0.15s var(--ease), color 0.15s var(--ease),
+              border-color 0.15s var(--ease), box-shadow 0.15s var(--ease), transform 0.08s;
+}
+.filter-search-input { min-height: var(--ctrl-h); border-radius: var(--radius); }
+button:not(:disabled):active { transform: translateY(1px); }
+:is(button, a, summary, [tabindex]):focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+:is(input, select, textarea):focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}
