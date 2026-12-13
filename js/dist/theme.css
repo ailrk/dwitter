@@ -14,14 +14,14 @@
   --line-ctrl: #cdcac4;
   --ink: #1a1a1a;
   --ink-2: #333333;
-  --muted: #6b645b;
-  --faint: #999088;
+  --muted: #67635d;
+  --faint: #96928c;
   --accent: #5a7a5a;
   --accent-bg: #eef2ee;
   --accent-line: #b8ccb8;
-  --tag-ink: #7a6a52;
-  --tag-bg: #ede8df;
-  --tag-hover: #e0d8cc;
+  --tag-ink: #6e6556;
+  --tag-bg: #eeece8;
+  --tag-hover: #e3e0da;
   --synth: #6a4a9a;
   --synth-bg: #f5f2fa;
   --warn: #bf3a3a;
@@ -34,9 +34,9 @@
   --gold-bg: #fdf8f0;
   --gold-chip: #f2e8d5;
   --gold-line: #c8a060;
-  --tip-bg: #3a3028;
-  --tip-ink: #f0ebe3;
-  --progress-fill: #b8aa96;
+  --tip-bg: #2b2a28;
+  --tip-ink: #f3f2ef;
+  --progress-fill: #b3aea5;
   --header-bg: rgba(248, 247, 244, 0.92);
   --shadow: 0 8px 24px rgba(26, 26, 26, 0.10);
   /* one scale for corners, control heights and motion */
@@ -54,27 +54,27 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --paper: #191714;
-    --paper-2: #211e1a;
-    --paper-elev: #24201c;
-    --field: #1c1916;
-    --field-off: #2c2823;
-    --card-line: #39332c;
+    --paper: #171615;
+    --paper-2: #1f1e1c;
+    --paper-elev: #232220;
+    --field: #1b1a19;
+    --field-off: #2b2a27;
+    --card-line: #363431;
     --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
-    --paper-tint: #2d2823;
-    --line: #38322c;
-    --line-soft: #2c2722;
-    --line-ctrl: #474038;
-    --ink: #ece6dd;
-    --ink-2: #d6cfc5;
-    --muted: #a89f94;
-    --faint: #7d756c;
+    --paper-tint: #2b2a27;
+    --line: #353330;
+    --line-soft: #2a2826;
+    --line-ctrl: #45423e;
+    --ink: #ecebe8;
+    --ink-2: #d5d3ce;
+    --muted: #a4a19b;
+    --faint: #7b7873;
     --accent: #8fbc8f;
     --accent-bg: #1f2b1f;
     --accent-line: #3a523a;
-    --tag-ink: #c7b497;
-    --tag-bg: #2b2620;
-    --tag-hover: #38312a;
+    --tag-ink: #c4baa8;
+    --tag-bg: #2a2926;
+    --tag-hover: #363430;
     --synth: #b39be0;
     --synth-bg: #231e2c;
     --warn: #e06c6c;
@@ -84,13 +84,13 @@
     --info: #62a8e5;
     --info-bg: #1b2836;
     --gold: #d6a461;
-    --gold-bg: #241f18;
+    --gold-bg: #22201b;
     --gold-chip: #31271c;
     --gold-line: #8a683a;
-    --tip-bg: #ece6dd;
-    --tip-ink: #191714;
-    --progress-fill: #8c7e6c;
-    --header-bg: rgba(25, 23, 20, 0.92);
+    --tip-bg: #ecebe8;
+    --tip-ink: #171615;
+    --progress-fill: #86827b;
+    --header-bg: rgba(23, 22, 21, 0.92);
     --shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
     --ring: 0 0 0 3px rgba(98, 168, 229, 0.35);
   }
