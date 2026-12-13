@@ -3,9 +3,7 @@
    renders, or dropped when not worth showing ([clean]).  Plain string work:
    nothing here talks to the model. *)
 
-let starts_at s i prefix =
-  let n = String.length prefix in
-  i + n <= String.length s && String.sub s i n = prefix
+let starts_at = Util.starts_at
 
 (* The first index at or after [from] where [prefix] starts. *)
 let rec find_from s prefix from =

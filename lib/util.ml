@@ -110,6 +110,11 @@ let rec remove_tree path =
          st_size
        with Sys_error _ -> 0)
 
+(* Does [prefix] start at index [i] of [s]? *)
+let starts_at s i prefix =
+  let n = String.length prefix in
+  i + n <= String.length s && String.sub s i n = prefix
+
 (* Does [s] contain [sub]? *)
 let contains s sub =
   let n = String.length s in

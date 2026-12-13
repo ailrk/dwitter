@@ -2,36 +2,34 @@ open Types
 
 (* --- Language detection --- *)
 
-(* Detect dominant script from first ~3000 bytes. Returns an ISO 639-1 code. *)
+(* The scripts told apart, by codepoint ranges, with the language each
+   points to and the share of characters (percent) that decides. *)
+let scripts =
+  [ ("ja", 1, [ (0x3040, 0x30FF) ])                                           (* kana *)
+  ; ("zh", 5, [ (0x4E00, 0x9FFF); (0x3400, 0x4DBF); (0xF900, 0xFAFF) ])   (* CJK ideographs *)
+  ; ("ru", 5, [ (0x0400, 0x04FF) ])                                           (* Cyrillic *)
+  ; ("ar", 5, [ (0x0600, 0x06FF) ])                                           (* Arabic *)
+  ; ("he", 5, [ (0x0590, 0x05FF) ])                                           (* Hebrew *)
+  ]
+
+(* Detect the dominant script from the first ~3000 bytes.  Returns an ISO
+   639-1 code. *)
 let detect_lang text =
-  let n     = min 3000 (String.length text) in
-  let cjk   = ref 0 in
-  let kana  = ref 0 in
-  let cyr   = ref 0 in
-  let arab  = ref 0 in
-  let hebr  = ref 0 in
-  let total = ref 0 in
-  let i     = ref 0 in
-  while !i < n do
-    let (cp, bytes) = Util.utf8_decode text !i in
-    i := !i + bytes;
-    incr total;
-    if   (cp >= 0x4E00 && cp <= 0x9FFF)
-      || (cp >= 0x3400 && cp <= 0x4DBF)
-      || (cp >= 0xF900 && cp <= 0xFAFF)
-    then incr cjk
-    else if (cp >= 0x3040 && cp <= 0x30FF) then incr kana
-    else if (cp >= 0x0400 && cp <= 0x04FF) then incr cyr
-    else if (cp >= 0x0600 && cp <= 0x06FF) then incr arab
-    else if (cp >= 0x0590 && cp <= 0x05FF) then incr hebr
-  done;
-  let pct x = if !total = 0 then 0 else x * 100 / !total in
-  if   pct !kana >= 1 then "ja"
-  else if pct !cjk >= 5 then "zh"
-  else if pct !cyr >= 5 then "ru"
-  else if pct !arab >= 5 then "ar"
-  else if pct !hebr >= 5 then "he"
-  else "en"
+  let n = min 3000 (String.length text) in
+  let codepoints =
+    Util.codepoints (String.sub text 0 n)
+    |> Seq.map (fun (_, cp, _) -> cp)
+    |> List.of_seq
+  in
+  let total = List.length codepoints in
+  let within ranges cp = List.exists (fun (lo, hi) -> cp >= lo && cp <= hi) ranges in
+  let share ranges =
+    let count = List.length (List.filter (within ranges) codepoints) in
+    if total = 0 then 0 else count * 100 / total
+  in
+  scripts
+  |> List.find_opt (fun (_, threshold, ranges) -> share ranges >= threshold)
+  |> Option.fold ~none:"en" ~some:(fun (lang, _, _) -> lang)
 
 let with_lang prompt lang =
   if lang = "English" then prompt
@@ -69,19 +67,18 @@ let step      = max_chars - max_chars / 10
    indices — what the stride gives. *)
 let chunk_text s =
   let n = String.length s in
-  if n <= max_chars then [s]
-  else
-    let rec char_start k =
-      if k <= 0 || k >= n then k
-      else if Char.code s.[k] land 0xC0 = 0x80 then char_start (k - 1) else k in
-    let rec loop i acc =
-      if i >= n then List.rev acc
-      else
-        let a = char_start i in
-        let b = char_start (min n (a + max_chars)) in
-        loop (i + step) (String.sub s a (b - a) :: acc)
-    in
-    loop 0 []
+  let rec char_start k =
+    if k <= 0 || k >= n then k
+    else if Char.code s.[k] land 0xC0 = 0x80 then char_start (k - 1)
+    else k
+  in
+  let chunk_at i =
+    let a = char_start i in
+    let b = char_start (min n (a + max_chars)) in
+    String.sub s a (b - a)
+  in
+  let rec from i chunks = if i >= n then List.rev chunks else from (i + step) (chunk_at i :: chunks) in
+  if n <= max_chars then [ s ] else from 0 []
 
 (* The leading chunks of [s] that end before its end.  Any text that starts
    with [s] has these same chunks at the same indices: both ends of chunk i
@@ -90,74 +87,116 @@ let settled_chunks s =
   let n = String.length s in
   List.filteri (fun i _ -> i * step + max_chars < n) (chunk_text s)
 
+(* The string value of [field] in [s], read by hand from a JSON object that
+   may not parse (malformed, truncated): escapes decoded; a value cut off by
+   the end of the text is taken as far as it goes. *)
 let extract_string_field field s =
   let marker = Printf.sprintf {|"%s"|} field in
-  let mlen   = String.length marker in
-  let slen   = String.length s in
+  let n = String.length s in
   let rec skip_ws i =
-    if i < slen && (s.[i] = ' ' || s.[i] = '\n' || s.[i] = '\r' || s.[i] = '\t')
-    then skip_ws (i + 1) else i
+    if i < n && (s.[i] = ' ' || s.[i] = '\n' || s.[i] = '\r' || s.[i] = '\t') then skip_ws (i + 1) else i
   in
   (* quoted field name, optional whitespace, colon, optional whitespace,
      opening quote: models often pretty-print with spaces/newlines *)
-  let rec find i =
-    if i + mlen > slen then None
-    else if String.sub s i mlen = marker then
-      let j = skip_ws (i + mlen) in
-      if j < slen && s.[j] = ':' then
-        let k = skip_ws (j + 1) in
-        if k < slen && s.[k] = '"' then Some (k + 1) else find (i + 1)
-      else find (i + 1)
-    else find (i + 1)
+  let value_start i =
+    let colon = skip_ws (i + String.length marker) in
+    let quote = skip_ws (colon + 1) in
+    if colon < n && s.[colon] = ':' && quote < n && s.[quote] = '"' then Some (quote + 1) else None
   in
-  match find 0 with
-  | None -> None
-  | Some start ->
-    let buf = Buffer.create 256 in
+  let rec find i =
+    if i + String.length marker > n then None
+    else if String.sub s i (String.length marker) <> marker then find (i + 1)
+    else
+      match value_start i with
+      | Some start -> Some start
+      | None -> find (i + 1)
+  in
+  let value start =
+    let out = Buffer.create 256 in
+    let unescape = function
+      | 'n' -> '\n'
+      | 't' -> '\t'
+      | c -> c   (* '"', '\\' and anything else stand for themselves *)
+    in
     let rec scan i =
-      if i >= slen then Some (Buffer.contents buf)  (* truncated — take what we have *)
-      else match s.[i] with
-      | '"'                    -> Some (Buffer.contents buf)
-      | '\\' when i + 1 < slen ->
-        (match s.[i + 1] with
-        | 'n'  -> Buffer.add_char buf '\n'; scan (i + 2)
-        | 't'  -> Buffer.add_char buf '\t'; scan (i + 2)
-        | '"'  -> Buffer.add_char buf '"';  scan (i + 2)
-        | '\\' -> Buffer.add_char buf '\\'; scan (i + 2)
-        | c    -> Buffer.add_char buf c;    scan (i + 2))
-      | c -> Buffer.add_char buf c; scan (i + 1)
+      if i >= n then Buffer.contents out   (* truncated: what there is *)
+      else
+        match s.[i] with
+        | '"' -> Buffer.contents out
+        | '\\' when i + 1 < n ->
+            Buffer.add_char out (unescape s.[i + 1]);
+            scan (i + 2)
+        | c ->
+            Buffer.add_char out c;
+            scan (i + 1)
     in
     scan start
+  in
+  find 0
+  |> Option.map value
 
 (* Reasoning models may prefix replies with <think>…</think> (braces in the
    reasoning would otherwise confuse [extract_json]); drop everything up to the
    last closing tag. *)
 let strip_think s =
   let close = "</think>" in
-  let clen  = String.length close in
-  let slen  = String.length s in
-  let last  = ref (-1) in
-  for i = 0 to slen - clen do
-    if String.sub s i clen = close then last := i + clen
-  done;
-  if !last < 0 then s
-  else String.trim (String.sub s !last (slen - !last))
+  let n = String.length s in
+  let m = String.length close in
+  let rec last_close i = if i < 0 then None else if String.sub s i m = close then Some (i + m) else last_close (i - 1) in
+  match last_close (n - m) with
+  | None -> s
+  | Some after -> String.trim (String.sub s after (n - after))
 
 let strip_code_fence s =
-  let s = String.trim s in
-  let drop_prefix pfx s =
-    let n = String.length pfx in
-    if String.length s >= n && String.sub s 0 n = pfx
-    then String.trim (String.sub s n (String.length s - n))
+  let drop_prefix prefix s =
+    if String.starts_with ~prefix s then String.trim (String.sub s (String.length prefix) (String.length s - String.length prefix))
     else s
   in
-  let drop_suffix sfx s =
-    let n = String.length sfx in
-    if String.length s >= n && String.sub s (String.length s - n) n = sfx
-    then String.trim (String.sub s 0 (String.length s - n))
+  let drop_suffix suffix s =
+    if String.ends_with ~suffix s then String.trim (String.sub s 0 (String.length s - String.length suffix))
     else s
   in
-  s |> drop_prefix "```json" |> drop_prefix "```" |> drop_suffix "```"
+  String.trim s
+  |> drop_prefix "```json"
+  |> drop_prefix "```"
+  |> drop_suffix "```"
+
+(* Returns true if the text shows obvious repetition — a sign the LLM looped:
+   more than a third of its segments (lines, and sentences within them) are
+   duplicates.  Sentences end at . ! ? before whitespace, or at the
+   full-width 。！？ — so a loop is caught whatever the language, and in
+   repeated diagram code too, which has no sentences at all. *)
+(* The text's segments: lines, and sentences within them, lowercased; only
+   those over 20 characters. *)
+let segments text =
+  let n = String.length text in
+  let current = Buffer.create 80 in
+  let found = ref [] in
+  let flush () =
+    let segment = String.trim (Buffer.contents current) in
+    if String.length segment > 20 then found := String.lowercase_ascii segment :: !found;
+    Buffer.clear current
+  in
+  let full_width_end i = List.find_opt (fun p -> Util.starts_at text i p) [ "\u{3002}"; "\u{FF01}"; "\u{FF1F}" ] in   (* 。！？ *)
+  let sentence_end i c = (c = '.' || c = '!' || c = '?') && (i + 1 = n || text.[i + 1] = ' ') in
+  let rec go i =
+    if i < n then
+      match full_width_end i, text.[i] with
+      | Some mark, _ ->
+          Buffer.add_string current mark;
+          flush ();
+          go (i + String.length mark)
+      | None, '\n' ->
+          flush ();
+          go (i + 1)
+      | None, c ->
+          Buffer.add_char current c;
+          if sentence_end i c then flush ();
+          go (i + 1)
+  in
+  go 0;
+  flush ();
+  List.rev !found
 
 (* Returns true if the text shows obvious repetition — a sign the LLM looped:
    more than a third of its segments (lines, and sentences within them) are
@@ -165,37 +204,20 @@ let strip_code_fence s =
    full-width 。！？ — so a loop is caught whatever the language, and in
    repeated diagram code too, which has no sentences at all. *)
 let is_repetitive text =
-  if String.length text < 100 then false
-  else begin
-    let segments = ref [] and buf = Buffer.create 80 in
-    let flush () =
-      let s = String.trim (Buffer.contents buf) in
-      if String.length s > 20 then segments := String.lowercase_ascii s :: !segments;
-      Buffer.clear buf in
-    let n = String.length text in
-    let at i p = i + String.length p <= n && String.sub text i (String.length p) = p in
-    let rec go i =
-      if i < n then
-        match List.find_opt (at i) ["\u{3002}"; "\u{FF01}"; "\u{FF1F}"] with   (* 。！？ *)
-        | Some p -> Buffer.add_string buf p; flush (); go (i + String.length p)
-        | None ->
-          let c = text.[i] in
-          if c = '\n' then (flush (); go (i + 1))
-          else begin
-            Buffer.add_char buf c;
-            if (c = '.' || c = '!' || c = '?') && (i + 1 = n || text.[i + 1] = ' ') then flush ();
-            go (i + 1)
-          end in
-    go 0;
-    flush ();
-    let segs = !segments in
-    let total = List.length segs in
-    total >= 3 &&
+  let duplicates segments =
     let seen = Hashtbl.create 16 in
-    let dups = List.fold_left (fun d s ->
-      if Hashtbl.mem seen s then d + 1 else (Hashtbl.add seen s (); d)) 0 segs in
-    dups * 3 > total
-  end
+    let is_duplicate segment =
+      let dup = Hashtbl.mem seen segment in
+      Hashtbl.replace seen segment ();
+      dup
+    in
+    List.length (List.filter is_duplicate segments)
+  in
+  if String.length text < 100 then false
+  else
+    let all = segments text in
+    let total = List.length all in
+    total >= 3 && duplicates all * 3 > total
 
 (* Slice the first JSON object out of [text]: from the first '{' to its
    matching '}', skipping braces inside strings, so trailing junk (a stray
@@ -246,8 +268,8 @@ let extract_json text =
 let extract_json_for ~key text =
   let text = strip_code_fence text in
   let n = String.length text in
-  let has_key s =
-    match Yojson.Basic.from_string s with
+  let has_key candidate =
+    match Yojson.Basic.from_string candidate with
     | `Assoc fields -> List.mem_assoc key fields
     | _ -> false
     | exception _ -> false
@@ -256,81 +278,60 @@ let extract_json_for ~key text =
     match String.index_from_opt text i '{' with
     | None -> best
     | Some j ->
-      let cand = extract_json (String.sub text j (n - j)) in
-      scan (j + 1) (if has_key cand then Some cand else best)
+        let candidate = extract_json (String.sub text j (n - j)) in
+        scan (j + 1) (if has_key candidate then Some candidate else best)
   in
   match scan 0 None with
-  | Some s -> s
-  | None   -> extract_json text
+  | Some answer -> answer
+  | None -> extract_json text
 
 (* Detect meta-commentary: POIs that describe the document rather than the world. *)
-let meta_patterns = [
-  "this document"; "this book"; "this text"; "this paper"; "this article";
-  "this chapter"; "this section"; "the document"; "the book discusses";
-  "the text discusses"; "the author"; "the writer"; "readers will";
-  "readers can"; "readers seeking"; "this study"; "the study examines";
-  "the paper"; "the work explores"; "this work"; "on page"; "on pages";
-  "in chapter";
-]
+let meta_patterns =
+  [ "this document"; "this book"; "this text"; "this paper"; "this article"
+  ; "this chapter"; "this section"; "the document"; "the book discusses"
+  ; "the text discusses"; "the author"; "the writer"; "readers will"
+  ; "readers can"; "readers seeking"; "this study"; "the study examines"
+  ; "the paper"; "the work explores"; "this work"; "on page"; "on pages"
+  ; "in chapter"
+  ]
 
 let is_meta_commentary s =
-  let lc = String.lowercase_ascii s in
-  List.exists (fun pat -> (* check if pat is a substring of lc *)
-    let plen = String.length pat in
-    let slen = String.length lc in
-    let found = ref false in
-    for i = 0 to slen - plen do
-      if not !found && String.sub lc i plen = pat then found := true
-    done;
-    !found
-  ) meta_patterns
+  let lower = String.lowercase_ascii s in
+  List.exists (Util.contains lower) meta_patterns
 
 (* Ok [] = well-formed response with no usable POIs; Error = unparseable. *)
 let parse_pois text =
   let open Yojson.Basic.Util in
-  match Yojson.Basic.from_string (extract_json_for ~key:"pois" text) |> member "pois" |> to_list with
+  let poi_of item =
+    let field name = item |> member name |> to_string in
+    let fact = field "fact" in
+    let why = field "why" in
+    if is_meta_commentary fact || is_meta_commentary why then None
+    else Some { fact; why; hook = field "hook"; tags = item |> member "tags" |> to_list |> List.map to_string }
+  in
+  let usable item = try poi_of item with _ -> None in
+  match extract_json_for ~key:"pois" text |> Yojson.Basic.from_string |> member "pois" |> to_list with
   | exception exn ->
-    let raw = String.trim text in
-    let raw = if String.length raw > 200 then String.sub raw 0 200 ^ "..." else raw in
-    Error (Printf.sprintf "unparseable POI response (%s): %s" (Printexc.to_string exn) raw)
+      Error (Printf.sprintf "unparseable POI response (%s): %s" (Printexc.to_string exn) (Util.clip 203 (String.trim text)))
   | items ->
-    Ok (items
-    |> List.filter_map (fun item ->
-      try
-        let fact = item |> member "fact" |> to_string in
-        let why  = item |> member "why"  |> to_string in
-        if is_meta_commentary fact || is_meta_commentary why then None
-        else Some {
-          fact;
-          why;
-          hook = item |> member "hook" |> to_string;
-          tags = item |> member "tags" |> to_list |> List.map to_string;
-        }
-      with _ -> None))
+      Ok (List.filter_map usable items)
 
-let norm s =
-  String.lowercase_ascii (String.trim s)
+let norm s = String.lowercase_ascii (String.trim s)
 
+(* The same POI, near enough: their first 60 characters agree. *)
 let similar a b =
-  let na = norm a and nb = norm b in
-  let la = String.length na and lb = String.length nb in
-  if la = 0 || lb = 0 then false
-  else
-    let prefix = min la lb |> min 60 in
-    String.sub na 0 prefix = String.sub nb 0 prefix
+  let a = norm a in
+  let b = norm b in
+  let prefix = min 60 (min (String.length a) (String.length b)) in
+  a <> "" && b <> "" && String.sub a 0 prefix = String.sub b 0 prefix
 
 let merge_pois (a : poi) (b : poi) : poi =
   let longer x y = if String.length x >= String.length y then x else y in
-  let union_tags xs ys =
-    let seen = Hashtbl.create 8 in
-    List.iter (fun t -> Hashtbl.replace seen t ()) xs;
-    List.iter (fun t -> Hashtbl.replace seen t ()) ys;
-    Hashtbl.fold (fun t () acc -> t :: acc) seen []
-  in
+  let union xs ys = List.sort_uniq compare (xs @ ys) in
   { fact = longer a.fact b.fact
-  ; why  = longer a.why  b.why
+  ; why  = longer a.why b.why
   ; hook = longer a.hook b.hook
-  ; tags = union_tags a.tags b.tags
+  ; tags = union a.tags b.tags
   }
 
 (* One streamed JSON chat with [backend].  In verbose (debug) mode the
@@ -340,22 +341,25 @@ let merge_pois (a : poi) (b : poi) : poi =
    (a post must be complete); otherwise what arrived is used (compile
    salvages the POIs of a cut-off reply). *)
 let chat ~env ~cfg ~(backend : llm_backend) ~stage ~temperature ~whole ~system user =
+  let dim label = Printf.sprintf "\027[2m[%s] %s\027[0m" stage label in
+  let on_token = if cfg.verbose then fun s -> print_string s; flush stdout else ignore in
   if cfg.verbose then begin
-    Printf.printf "\n\027[2m[%s] system prompt:\027[0m\n%s\n" stage system;
-    Printf.printf "\n\027[2m[%s] user message (%d chars):\027[0m\n%s\n%!"
-      stage (String.length user) (Util.elide user 800)
+    Printf.printf "\n%s\n%s\n" (dim "system prompt:") system;
+    Printf.printf "\n%s\n%s\n%!" (dim (Printf.sprintf "user message (%d chars):" (String.length user))) (Util.elide user 800)
   end;
-  let on_token = if cfg.verbose then (fun s -> print_string s; flush stdout) else ignore in
-  match Llm.chat_json ~env (Llm.endpoint cfg backend) ?reasoning_effort:backend.reasoning_effort
-          ~model:backend.model ~temperature ~verbose:cfg.verbose ~on_token
-          [("system", system); ("user", user)] with
-  | Error e -> Error ("LLM: " ^ e)
+  let reply =
+    Llm.chat_json ~env (Llm.endpoint cfg backend) ?reasoning_effort:backend.reasoning_effort
+      ~model:backend.model ~temperature ~verbose:cfg.verbose ~on_token
+      [ ("system", system); ("user", user) ]
+  in
+  match reply with
+  | Error e ->
+      Error ("LLM: " ^ e)
   | Ok { cut_off = true; text } when whole ->
-    Error (Printf.sprintf "LLM: reply cut off at the server's output limit after %d characters"
-             (String.length text))
+      Error (Printf.sprintf "LLM: reply cut off at the server's output limit after %d characters" (String.length text))
   | Ok { text; _ } ->
-    if cfg.verbose then Printf.printf "\n\027[2m[%s] raw response:\027[0m\n%s\n%!" stage text;
-    Ok (strip_think text)
+      if cfg.verbose then Printf.printf "\n%s\n%s\n%!" (dim "raw response:") text;
+      Ok (strip_think text)
 
 (* A post the model wrote — (content, tags, diagram) — for dweets and
    syntheses alike.  Read from the reply's JSON object; when that doesn't
@@ -366,50 +370,60 @@ let chat ~env ~cfg ~(backend : llm_backend) ~stage ~temperature ~whole ~system u
    showing). *)
 let parse_post ~min_chars reply =
   let open Yojson.Basic.Util in
+  let long_enough n text = String.length (String.trim text) >= n in
   let from_json () =
-    let json    = Yojson.Basic.from_string (extract_json_for ~key:"content" reply) in
-    let content = json |> member "content" |> to_string in
-    let tags    = try json |> member "tags" |> to_list |> List.map to_string with _ -> [] in
-    let diagram = match json |> member "diagram" with
-      | `String d when String.trim d <> "" -> Some d
-      | _ -> None in
-    (content, tags, diagram) in
+    match Yojson.Basic.from_string (extract_json_for ~key:"content" reply) with
+    | exception _ -> None
+    | json ->
+        (match json |> member "content" with
+         | `String content ->
+             let tags = try json |> member "tags" |> to_list |> List.map to_string with _ -> [] in
+             let diagram =
+               match json |> member "diagram" with
+               | `String d when String.trim d <> "" -> Some d
+               | _ -> None
+             in
+             Some (content, tags, diagram)
+         | _ -> None)
+  in
   let from_prose () =
     let prose = String.trim (strip_code_fence reply) in
-    if String.length prose >= max 100 min_chars && prose.[0] <> '{' then Some (prose, [], None)
-    else None in
+    if String.length prose >= max 100 min_chars && prose.[0] <> '{' then Some (prose, [], None) else None
+  in
   let from_fields () =
+    let diagram =
+      match extract_string_field "diagram" reply with
+      | Some d when long_enough 11 d -> Some (String.trim d)
+      | _ -> None
+    in
     match extract_string_field "content" reply with
-    | Some c when String.length (String.trim c) >= min_chars ->
-      let diagram = match extract_string_field "diagram" reply with
-        | Some d when String.length (String.trim d) > 10 -> Some (String.trim d)
-        | _ -> None in
-      Some (c, [], diagram)
-    | _ -> None in
-  let found = match from_json () with
-    | v -> Some v
-    | exception _ -> (match from_prose () with Some v -> Some v | None -> from_fields ()) in
-  match found with
-  | None ->
-    Error (Printf.sprintf "unparseable reply: %s" (Util.utf8_prefix (String.trim reply) 300))
-  | Some (content, tags, diagram) ->
+    | Some content when long_enough min_chars content -> Some (content, [], diagram)
+    | _ -> None
+  in
+  let first_of attempts = List.find_map (fun attempt -> attempt ()) attempts in
+  let checked (content, tags, diagram) =
     let content, embedded = Diagram.split_out content in
     let content = String.trim content in
+    let diagram = if diagram <> None then diagram else embedded in
     if content = "" then Error "empty content"
     else if is_repetitive content then Error "repetition loop detected"
-    else
-      let diagram = match diagram with Some _ -> diagram | None -> embedded in
-      Ok (content, tags, Option.bind diagram Diagram.clean)
+    else Ok (content, tags, Option.bind diagram Diagram.clean)
+  in
+  match first_of [ from_json; from_prose; from_fields ] with
+  | None -> Error (Printf.sprintf "unparseable reply: %s" (Util.utf8_prefix (String.trim reply) 300))
+  | Some post -> checked post
 
 let compile_chunk ~env ~cfg ~backend ~corrections ~lang chunk =
-  let corr_section =
+  let corrections_section =
     if corrections = [] then ""
-    else "\n\nPrior corrections for this section:\n"
-         ^ String.concat "\n" (List.map (fun c -> "- " ^ c) corrections)
+    else
+      corrections
+      |> List.map (fun c -> "- " ^ c)
+      |> String.concat "\n"
+      |> ( ^ ) "\n\nPrior corrections for this section:\n"
   in
-  chat ~env ~cfg ~backend ~stage:"compile" ~temperature:0.0 ~whole:false
-    ~system:(with_lang cfg.compile_prompt lang)
-    ("<document>\n" ^ chunk ^ "\n</document>" ^ corr_section)
+  let user = "<document>\n" ^ chunk ^ "\n</document>" ^ corrections_section in
+  chat ~env ~cfg ~backend ~stage:"compile" ~temperature:0.0 ~whole:false ~system:(with_lang cfg.compile_prompt lang) user
   |> Fun.flip Result.bind parse_pois
 
 (* --- Stage 2: generate dweet from a single POI --- *)
@@ -446,14 +460,22 @@ or with a diagram (newlines escaped as \n; replace every ... with real content):
 {"content":"...","tags":["..."],"diagram":"flowchart LR\n    A[\"...\"] --> B[\"...\"]\n    B --> C[\"...\"]"}|}
 
 let generate_dweet ~env ~cfg ~backend ~source_doc ~lang (p : poi) =
-  chat ~env ~cfg ~backend ~stage:"generate" ~temperature:0.6 ~whole:true
-    ~system:(with_lang cfg.dweet_prompt lang)
-    (Printf.sprintf "Fact: %s\nWhy it matters: %s\nAngle: %s\nTags: %s"
-       p.fact p.why p.hook (String.concat ", " p.tags))
+  let user =
+    Printf.sprintf "Fact: %s\nWhy it matters: %s\nAngle: %s\nTags: %s" p.fact p.why p.hook (String.concat ", " p.tags)
+  in
+  let dweet (content, tags, diagram) =
+    { Types.id = 0
+    ; content
+    ; tags
+    ; source_doc
+    ; created_at = Unix.gettimeofday ()
+    ; diagram
+    ; doc_position = None
+    }
+  in
+  chat ~env ~cfg ~backend ~stage:"generate" ~temperature:0.6 ~whole:true ~system:(with_lang cfg.dweet_prompt lang) user
   |> Fun.flip Result.bind (parse_post ~min_chars:20)
-  |> Result.map (fun (content, tags, diagram) ->
-       { Types.id = 0; content; tags; source_doc; created_at = Unix.gettimeofday ();
-         diagram; doc_position = None })
+  |> Result.map dweet
 
 (* --- Stage 3: synthesize across multiple POIs --- *)
 
@@ -493,15 +515,22 @@ or with a diagram (newlines escaped as \n; replace every ... with real content):
 
 (* [sources]: (POI, the chunk it came from, its doc's name). *)
 let generate_synthesis ~env ~cfg ~backend ~lang (sources : (poi * string * string) list) =
-  let user = sources |> List.mapi (fun i (p, chunk, doc_name) ->
-    let passage = if String.length chunk > 1500
-                  then Util.utf8_prefix chunk 1497 ^ "..." else chunk in
+  let source_text i ((p : poi), chunk, doc_name) =
+    let passage = Util.clip 1500 chunk in
     Printf.sprintf "[Source %d — %s]\nFact: %s\nWhy it matters: %s\nPassage:\"\"\"\n%s\n\"\"\""
       (i + 1) (Filename.remove_extension doc_name) p.fact p.why passage
-  ) |> String.concat "\n\n" in
-  chat ~env ~cfg ~backend ~stage:"synthesize" ~temperature:0.3 ~whole:true
-    ~system:(with_lang cfg.synthesize_prompt lang) user
+  in
+  let user = sources |> List.mapi source_text |> String.concat "\n\n" in
+  let synthesis (content, tags, diagram) =
+    { Types.id = 0
+    ; content
+    ; tags
+    ; source_pois = []
+    ; source_docs = []
+    ; created_at = Unix.gettimeofday ()
+    ; diagram
+    }
+  in
+  chat ~env ~cfg ~backend ~stage:"synthesize" ~temperature:0.3 ~whole:true ~system:(with_lang cfg.synthesize_prompt lang) user
   |> Fun.flip Result.bind (parse_post ~min_chars:50)
-  |> Result.map (fun (content, tags, diagram) ->
-       { Types.id = 0; content; tags; source_pois = []; source_docs = [];
-         created_at = Unix.gettimeofday (); diagram })
+  |> Result.map synthesis
