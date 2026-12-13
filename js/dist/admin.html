@@ -1097,6 +1097,12 @@ select.src-input, .pipeline-ctrl-group select {
 .mode-setup-title { font: 700 17px var(--serif); color: var(--ink); margin-bottom: 4px; }
 .ws-template.not-started { color: var(--gold); border-color: var(--gold-line); }
 .callout.setup { border-color: var(--gold-line); background: var(--gold-bg); color: var(--ink-2); justify-content: space-between; flex-wrap: wrap; }
+
+.mode-fields { white-space: normal; display: flex; flex-direction: column; gap: 12px; }
+.mode-fields[hidden], .mode-ins[hidden] { display: none; }
+.mode-field-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.mode-field-label { font-weight: 600; color: var(--ink); }
+.mode-field-about { margin-top: 2px; color: var(--muted); }
 </style>
 </head>
 <body>
@@ -1407,9 +1413,11 @@ select.src-input, .pipeline-ctrl-group select {
       <button role="tab" data-ins="compile" onclick="showModeTab('compile')">Points</button>
       <button role="tab" data-ins="post" onclick="showModeTab('post')">Posts</button>
       <button role="tab" data-ins="synthesis" onclick="showModeTab('synthesis')">Syntheses</button>
+      <button role="tab" data-ins="fields" onclick="showModeTab('fields')">Fields</button>
     </div>
     <div id="mode-panel-hint" class="mode-tab-hint"></div>
     <pre id="mode-panel-text" class="mode-ins" role="tabpanel" tabindex="0"></pre>
+    <div id="mode-panel-fields" class="mode-ins mode-fields" role="tabpanel" tabindex="0" hidden></div>
     <p class="mode-fixed">dwitter adds what it depends on after these: keeping to the document's text, the reply's format, and the rules for diagrams and math.</p>
     <div class="modal-actions">
       <button class="src-btn" onclick="closeModePanel()">Close</button>
@@ -2535,7 +2543,24 @@ const MODE_TABS = {
   compile:   'What it takes from each part of a document as a point.',
   post:      'How each point is written up as a post.',
   synthesis: 'How related points, across documents, are written up together.',
+  fields:    'What every point carries besides its claim and tags. Dates, people, sums and choices also show under its post.',
 };
+
+const KIND_NAMES = {
+  text: 'text', number: 'number', date: 'date', amount: 'amount of money', entities: 'people, organisations, places',
+  choice: 'one of', yes_no: 'yes or no', list: 'list',
+};
+
+// A mode's fields, as a list a person reads.
+const fieldList = m => m.fields.length ? m.fields.map(f => `
+  <div class="mode-field">
+    <div class="mode-field-head">
+      <span class="mode-field-label">${esc(f.label)}</span>
+      <span class="badge">${esc(KIND_NAMES[f.kind] || f.kind)}${f.kind === 'choice' ? ': ' + esc(f.choices.join(', ')) : ''}</span>
+      ${f.required ? '<span class="badge ink">always</span>' : ''}
+    </div>
+    <div class="mode-field-about">${esc(f.description)}</div>
+  </div>`).join('') : '<div class="row-empty">No fields: a point is its claim and its tags.</div>';
 let panelMode = null, panelOpener = null;
 
 function openModePanel(id, opener) {
@@ -2568,8 +2593,12 @@ function showModeTab(k) {
   });
   document.getElementById('mode-panel-hint').textContent = MODE_TABS[k];
   const text = document.getElementById('mode-panel-text');
-  text.textContent = panelMode.instructions[k];
-  text.scrollTop = 0;
+  const fields = document.getElementById('mode-panel-fields');
+  text.hidden = k === 'fields';
+  fields.hidden = k !== 'fields';
+  if (k === 'fields') fields.innerHTML = fieldList(panelMode);
+  else text.textContent = panelMode.instructions[k];
+  text.scrollTop = fields.scrollTop = 0;
 }
 
 function closeModePanel() {
@@ -2624,7 +2653,7 @@ function renderMode() {
         ${m.built_in ? '<span class="badge">built in</span>' : ''}
       </div>
       <p class="mode-about">${esc(m.about)}</p>
-      <div class="mode-by">by ${esc(m.author)} · version ${esc(m.version)}</div>
+      <div class="mode-by">by ${esc(m.author)} · version ${esc(m.version)} · ${m.fields.length ? m.fields.map(f => esc(f.label)).join(', ') : 'no fields'}</div>
       <div class="mode-card-actions">
         <button class="src-btn" onclick="openModePanel('${m.id}', this)">View</button>
         ${!mode && manage ? `<button class="src-btn primary mode-start" onclick="startWorkspace('${m.id}')">Start with ${esc(m.name)}</button>` : ''}

@@ -255,6 +255,14 @@ function sourceLinks(labels) {
     ` <span class="from" onclick="addSourceFilter(${arg(l)})">· ${esc(l)}</span>`).join('');
 }
 
+// The point's fields its mode declares, beyond prose: "Date March 2021",
+// "People Ann Roe, Acme"...
+function pointFields(fields) {
+  if (!fields || !fields.length) return '';
+  return `<dl class="point-fields">${fields.map(f =>
+    `<div class="point-field f-${esc(f.name)}"><dt>${esc(f.label)}</dt><dd>${esc(f.value)}</dd></div>`).join('')}</dl>`;
+}
+
 function renderDweet(d, prepend) {
   const el = document.createElement('div');
   el.className = 'dweet' + (prepend ? ' new-item' : '');
@@ -270,6 +278,7 @@ function renderDweet(d, prepend) {
     ${src || d.source ? `<div class="dweet-source">${src ? `<span onclick="addDocFilter(${arg(src)})">${esc(src)}</span>` : ''}${sourceLinks(d.source ? [d.source] : [])}</div>` : ''}
     <div class="dweet-content">${buildContentHtml(d.content)}</div>
     ${d.diagram ? `<div class="dweet-diagram"><div class="mermaid">${esc(d.diagram)}</div></div>` : ''}
+    ${pointFields(d.fields)}
     ${docPositionBar(d.doc_position)}
     <div class="dweet-footer">
       <div class="tags">${tags}</div>

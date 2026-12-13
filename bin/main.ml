@@ -191,15 +191,16 @@ let run_debug ~env ~cfg path =
   | chunk :: _ ->
     Printf.printf "sending to %s  (temperature=0.0)…\n%!" backend.Types.model;
     let t1 = Unix.gettimeofday () in
-    let pois = match Generate.compile_chunk ~env ~cfg ~backend ~instructions:Mode.research.instructions.compile ~corrections:[] ~lang:"English" chunk with
+    let pois = match Generate.compile_chunk ~env ~cfg ~backend ~instructions:Mode.research.instructions.compile ~fields:Mode.research.fields ~reject:Mode.research.reject ~corrections:[] ~lang:"English" chunk with
       | Ok pois -> pois
       | Error e -> Printf.printf "\nCOMPILE FAILED — %s\n" e; []
     in
     Printf.printf "\n%d POIs in %.2fs\n" (List.length pois) (Unix.gettimeofday () -. t1);
     List.iteri (fun i (p : Types.poi) ->
       Printf.printf
-        "\n  \027[1mPOI %d\027[0m\n  fact  %s\n  why   %s\n  hook  %s\n  tags  [%s]\n"
-        (i + 1) p.Types.fact p.Types.why p.Types.hook
+        "\n  \027[1mPOI %d\027[0m\n  fact  %s\n%s  tags  [%s]\n"
+        (i + 1) p.Types.fact
+        (String.concat "" (List.map (fun (k, v) -> Printf.sprintf "  %-5s %s\n" k (Field.show v)) p.Types.fields))
         (String.concat ", " p.Types.tags)
     ) pois;
 
@@ -212,7 +213,7 @@ let run_debug ~env ~cfg path =
         poi.Types.fact backend.Types.model;
       let t2    = Unix.gettimeofday () in
       let name  = Filename.basename path in
-      (match Generate.generate_dweet ~env ~cfg ~backend ~instructions:Mode.research.instructions.post ~source_doc:name ~lang:"English" poi with
+      (match Generate.generate_dweet ~env ~cfg ~backend ~instructions:Mode.research.instructions.post ~fields:Mode.research.fields ~source_doc:name ~lang:"English" poi with
       | Error e -> Printf.printf "\nFAILED — %s\n" e
       | Ok d ->
         Printf.printf "\ndone in %.2fs\n\n\027[1m--- dweet ---\027[0m\n%s\n\027[1m--- end ---\027[0m\n\ntags  [%s]\n"

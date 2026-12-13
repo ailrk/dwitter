@@ -242,6 +242,16 @@ The built-in modes:
 - **Accounting:** statements, ledgers and invoices: figures and changes,
   unusual items, policies, discrepancies.
 
+A point is a claim with its tags, plus the **fields** its mode declares:
+Research asks why each point matters and what question it raises;
+Litigation adds when it happened and who was involved; Accounting the
+figure, its period and whether it is unusual. A field is one of a few
+kinds dwitter knows: text, number, date, amount, entities (people,
+organisations, places), choice, yes/no, list. So any mode's dates,
+people and sums can be checked, shown under its posts, and indexed for
+grouping and sorting. A mode can also name phrases it won't have in a
+claim (Research rejects "this document", "the author", ...).
+
 A mode is plain JSON: `dwitter --export-mode research` prints one. It holds
 instructions only. dwitter adds what it depends on after them, so a mode
 can't break the pipeline: points come only from the document's text, the

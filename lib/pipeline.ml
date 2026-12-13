@@ -215,7 +215,7 @@ let fail_with = function
    are only made in a started workspace. *)
 let mode (j : job) =
   match Option.bind (Store.doc_workspace j.s.store j.doc_id) (Mode.of_workspace j.s.store) with
-  | Some m -> m.instructions
+  | Some m -> m
   | None -> failwith "the workspace isn't started: it has no mode yet"
 
 (* Compile tasks for a doc's chunks, if its workspace is started; a
@@ -367,7 +367,7 @@ let compile (j : job) chunk_idx =
     let lang = Generate.detect_lang full_text in
     Store.set_doc_lang store j.doc_id lang;
     let lang = resolve_lang j.cfg lang in
-    let pois = fail_with (Generate.compile_chunk ~env:j.env ~cfg:j.cfg ~backend ~instructions:m.compile ~corrections ~lang chunk) in
+    let pois = fail_with (Generate.compile_chunk ~env:j.env ~cfg:j.cfg ~backend ~instructions:m.instructions.compile ~fields:m.fields ~reject:m.reject ~corrections ~lang chunk) in
     j.log "compile" (Printf.sprintf "%s → %d POIs" label (List.length pois));
     List.iter add_poi pois
   in
@@ -385,7 +385,7 @@ let generate (j : job) poi_id =
     let lang = resolve_lang j.cfg (Store.get_doc_lang store j.doc_id) in
     let dweet =
       fail_with
-        (Generate.generate_dweet ~env:j.env ~cfg:j.cfg ~backend ~instructions:m.post ~source_doc:j.doc.file_name ~lang poi)
+        (Generate.generate_dweet ~env:j.env ~cfg:j.cfg ~backend ~instructions:m.instructions.post ~fields:m.fields ~source_doc:j.doc.file_name ~lang poi)
     in
     j.s.on_dweet (Store.insert_dweet store ~poi_id ~doc_id:j.doc_id dweet)
   in
@@ -405,7 +405,7 @@ let synthesize (j : job) poi_id =
       let lang = resolve_lang j.cfg (Store.get_doc_lang store j.doc_id) in
       let inputs = List.map (fun (_, poi, chunk, (name, _)) -> (poi, chunk, name)) sources in
       let synthesis =
-        fail_with (Generate.generate_synthesis ~env:j.env ~cfg:j.cfg ~backend ~instructions:m.synthesis ~lang inputs)
+        fail_with (Generate.generate_synthesis ~env:j.env ~cfg:j.cfg ~backend ~instructions:m.instructions.synthesis ~fields:m.fields ~lang inputs)
       in
       let saved =
         Store.insert_synthesis store ~source_pois:source_ids ~source_doc_ids:(List.map snd docs)

@@ -6,7 +6,9 @@
 open Types
 
 val detect_lang               : string -> string
-val compile_rules             : string
+(* The fixed end of a compile prompt: the rules, and the reply's format
+   made from the mode's fields. *)
+val compile_rules             : Field.spec list -> string
 val post_format               : string
 val synthesis_format          : string
 val chunk_text                : string -> string list
@@ -22,6 +24,8 @@ val compile_chunk :
   cfg:config ->
   backend:llm_backend ->
   instructions:string ->
+  fields:Field.spec list ->
+  reject:string list ->
   corrections:string list ->
   lang:string ->
   string ->
@@ -31,6 +35,7 @@ val generate_dweet :
   cfg:config ->
   backend:llm_backend ->
   instructions:string ->
+  fields:Field.spec list ->
   source_doc:string ->
   lang:string ->
   poi ->
@@ -40,6 +45,7 @@ val generate_synthesis :
   cfg:config ->
   backend:llm_backend ->
   instructions:string ->
+  fields:Field.spec list ->
   lang:string ->
   (poi * string * string) list ->
   (synthesis, string) result

@@ -163,7 +163,21 @@ let handle_logout (auth : Auth.t) flow (req : Http_server.request) =
    the /api/stream events.  [cursor] marks the item's place in publishing
    order: pass it back as ?before= / ?after= on /api/feed, and it is the SSE
    event id on /api/stream (so Last-Event-ID resumes there). *)
-let feed_item_to_json (fi : Store.feed_item) =
+(* A dweet's point's fields to show with it: those its mode declares that
+   aren't prose (dates, people, sums, choices...), by their labels. *)
+let shown_fields store (fi : Store.feed_item) =
+  let shown (spec : Field.spec) =
+    match spec.kind, List.assoc_opt spec.name fi.fi_fields with
+    | Field.Text, _ | _, None -> None
+    | _, Some v -> Some (`Assoc [ ("name", `String spec.name); ("label", `String spec.label); ("value", `String (Field.show v)) ])
+  in
+  if fi.fi_fields = [] then []
+  else
+    match List.filter_map shown (Mode.fields_of_workspace store fi.fi_workspace) with
+    | [] -> []
+    | fields -> [ ("fields", `List fields) ]
+
+let feed_item_to_json store (fi : Store.feed_item) =
   let strings l = `List (List.map (fun x -> `String x) l) in
   (* sources as the public sees them: labels, never server paths *)
   let labels = List.sort_uniq compare (List.map Source.label fi.fi_sources) in
@@ -196,14 +210,14 @@ let feed_item_to_json (fi : Store.feed_item) =
     Option.to_list (Option.map (fun d -> ("diagram", `String d)) fi.fi_diagram)
     @ Option.to_list (Option.map (fun p -> ("doc_position", `Float p)) fi.fi_doc_position)
   in
-  Yojson.Basic.to_string (`Assoc (common @ origin @ optional))
+  Yojson.Basic.to_string (`Assoc (common @ origin @ optional @ shown_fields store fi))
 
 (* Announce a newly published item (a dweet just posted, a synthesis just
    saved).  Read back from the DB so the event carries the same fields — and
    the same cursor — as the feed. *)
 let broadcast_item broker store ~item_type id =
   let announce (fi : Store.feed_item) =
-    broadcast ~cursor:(Store.Cursor.of_item fi) ~workspace:fi.fi_workspace broker (feed_item_to_json fi)
+    broadcast ~cursor:(Store.Cursor.of_item fi) ~workspace:fi.fi_workspace broker (feed_item_to_json store fi)
   in
   Option.iter announce (Store.get_item_by_id store id item_type)
 
@@ -235,7 +249,7 @@ let handle_sse ~workspace ~store broker flow (req : Http_server.request) =
       Eio.Buf_write.printf bw "data: %s\n\n" event.data;
       Eio.Buf_write.flush bw
     in
-    let send_item fi = send { cursor = Some (Store.Cursor.of_item fi); data = feed_item_to_json fi } in
+    let send_item fi = send { cursor = Some (Store.Cursor.of_item fi); data = feed_item_to_json store fi } in
     (* what was published after the client's last event: -> the last sent *)
     let rec replay after =
       let items =
@@ -439,7 +453,7 @@ let handle_feed ~workspace ~store flow (req : Http_server.request) =
   in
   match feed_query req with
   | Error e -> bad_request flow e
-  | Ok q -> Http_server.write_json flow 200 ("[" ^ String.concat "," (List.map feed_item_to_json (items q)) ^ "]")
+  | Ok q -> Http_server.write_json flow 200 ("[" ^ String.concat "," (List.map (feed_item_to_json store) (items q)) ^ "]")
 
 let not_running flow = Http_server.write_json flow 409 {|{"error":"pipeline not running (serve mode)"}|}
 
@@ -959,7 +973,7 @@ let handle_filter_search ~workspace ~store ~filter_cache flow (req : Http_server
 let handle_random ~workspace ~store flow =
   match Store.random_feed_item ~workspace store with
   | None -> Http_server.write_json flow 200 "null"
-  | Some fi -> Http_server.write_json flow 200 (feed_item_to_json fi)
+  | Some fi -> Http_server.write_json flow 200 (feed_item_to_json store fi)
 
 (* ?id=&type= (dweet by default): the feed item, if there is one *)
 let item_param store (req : Http_server.request) =
@@ -1247,7 +1261,7 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "GET",  "/api/stream"        -> in_workspace Reader (fun () -> handle_sse ~workspace           ~store:c.store c.broker flow req)
   | "GET",  "/api/random"        -> in_workspace Reader (fun () -> handle_random ~workspace        ~store:c.store flow)
   | "GET",  "/api/filter-search" -> in_workspace Reader (fun () -> handle_filter_search ~workspace ~store:c.store ~filter_cache:c.filter_cache flow req)
-  | "GET",  "/api/item"          -> on_item Reader (fun fi -> Http_server.write_json flow 200 (feed_item_to_json fi))
+  | "GET",  "/api/item"          -> on_item Reader (fun fi -> Http_server.write_json flow 200 (feed_item_to_json c.store fi))
   (* Signing in *)
   | "GET",  "/login" when not has_users -> Http_server.write_redirect flow "/setup"
   | "GET",  "/login"            -> page "/login.html"

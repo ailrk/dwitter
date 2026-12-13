@@ -37,23 +37,27 @@ let with_lang prompt lang =
 
 (* --- Stage 1: compile POIs from document text --- *)
 
-(* What every compile prompt ends with, after the template's instructions:
-   the rules a point must keep, and the reply's format. *)
-let compile_rules = {|RULES THAT ALWAYS HOLD:
+(* What every compile prompt ends with, after the mode's instructions: the
+   rules a point must keep, and the reply's format, made from the mode's
+   fields. *)
+let compile_rules fields =
+  let field_section =
+    if fields = [] then ""
+    else "\n" ^ Field.field_lines fields
+  in
+  Printf.sprintf {|RULES THAT ALWAYS HOLD:
 - Every point must come ONLY from the text inside <document>...</document>.
 - Do not use any knowledge from outside that text.
 - If you cannot find enough material, return {"pois":[]}.
 
 Output ONLY a JSON object in this exact format:
-{"pois":[{"fact":"...","why":"...","hook":"...","tags":["..."]}]}
+{"pois":[%s]}
 
 Fields:
-- "fact":  the point, drawn from the text (1-2 sentences)
-- "why":   why it matters (1-2 sentences)
-- "hook":  the question it raises (1 sentence)
-- "tags":  2-4 lowercase topic tags|}
+- "fact": the point, drawn from the text (1-2 sentences)%s
+- "tags": 2-4 lowercase topic tags|} (Field.reply_example fields) field_section
 
-(* A prompt: a template's instructions, then the fixed part. *)
+(* A prompt: a mode's instructions, then the fixed part. *)
 let prompt instructions fixed = String.trim instructions ^ "\n\n" ^ fixed
 
 let max_chars = 12000
@@ -285,28 +289,26 @@ let extract_json_for ~key text =
   | None -> extract_json text
 
 (* Detect meta-commentary: POIs that describe the document rather than the world. *)
-let meta_patterns =
-  [ "this document"; "this book"; "this text"; "this paper"; "this article"
-  ; "this chapter"; "this section"; "the document"; "the book discusses"
-  ; "the text discusses"; "the author"; "the writer"; "readers will"
-  ; "readers can"; "readers seeking"; "this study"; "the study examines"
-  ; "the paper"; "the work explores"; "this work"; "on page"; "on pages"
-  ; "in chapter"
-  ]
-
-let is_meta_commentary s =
-  let lower = String.lowercase_ascii s in
-  List.exists (Util.contains lower) meta_patterns
-
-(* Ok [] = well-formed response with no usable POIs; Error = unparseable. *)
-let parse_pois text =
+(* Ok [] = well-formed response with no usable POIs; Error = unparseable.
+   A point needs its claim and every required field; a field that doesn't
+   read is left out.  [reject]: phrases its mode won't have in a claim. *)
+let parse_pois ~fields ~reject text =
   let open Yojson.Basic.Util in
+  let rejected fact =
+    let lower = String.lowercase_ascii fact in
+    List.exists (fun phrase -> Util.contains lower (String.lowercase_ascii phrase)) reject
+  in
   let poi_of item =
-    let field name = item |> member name |> to_string in
-    let fact = field "fact" in
-    let why = field "why" in
-    if is_meta_commentary fact || is_meta_commentary why then None
-    else Some { fact; why; hook = field "hook"; tags = item |> member "tags" |> to_list |> List.map to_string }
+    let fact = String.trim (item |> member "fact" |> to_string) in
+    let value (spec : Field.spec) =
+      match item |> member spec.name with
+      | `Null -> None
+      | json -> Field.parse spec json |> Option.map (fun v -> (spec.name, v))
+    in
+    let values = List.filter_map value fields in
+    let complete = List.for_all (fun (s : Field.spec) -> (not s.required) || List.mem_assoc s.name values) fields in
+    let tags = item |> member "tags" |> to_list |> List.map to_string in
+    if fact = "" || rejected fact || not complete then None else Some { fact; tags; fields = values }
   in
   let usable item = try poi_of item with _ -> None in
   match extract_json_for ~key:"pois" text |> Yojson.Basic.from_string |> member "pois" |> to_list with
@@ -327,11 +329,27 @@ let similar a b =
 let merge_pois (a : poi) (b : poi) : poi =
   let longer x y = if String.length x >= String.length y then x else y in
   let union xs ys = List.sort_uniq compare (xs @ ys) in
+  (* each field: both values merged; one only, kept *)
+  let field name =
+    match List.assoc_opt name a.fields, List.assoc_opt name b.fields with
+    | Some x, Some y -> Some (name, Field.merge x y)
+    | Some x, None | None, Some x -> Some (name, x)
+    | None, None -> None
+  in
+  let names = List.sort_uniq compare (List.map fst a.fields @ List.map fst b.fields) in
   { fact = longer a.fact b.fact
-  ; why  = longer a.why b.why
-  ; hook = longer a.hook b.hook
   ; tags = union a.tags b.tags
+  ; fields = List.filter_map field names
   }
+
+(* A point for the model to write from: its claim, then each field it has,
+   by its label. *)
+let point_lines ~(fields : Field.spec list) (p : poi) =
+  let line (spec : Field.spec) =
+    List.assoc_opt spec.name p.fields
+    |> Option.map (fun v -> Printf.sprintf "%s: %s" spec.label (Field.show v))
+  in
+  String.concat "\n" (("Point: " ^ p.fact) :: List.filter_map line fields)
 
 (* One streamed JSON chat with [backend].  In verbose (debug) mode the
    prompt, the user message and the reply are printed under [stage].
@@ -412,7 +430,7 @@ let parse_post ~min_chars reply =
   | None -> Error (Printf.sprintf "unparseable reply: %s" (Util.utf8_prefix (String.trim reply) 300))
   | Some post -> checked post
 
-let compile_chunk ~env ~cfg ~backend ~instructions ~corrections ~lang chunk =
+let compile_chunk ~env ~cfg ~backend ~instructions ~fields ~reject ~corrections ~lang chunk =
   let corrections_section =
     if corrections = [] then ""
     else
@@ -422,14 +440,15 @@ let compile_chunk ~env ~cfg ~backend ~instructions ~corrections ~lang chunk =
       |> ( ^ ) "\n\nPrior corrections for this section:\n"
   in
   let user = "<document>\n" ^ chunk ^ "\n</document>" ^ corrections_section in
-  chat ~env ~cfg ~backend ~stage:"compile" ~temperature:0.0 ~whole:false ~system:(with_lang (prompt instructions compile_rules) lang) user
-  |> Fun.flip Result.bind parse_pois
+  chat ~env ~cfg ~backend ~stage:"compile" ~temperature:0.0 ~whole:false
+    ~system:(with_lang (prompt instructions (compile_rules fields)) lang) user
+  |> Fun.flip Result.bind (parse_pois ~fields ~reject)
 
 (* --- Stage 2: generate dweet from a single POI --- *)
 
 (* What every post prompt ends with: grounding, diagram and math rules, the
    reply's format. *)
-let post_format = {|Stay grounded in the Fact given. Do not introduce external examples, analogies, or claims that are not in the source material.
+let post_format = {|Stay grounded in the point given. Do not introduce external examples, analogies, or claims that are not in the source material.
 
 Diagram (optional): only include if the structure is genuinely invisible in prose — a causal chain, a hierarchy, a decision branch. Good fits: flowchart LR (process/causality), graph LR (relationships). Bad fits: a diagram that just re-lists the paragraph's nouns, or one that could be replaced by a single sentence.
 Rules for diagrams:
@@ -448,9 +467,9 @@ Output ONLY a JSON object, without diagram:
 or with a diagram (newlines escaped as \n; replace every ... with real content):
 {"content":"...","tags":["..."],"diagram":"flowchart LR\n    A[\"...\"] --> B[\"...\"]\n    B --> C[\"...\"]"}|}
 
-let generate_dweet ~env ~cfg ~backend ~instructions ~source_doc ~lang (p : poi) =
+let generate_dweet ~env ~cfg ~backend ~instructions ~fields ~source_doc ~lang (p : poi) =
   let user =
-    Printf.sprintf "Fact: %s\nWhy it matters: %s\nAngle: %s\nTags: %s" p.fact p.why p.hook (String.concat ", " p.tags)
+    point_lines ~fields p ^ "\nTags: " ^ String.concat ", " p.tags
   in
   let dweet (content, tags, diagram) =
     { Types.id = 0
@@ -489,11 +508,11 @@ or with a diagram (newlines escaped as \n; replace every ... with real content):
 {"content":"...","tags":["..."],"diagram":"flowchart LR\n    A[\"...\"] --> B[\"...\"]"}|}
 
 (* [sources]: (POI, the chunk it came from, its doc's name). *)
-let generate_synthesis ~env ~cfg ~backend ~instructions ~lang (sources : (poi * string * string) list) =
+let generate_synthesis ~env ~cfg ~backend ~instructions ~fields ~lang (sources : (poi * string * string) list) =
   let source_text i ((p : poi), chunk, doc_name) =
     let passage = Util.clip 1500 chunk in
-    Printf.sprintf "[Source %d — %s]\nFact: %s\nWhy it matters: %s\nPassage:\"\"\"\n%s\n\"\"\""
-      (i + 1) (Filename.remove_extension doc_name) p.fact p.why passage
+    Printf.sprintf "[Source %d — %s]\n%s\nPassage:\"\"\"\n%s\n\"\"\""
+      (i + 1) (Filename.remove_extension doc_name) (point_lines ~fields p) passage
   in
   let user = sources |> List.mapi source_text |> String.concat "\n\n" in
   let synthesis (content, tags, diagram) =

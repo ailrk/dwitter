@@ -57,11 +57,12 @@ type doc = {
   hash      : doc_hash;
 }
 
+(* A point: its core (the claim, its tags) and the fields its workspace's
+   mode declares, by name. *)
 type poi = {
-  fact : string;
-  why  : string;
-  hook : string;
-  tags : string list;
+  fact   : string;
+  tags   : string list;
+  fields : (string * Field.value) list;
 }
 
 type synthesis = {

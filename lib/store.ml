@@ -59,8 +59,7 @@ let schema = {|
     doc_id         INTEGER NOT NULL,
     chunk_idx      INTEGER NOT NULL DEFAULT -1,
     fact           TEXT    NOT NULL,
-    why            TEXT    NOT NULL,
-    hook           TEXT    NOT NULL,
+    fields         TEXT    NOT NULL DEFAULT '{}',   -- its mode's fields, by name (Field)
     tags           TEXT    NOT NULL,
     corrections    TEXT,
     synthesized_at REAL,
@@ -177,6 +176,17 @@ let schema = {|
     created_at  REAL NOT NULL,
     diagram     TEXT
   );
+  -- Every point's field values that can be grouped or sorted (Field.index):
+  -- a date, an entity's name, a choice, an amount's currency and sum...
+  -- so code that knows nothing of a mode can find points by them.
+  CREATE TABLE IF NOT EXISTS poi_values (
+    poi_id INTEGER NOT NULL,
+    field  TEXT    NOT NULL,
+    key    TEXT    NOT NULL,
+    num    REAL
+  );
+  CREATE INDEX IF NOT EXISTS poi_values_key ON poi_values (field, key);
+  CREATE INDEX IF NOT EXISTS poi_values_poi ON poi_values (poi_id);
   -- Modes saved in this instance (the built-in ones are dwitter's own):
   -- each a mode's JSON document (Mode).
   CREATE TABLE IF NOT EXISTS modes (
@@ -680,6 +690,7 @@ let purge_workspace store w =
     exec store (Printf.sprintf "DELETE FROM syntheses WHERE id IN (%s)" synths);
     exec store {|DELETE FROM feed_tags WHERE item_type = 'dweet'
                  AND item_id IN (SELECT id FROM dweets WHERE doc_id IN (SELECT id FROM purge))|};
+    exec store "DELETE FROM poi_values WHERE poi_id IN (SELECT id FROM pois WHERE doc_id IN (SELECT id FROM purge))";
     List.iter (fun table ->
       exec store (Printf.sprintf "DELETE FROM %s WHERE doc_id IN (SELECT id FROM purge)" table))
       ["dweets"; "pois"; "tasks"; "doc_pages"];
@@ -1234,41 +1245,61 @@ let live_docs store =
 
 (* --- POIs --- *)
 
+(* fact, tags, fields *)
 let poi_of_cols s i =
+  let fields =
+    match Yojson.Basic.from_string (text_col s (i + 2)) with
+    | json -> Field.values_of_json json
+    | exception Yojson.Json_error _ -> []
+  in
   { fact = text_col s i
-  ; why  = text_col s (i + 1)
-  ; hook = text_col s (i + 2)
-  ; tags = tags_of_json (text_col s (i + 3))
+  ; tags = tags_of_json (text_col s (i + 1))
+  ; fields
   }
+
+let fields_json (p : poi) = Yojson.Basic.to_string (Field.values_to_json p.fields)
+
+(* A point's indexed values, as its fields are now. *)
+let index_poi store poi_id (p : poi) =
+  exec store "DELETE FROM poi_values WHERE poi_id = ?" ~args:[ Int poi_id ];
+  let row (name, value) =
+    Field.index value
+    |> List.iter (fun (key, num) ->
+           exec store "INSERT INTO poi_values (poi_id, field, key, num) VALUES (?,?,?,?)"
+             ~args:[ Int poi_id; Text name; Text key; Option.fold ~none:Null ~some:(fun n -> Float n) num ])
+  in
+  List.iter row p.fields
 
 (* Within the same (doc, chunk_idx), if an existing POI has a similar fact,
    merge it (pick longer fields, union tags) and return None.
    Otherwise insert a new POI and return Some id. *)
 let insert_poi_merge store doc_id chunk_idx (p : poi) =
   let candidates =
-    query store "SELECT id, fact, why, hook, tags FROM pois WHERE doc_id = ? AND chunk_idx = ?"
+    query store "SELECT id, fact, tags, fields FROM pois WHERE doc_id = ? AND chunk_idx = ?"
       ~args:[ Int doc_id; Int chunk_idx ]
       (fun s -> (int_col s 0, poi_of_cols s 1))
   in
   let merge (id, existing) =
     let merged = Generate.merge_pois existing p in
-    exec store "UPDATE pois SET fact=?, why=?, hook=?, tags=? WHERE id=?"
-      ~args:[ Text merged.fact; Text merged.why; Text merged.hook; Text (tags_to_json merged.tags); Int id ]
+    exec store "UPDATE pois SET fact=?, tags=?, fields=? WHERE id=?"
+      ~args:[ Text merged.fact; Text (tags_to_json merged.tags); Text (fields_json merged); Int id ];
+    index_poi store id merged
   in
   let insert () =
     exec store
-      {|INSERT INTO pois (doc_id, chunk_idx, fact, why, hook, tags, created_at)
-        VALUES (?,?,?,?,?,?,?)|}
+      {|INSERT INTO pois (doc_id, chunk_idx, fact, tags, fields, created_at)
+        VALUES (?,?,?,?,?,?)|}
       ~args:
         [ Int doc_id
         ; Int chunk_idx
         ; Text p.fact
-        ; Text p.why
-        ; Text p.hook
         ; Text (tags_to_json p.tags)
+        ; Text (fields_json p)
         ; Float (Unix.gettimeofday ())
         ];
-    last_id store
+    let id = last_id store in
+    index_poi store id p;
+    id
   in
   match List.find_opt (fun (_, (other : poi)) -> Generate.similar p.fact other.fact) candidates with
   | Some found ->
@@ -1278,7 +1309,7 @@ let insert_poi_merge store doc_id chunk_idx (p : poi) =
       Some (insert ())
 
 let get_poi_by_id store id =
-  query_one store "SELECT fact, why, hook, tags FROM pois WHERE id = ? LIMIT 1" ~args:[Int id]
+  query_one store "SELECT fact, tags, fields FROM pois WHERE id = ? LIMIT 1" ~args:[Int id]
     (fun s -> poi_of_cols s 0)
 
 let mark_poi_synthesized store poi_id =
@@ -1462,8 +1493,16 @@ let insert_dweet store ~poi_id ~doc_id (d : dweet) =
       ; Float d.created_at
       ; text_opt d.diagram
       ];
-  let id = last_id store in
-  insert_item_tags store "dweet" id d.tags;
+  (* a point has one post: a retried task finds it already made, and gets
+     that one back (last_insert_rowid would name some other row) *)
+  let id =
+    if changes store = 1 then begin
+      let id = last_id store in
+      insert_item_tags store "dweet" id d.tags;
+      id
+    end
+    else count store "SELECT id FROM dweets WHERE poi_id = ?" ~args:[ Int poi_id ]
+  in
   { d with id; doc_position = get_poi_doc_position store poi_id }
 
 (* --- Filter search --- *)
@@ -1664,10 +1703,10 @@ let doc_text_so_far store ~doc_id hash =
    in the text so far (see [Generate.settled_chunks]). *)
 let get_poi_chunk store poi_id =
   match query_one store
-    {|SELECT p.fact, p.why, p.hook, p.tags, p.chunk_idx, d.file_name, d.id, d.hash
+    {|SELECT p.fact, p.tags, p.fields, p.chunk_idx, d.file_name, d.id, d.hash
       FROM pois p JOIN docs d ON d.id = p.doc_id
       WHERE p.id = ? LIMIT 1|} ~args:[Int poi_id]
-    (fun s -> (poi_of_cols s 0, int_col s 4, text_col s 5, int_col s 6, DocHash (text_col s 7)))
+    (fun s -> (poi_of_cols s 0, int_col s 3, text_col s 4, int_col s 5, DocHash (text_col s 6)))
   with
   | None -> None
   | Some (poi, chunk_idx, name, doc_id, hash) ->
@@ -1711,6 +1750,7 @@ type feed_item = {
   fi_created_at   : float;         (* for posted dweets: when they were posted *)
   fi_diagram      : string option;
   fi_doc_position : float option;  (* 0.0–1.0 fraction through the doc; None for syntheses *)
+  fi_fields       : (string * Field.value) list;   (* a dweet's point's fields *)
 }
 
 (* Position of an item in the feed's publishing order: (created_at, type, id).
@@ -1746,7 +1786,7 @@ let feed_dweet_select =
            dc.file_name AS source_doc, '[]' AS source_docs, json_array(d.doc_id) AS doc_ids,
            d.created_at AS created_at, d.diagram AS diagram, p.chunk_idx AS chunk_idx,
            (SELECT MAX(p2.chunk_idx)+1 FROM pois p2 WHERE p2.doc_id=p.doc_id) AS chunk_total,
-           json_array(dc.source) AS sources, dc.workspace_id AS workspace
+           json_array(dc.source) AS sources, dc.workspace_id AS workspace, p.fields AS fields
     FROM dweets d JOIN docs dc ON dc.id=d.doc_id LEFT JOIN pois p ON p.id=d.poi_id|}
 
 let feed_synth_select () =
@@ -1758,8 +1798,17 @@ let feed_synth_select () =
              (SELECT json_group_array(DISTINCT dd.source)
                 FROM json_each(s.source_doc_ids) j JOIN docs dd ON dd.id = j.value) AS sources,
              (SELECT dd.workspace_id FROM json_each(s.source_doc_ids) j
-                JOIN docs dd ON dd.id = j.value LIMIT 1) AS workspace
+                JOIN docs dd ON dd.id = j.value LIMIT 1) AS workspace,
+             NULL AS fields
       FROM syntheses s|} (synth_doc_names "s")
+
+let feed_fields stmt i =
+  match Sqlite3.column stmt i with
+  | Sqlite3.Data.TEXT t ->
+      (match Yojson.Basic.from_string t with
+       | json -> Field.values_of_json json
+       | exception Yojson.Json_error _ -> [])
+  | _ -> []
 
 let feed_item_of_row stmt =
   let doc_position =
@@ -1781,6 +1830,7 @@ let feed_item_of_row stmt =
     fi_diagram      = col_diagram           stmt 8;
     fi_doc_position = doc_position;
     fi_workspace    = WorkspaceId (Sqlite3.column_int stmt 12);
+    fi_fields       = feed_fields stmt 13;
   }
 
 (* Posted items, newest first.  [cursor]:

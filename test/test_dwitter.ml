@@ -321,9 +321,32 @@ let add_doc store name =
     { file_name = name; file_path = "/nowhere/" ^ name; hash };
   (Option.get (Store.get_doc_id store ~workspace:default_workspace hash), hash)
 
-let poi fact = { fact; why = "because"; hook = "why?"; tags = ["t"] }
+let poi fact = { fact; tags = ["t"]; fields = [ ("why", Field.Text_v "because") ] }
 
 let store = [
+  case "a point's fields: stored, indexed, re-indexed when merged, purged with their workspace" (fun () -> with_store (fun st ->
+    Store.insert_doc st ~workspace:default_workspace ~source:"x" { file_name = "a.pdf"; file_path = "/a.pdf"; hash = DocHash "h" };
+    let doc_id = Option.get (Store.get_doc_id st ~workspace:default_workspace (DocHash "h")) in
+    let people names = Field.Entities_v (List.map (fun n -> { Field.entity = n; entity_kind = "person" }) names) in
+    let point names = { fact = "Ann signed the lease in March."; tags = []; fields =
+        [ ("people", people names); ("date", Field.Date_v { iso = "2021-03"; as_written = "March 2021" }) ] } in
+    let id = Option.get (Store.insert_poi_merge st doc_id 0 (point ["Ann"])) in
+    let keys field = let r = ref [] in
+      ignore (Sqlite3.exec_not_null_no_headers st.db
+        (Printf.sprintf "SELECT key FROM poi_values WHERE poi_id = %d AND field = '%s' ORDER BY key" id field)
+        ~cb:(fun row -> r := row.(0) :: !r)); List.rev !r in
+    check Alcotest.(list string) "indexed: the date" ["2021-03"] (keys "date");
+    check Alcotest.(list string) "and the people" ["ann"] (keys "people");
+    check Alcotest.bool "read back" true ((Option.get (Store.get_poi_by_id st id)).fields = (point ["Ann"]).fields);
+    let post = { id = 0; content = "a post"; tags = []; source_doc = "a.pdf"; created_at = 0.; diagram = None; doc_position = None } in
+    let first = Store.insert_dweet st ~poi_id:id ~doc_id post in
+    check Alcotest.int "a point's post made again (a retried task): the same one" first.id
+      (Store.insert_dweet st ~poi_id:id ~doc_id { post with content = "again" }).id;
+    check Alcotest.bool "found again: merged" true (Store.insert_poi_merge st doc_id 0 (point ["Bob"]) = None);
+    check Alcotest.(list string) "re-indexed" ["ann"; "bob"] (keys "people");
+    Store.purge_workspace st default_workspace;
+    check Alcotest.(list string) "purged" [] (keys "people")));
+
   case "the same file in two workspaces: two documents, one shared text" (fun () -> with_store (fun st ->
     ignore (Sqlite3.exec st.db "INSERT INTO workspaces (id, name, created_at) VALUES (2, 'Other', 0)");
     let hash = DocHash "same-content" in
@@ -684,6 +707,43 @@ let doc_with_queued st (WorkspaceId k as w) name n =
   done;
   doc_id
 
+let field_tests = [
+  case "a field's value: shown for people, indexed for grouping, merged when a point is found again" (fun () ->
+    let date iso = Field.Date_v { iso; as_written = iso } in
+    check Alcotest.(list string) "dates, as precise as they are" ["2021"; "March 2021"; "4 March 2021"]
+      (List.map (fun d -> Field.show (date d)) ["2021"; "2021-03"; "2021-03-04"]);
+    check Alcotest.string "an amount" "USD 1,234,567.50"
+      (Field.show (Field.Amount_v { amount = 1234567.5; currency = "USD"; as_written = "" }));
+    check Alcotest.string "a whole one" "EUR 1,200"
+      (Field.show (Field.Amount_v { amount = 1200.; currency = "EUR"; as_written = "" }));
+    let people names = Field.Entities_v (List.map (fun n -> { Field.entity = n; entity_kind = "person" }) names) in
+    check Alcotest.(list string) "entities: by lower-cased name" ["ann roe"; "bob"]
+      (List.map fst (Field.index (people ["Ann Roe"; "Bob"])));
+    check Alcotest.(list (pair string (option (float 0.)))) "an amount: its currency and sum" [("USD", Some 5.)]
+      (Field.index (Field.Amount_v { amount = 5.; currency = "USD"; as_written = "" }));
+    check Alcotest.int "text: nothing to group by" 0 (List.length (Field.index (Field.Text_v "a sentence")));
+    check Alcotest.string "entities joined" "Ann Roe, Bob, Cy"
+      (Field.show (Field.merge (people ["Ann Roe"; "Bob"]) (people ["bob"; "Cy"])));
+    check Alcotest.string "the more precise date kept" "4 March 2021" (Field.show (Field.merge (date "2021-03") (date "2021-03-04")));
+    check Alcotest.bool "stored values read back" true
+      (let vs = [ ("d", date "2021-03"); ("p", people ["Ann"]); ("r", Field.Choice_v "high"); ("u", Field.Yes_no_v false) ] in
+       Field.values_of_json (Field.values_to_json vs) = vs));
+
+  case "a field's spec: a known kind and a valid name, or refused" (fun () ->
+    let spec kv = Field.spec_of_json (`Assoc kv) in
+    let base = [ ("name", `String "risk"); ("label", `String "Risk"); ("description", `String "how risky") ] in
+    check Alcotest.bool "a choice with its choices" true
+      (Result.is_ok (spec (base @ [ ("kind", `String "choice"); ("choices", `List [ `String "high"; `String "low" ]) ])));
+    check Alcotest.bool "a choice without" true (Result.is_error (spec (base @ [ ("kind", `String "choice") ])));
+    check Alcotest.bool "an unknown kind" true (Result.is_error (spec (base @ [ ("kind", `String "colour") ])));
+    check Alcotest.bool "the core's own name" true
+      (Result.is_error (Field.spec_of_json (`Assoc [ ("name", `String "fact"); ("label", `String "F");
+                                                     ("description", `String "d"); ("kind", `String "text") ])));
+    check Alcotest.bool "a name with capitals" true
+      (Result.is_error (Field.spec_of_json (`Assoc [ ("name", `String "Risk"); ("label", `String "R");
+                                                     ("description", `String "d"); ("kind", `String "text") ]))));
+]
+
 let mode_tests = [
   case "a mode as JSON: every built-in reads back as written; a bad one is refused, saying why" (fun () ->
     List.iter (fun (m : Mode.t) ->
@@ -951,13 +1011,41 @@ let gc_tests = [
 let llm env ~port =
   let cfg = test_cfg ~port ~data_dir:(temp_dir "dwitter-llm") in
   let backend = List.hd cfg.llm_backends in
-  let compile reply =
+  let compile_as (m : Mode.t) reply =
     next_reply := Some reply;
-    Generate.compile_chunk ~env ~cfg ~backend ~instructions:Mode.research.instructions.compile ~corrections:[] ~lang:"English" "some text" in
+    Generate.compile_chunk ~env ~cfg ~backend ~instructions:m.instructions.compile ~fields:m.fields ~reject:m.reject
+      ~corrections:[] ~lang:"English" "some text" in
+  let compile = compile_as Mode.research in
   let dweet reply =
     next_reply := Some reply;
-    Generate.generate_dweet ~env ~cfg ~backend ~instructions:Mode.research.instructions.post ~source_doc:"a.pdf" ~lang:"English" (poi "a fact") in
+    Generate.generate_dweet ~env ~cfg ~backend ~instructions:Mode.research.instructions.post ~fields:Mode.research.fields
+      ~source_doc:"a.pdf" ~lang:"English" (poi "a fact") in
   [
+    case "compile: a mode's fields read and checked; a bad value dropped, a point missing a required one too" (fun () ->
+      let lit = Option.get (List.find_opt (fun (m : Mode.t) -> m.id = "litigation") Mode.built_in) in
+      prompts := [];
+      let reply = {|{"pois":[
+          {"fact":"Ann signed the lease.","date":{"date":"2021-03","as_written":"March 2021"},
+           "people":[{"name":"Ann Roe","kind":"person"},{"name":"ann roe","kind":"person"},{"name":"Acme Ltd","kind":"organization"}],
+           "why":"It binds her.","tags":["lease"]},
+          {"fact":"Rent was paid late.","date":"last spring","why":"A breach.","tags":[]},
+          {"fact":"Bob called.","tags":[]}]}|} in
+      (match compile_as lit reply with
+       | Ok [ a; b ] ->
+           check Alcotest.(option string) "a date, as precise as the text" (Some "March 2021")
+             (Option.map Field.show (List.assoc_opt "date" a.fields));
+           check Alcotest.(option string) "people, without repeats" (Some "Ann Roe, Acme Ltd")
+             (Option.map Field.show (List.assoc_opt "people" a.fields));
+           check Alcotest.bool "a date that isn't one: left out, the point kept" false (List.mem_assoc "date" b.fields)
+       | Ok l -> Alcotest.failf "%d points (the one without its why should go)" (List.length l)
+       | Error e -> Alcotest.fail e);
+      check Alcotest.bool "the prompt asks for the mode's fields" true
+        (List.exists (fun p -> Util.contains p {|"people":[{"name":"...","kind":"person"}]|}) !prompts);
+      (match compile {|{"pois":[{"fact":"This document discusses rent.","why":"W","hook":"H","tags":[]},
+                                {"fact":"Rent rose.","why":"W","hook":"H","tags":[]}]}|} with
+       | Ok [ p ] -> check Alcotest.string "a phrase research rejects drops its point" "Rent rose." p.fact
+       | _ -> Alcotest.fail "one point"));
+
     case "compile: POIs from JSON" (fun () ->
       match compile {|{"pois":[{"fact":"F","why":"W","hook":"H","tags":["x"]}]}|} with
       | Ok [p] -> check Alcotest.string "fact" "F" p.fact
@@ -1740,6 +1828,7 @@ let () =
         "delivery", delivery_tests;
         "audit",    audit_tests;
         "mode",     mode_tests;
+        "field",    field_tests;
         "watcher",  watcher env;
         "store",    store;
         "liveness", liveness;

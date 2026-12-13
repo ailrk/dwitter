@@ -314,6 +314,7 @@ type feed_item = {
   fi_created_at   : float;         (* for posted dweets: when they were posted *)
   fi_diagram      : string option;
   fi_doc_position : float option;  (* 0.0–1.0 fraction through the doc; None for syntheses *)
+  fi_fields       : (string * Field.value) list;   (* a dweet's point's fields *)
 }
 
 (* Position of an item in the feed's publishing order: (created_at, type, id).

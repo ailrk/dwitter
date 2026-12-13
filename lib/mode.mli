@@ -25,6 +25,8 @@ type t = {
   author       : string;
   version      : string;   (* the mode's own, as its author numbers it *)
   instructions : instructions;
+  fields       : Field.spec list;   (* what a point carries beyond its claim and tags *)
+  reject       : string list;       (* phrases it won't have in a claim (as "reject_phrases") *)
 }
 
 (* The format this dwitter reads and writes, as "format" in the JSON. *)
@@ -47,6 +49,10 @@ val find : Store.t -> string -> t option
 
 (* The mode a workspace was started with; None: still in setup. *)
 val of_workspace : Store.t -> workspace_id -> t option
+
+(* A workspace's mode's fields ([] in setup); kept once read, as its mode
+   never changes. *)
+val fields_of_workspace : Store.t -> workspace_id -> Field.spec list
 
 (* Fix [mode] on [workspace] for good: refused if it is already started,
    deleted, or unknown. *)

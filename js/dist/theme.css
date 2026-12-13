@@ -667,3 +667,13 @@ button:not(:disabled):active { transform: translateY(1px); }
 
 /* checkboxes and radios in the theme's ink, not the browser's blue */
 input[type=checkbox], input[type=radio] { accent-color: var(--ink); }
+
+/* a post's point's fields (its mode's), under its text */
+.point-fields { display: flex; flex-wrap: wrap; gap: 6px 8px; margin: 12px 0 2px; font-family: var(--sans); }
+.point-field {
+  display: inline-flex; align-items: baseline; gap: 6px; max-width: 100%;
+  padding: 3px 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--paper-2);
+  font-size: 12px; line-height: 1.4;
+}
+.point-field dt { color: var(--faint); font-weight: 600; }
+.point-field dd { margin: 0; color: var(--ink-2); overflow-wrap: anywhere; }
