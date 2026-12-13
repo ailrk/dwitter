@@ -3,37 +3,40 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>dwitter — your reading list, as a feed</title>
 <meta name="description" content="The papers, books and articles you meant to read, turned into short posts you'll actually get through. Self-hosted, with the model you pick.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <style>
 :root {
-  --paper: #f7f4ef;
-  --paper-2: #f1ede7;
-  --line: #ddd8d0;
+  color-scheme: light dark;
+  /* the app's palette (js/dist/theme.css) */
+  --paper: #f8f7f4;
+  --paper-2: #f1efeb;
+  --line: #dedbd5;
   --ink: #1a1a1a;
-  --muted: #6b645b;
-  --faint: #999088;
+  --muted: #67635d;
+  --faint: #96928c;
   --accent: #5a7a5a;
   --accent-bg: #eef2ee;
-  --code-bg: #3a3028;
-  --code-ink: #f3ede4;
+  --code-bg: #262523;
+  --code-ink: #f3f2ef;
   --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --serif: Georgia, "Times New Roman", serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --paper: #1c1916;
-    --paper-2: #24201c;
-    --line: #3a342e;
-    --ink: #ece6dd;
-    --muted: #a89f94;
-    --faint: #7d756c;
+    --paper: #171615;
+    --paper-2: #1f1e1c;
+    --line: #353330;
+    --ink: #ecebe8;
+    --muted: #a4a19b;
+    --faint: #7b7873;
     --accent: #9cbc9c;
     --accent-bg: #253025;
-    --code-bg: #12100e;
-    --code-ink: #ece6dd;
+    --code-bg: #111110;
+    --code-ink: #ecebe8;
   }
 }
 
@@ -84,7 +87,7 @@ nav a:hover { color: var(--ink); }
 /* feed mock, as the app draws it */
 .feed {
   background: var(--paper); border: 1px solid var(--line); border-radius: 14px;
-  overflow: hidden; box-shadow: 0 24px 60px -30px rgba(58, 48, 40, .35);
+  overflow: hidden; box-shadow: 0 24px 60px -30px rgba(40, 34, 26, .3);
 }
 .feed-head {
   display: flex; justify-content: space-between; align-items: center;
@@ -101,7 +104,7 @@ nav a:hover { color: var(--ink); }
 .dweet p { font-size: 15px; line-height: 1.7; }
 .dweet p strong { font-weight: 700; }
 .pos { height: 2px; background: var(--line); margin: 12px -20px 10px; }
-.pos i { display: block; height: 100%; background: #b8aa96; }
+.pos i { display: block; height: 100%; background: #b3aea5; }
 .tags { font-family: var(--sans); font-size: 12px; color: var(--accent); display: flex; gap: 10px; }
 .synth { background: var(--paper-2); }
 .synth .src { color: var(--accent); }
@@ -122,12 +125,12 @@ h2 { font-size: 34px; letter-spacing: -.8px; line-height: 1.15; margin-bottom: 4
 .stage-note { font-family: var(--sans); font-size: 13px; color: var(--faint); margin-top: 10px; line-height: 1.5; }
 .arrow { align-self: center; color: var(--faint); font-family: var(--sans); font-size: 20px; padding-top: 22px; }
 .scan {
-  background: #fbf9f4; color: #2b2724;
+  background: #fdfcfa; color: #2a2826;
   font-size: 14px; line-height: 1.7; text-align: justify; hyphens: auto;
   box-shadow: inset 0 0 0 1px rgba(0,0,0,.02), 0 1px 0 rgba(0,0,0,.04);
 }
-@media (prefers-color-scheme: dark) { .scan { background: #e9e3d8; color: #2b2724; } }
-.scan .ref { display: block; text-align: right; font-size: 11px; color: #8a8178; margin-top: 10px; font-family: var(--sans); }
+@media (prefers-color-scheme: dark) { .scan { background: #e8e6e1; color: #2a2826; } }
+.scan .ref { display: block; text-align: right; font-size: 11px; color: #8c8882; margin-top: 10px; font-family: var(--sans); }
 .scan mark { background: rgba(214, 190, 120, .45); color: inherit; padding: 0 1px; }
 .poi { font-family: var(--sans); font-size: 14px; display: grid; gap: 12px; align-content: start; }
 .poi dt { font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: var(--faint); margin-bottom: 2px; }
@@ -150,7 +153,7 @@ pre {
   font-family: var(--mono); font-size: 13px; line-height: 1.65;
   padding: 18px 20px; border-radius: 10px; overflow-x: auto;
 }
-pre .c { color: #a3988a; }
+pre .c { color: #a19d96; }
 .note { margin-top: 28px; color: var(--muted); font-size: 15px; }
 code { font-family: var(--mono); font-size: .9em; }
 
