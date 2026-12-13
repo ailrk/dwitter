@@ -1058,6 +1058,7 @@ select.src-input, .ws-select, .pipeline-ctrl-group select {
   .view-actions { flex: 1 1 100%; }
   .view-actions .pause-btn { flex: 1 1 0; }
   .toolbar-sep { display: none; }
+  .toolbar .src-input[type=search] { flex: 1 1 100%; }
   .pipeline-ctrl-group { flex: 1 1 100%; justify-content: space-between; }
   .pipeline-ctrl-group select { flex: 0 1 60%; }
   .job { padding: 12px; }
@@ -1132,7 +1133,7 @@ select.src-input, .ws-select, .pipeline-ctrl-group select {
     <div class="filter-bar">
       <div class="filter-search-wrap">
         <input id="filter-search-input" class="filter-search-input" type="search"
-               placeholder="search titles & tags…"
+               placeholder="Search titles & tags…"
                oninput="onFilterSearch(this.value)"
                onblur="scheduleSearchClose()">
         <div id="filter-search-dropdown" class="filter-search-dropdown" style="display:none"></div>
@@ -1166,7 +1167,7 @@ select.src-input, .ws-select, .pipeline-ctrl-group select {
         <div class="stats-heading">Pipeline log</div>
       </div>
       <div class="toolbar">
-        <input id="log-filter" class="src-input" type="search" placeholder="filter by document or message…" oninput="renderLogs()">
+        <input id="log-filter" class="src-input" type="search" placeholder="Filter by document or message…" oninput="renderLogs()">
         <label class="check"><input type="checkbox" id="log-errors" onchange="renderLogs()"> errors only</label>
         <label class="check"><input type="checkbox" id="log-follow" checked onchange="renderLogs()"> follow</label>
       </div>
@@ -1232,7 +1233,7 @@ select.src-input, .ws-select, .pipeline-ctrl-group select {
     </div>
     <div class="block">
       <div class="toolbar">
-        <input id="audit-filter" class="src-input" type="search" placeholder="filter by person, action or detail…" oninput="renderAudit()">
+        <input id="audit-filter" class="src-input" type="search" placeholder="Filter by person, action or detail…" oninput="renderAudit()">
         <select id="audit-outcome" class="src-input" onchange="renderAudit()">
           <option value="">all outcomes</option>
           <option value="ok">ok</option>
@@ -1332,7 +1333,7 @@ select.src-input, .ws-select, .pipeline-ctrl-group select {
     <div class="block">
       <div class="block-head">
         <div class="stats-heading">Accounts</div>
-        <input id="users-filter" class="src-input" type="search" placeholder="filter…" style="flex:0 1 220px" oninput="renderUsers()">
+        <input id="users-filter" class="src-input" type="search" placeholder="Filter accounts…" style="flex:0 1 220px" oninput="renderUsers()">
       </div>
       <div id="users-list" class="row-list" data-skeleton="rows"></div>
     </div>
@@ -1892,7 +1893,7 @@ function buildSourceCard(src) {
       <div class="uploads"></div>` : ''}
     <button class="files-toggle">▸ show ${kind === 'rss' ? 'items' : 'files'}</button>
     <div class="files-box" style="display:none">
-      <input class="files-filter src-input" type="search" placeholder="filter…">
+      <input class="files-filter src-input" type="search" placeholder="Filter files…" aria-label="Filter files">
       <div class="files"></div>
     </div>`;
   const name = src.name;
