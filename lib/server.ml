@@ -25,46 +25,44 @@ let broadcast = Sse.broadcast
    the previous refresh must finish before the next sleep completes. *)
 let run_status_refresh ~env ~store ~status_cache ~broker =
   let clock = Eio.Stdenv.clock env in
+  let query () = (Store.get_pipeline_status store, Store.get_stats store, Store.get_leaderboard store) in
   let refresh () =
-    try
-      let snap = Eio_unix.run_in_systhread (fun () ->
-        let j = Store.get_pipeline_status store in
-        let s = Store.get_stats           store in
-        let l = Store.get_leaderboard     store in
-        (j, s, l))
-      in
-      let (j, s, l) = snap in
-      status_cache.jobs        <- j;
-      status_cache.stats_data  <- s;
-      status_cache.leaderboard <- l;
-      broadcast broker {|{"type":"status"}|}
-    with exn ->
-      Printf.eprintf "status refresh: %s\n%!" (Printexc.to_string exn)
+    let jobs, stats, leaderboard = Eio_unix.run_in_systhread query in
+    status_cache.jobs <- jobs;
+    status_cache.stats_data <- stats;
+    status_cache.leaderboard <- leaderboard;
+    broadcast broker {|{"type":"status"}|}
   in
-  let rec loop () = refresh (); Eio.Time.sleep clock 2.0; loop () in
+  let rec loop () =
+    (try refresh () with exn -> Printf.eprintf "status refresh: %s\n%!" (Printexc.to_string exn));
+    Eio.Time.sleep clock 2.0;
+    loop ()
+  in
   loop ()
 
 (* --- Auth middleware --- *)
 
+(* "a=1; b=2" -> [("a", "1"); ("b", "2")] *)
+let split_pairs ~sep text =
+  let pair part =
+    match String.index_opt part '=' with
+    | Some i -> Some (String.trim (String.sub part 0 i), String.sub part (i + 1) (String.length part - i - 1))
+    | None -> None
+  in
+  String.split_on_char sep text
+  |> List.map String.trim
+  |> List.filter_map pair
+
 let get_cookie (req : Http_server.request) name =
-  match List.assoc_opt "cookie" req.headers with
-  | None -> None
-  | Some v ->
-    String.split_on_char ';' v
-    |> List.find_map (fun s ->
-       let s = String.trim s in
-       match String.index_opt s '=' with
-       | None -> None
-       | Some i ->
-         let k = String.trim (String.sub s 0 i) in
-         let v = String.sub s (i+1) (String.length s - i - 1) in
-         if k = name then Some (String.trim v) else None)
+  List.assoc_opt "cookie" req.headers
+  |> Option.map (split_pairs ~sep:';')
+  |> Fun.flip Option.bind (List.assoc_opt name)
+  |> Option.map String.trim
 
 let bearer_token (req : Http_server.request) =
   match List.assoc_opt "authorization" req.headers with
-  | Some v when String.length v > 7
-             && String.lowercase_ascii (String.sub v 0 7) = "bearer " ->
-    Some (String.trim (String.sub v 7 (String.length v - 7)))
+  | Some v when String.length v > 7 && String.lowercase_ascii (String.sub v 0 7) = "bearer " ->
+      Some (String.trim (String.sub v 7 (String.length v - 7)))
   | _ -> None
 
 (* Behind a TLS-terminating proxy the cookie must be Secure. *)
@@ -91,13 +89,12 @@ let record (c : ctx) = Audit.record c.store
 let about = Audit.about
 
 let form_fields (req : Http_server.request) =
+  let decoded (k, v) = (Http_server.url_decode k, Http_server.url_decode v) in
   String.split_on_char '&' (req.body ())
-  |> List.filter_map (fun s ->
-     match String.index_opt s '=' with
-     | None -> None
-     | Some i ->
-       Some (Http_server.url_decode (String.sub s 0 i),
-             Http_server.url_decode (String.sub s (i+1) (String.length s - i - 1))))
+  |> List.filter_map (fun part ->
+         match String.index_opt part '=' with
+         | Some i -> Some (decoded (String.sub part 0 i, String.sub part (i + 1) (String.length part - i - 1)))
+         | None -> None)
 
 let field fields k = Option.value ~default:"" (List.assoc_opt k fields)
 
@@ -167,44 +164,48 @@ let handle_logout (auth : Auth.t) flow (req : Http_server.request) =
    order: pass it back as ?before= / ?after= on /api/feed, and it is the SSE
    event id on /api/stream (so Last-Event-ID resumes there). *)
 let feed_item_to_json (fi : Store.feed_item) =
+  let strings l = `List (List.map (fun x -> `String x) l) in
   (* sources as the public sees them: labels, never server paths *)
   let labels = List.sort_uniq compare (List.map Source.label fi.fi_sources) in
-  let base = [
-    ("type",       `String fi.fi_type);
-    ("id",         `Int    fi.fi_id);
-    ("cursor",     `String (Store.Cursor.(to_string (of_item fi))));
-    ("content",    `String fi.fi_content);
-    ("tags",       `List (List.map (fun t -> `String t) fi.fi_tags));
-    ("created_at", `Float  fi.fi_created_at);
-  ] in
-  let base =
+  let first = function
+    | x :: _ -> x
+    | [] -> `Null
+  in
+  let common =
+    [ ("type", `String fi.fi_type)
+    ; ("id", `Int fi.fi_id)
+    ; ("cursor", `String Store.Cursor.(to_string (of_item fi)))
+    ; ("content", `String fi.fi_content)
+    ; ("tags", strings fi.fi_tags)
+    ; ("created_at", `Float fi.fi_created_at)
+    ]
+  in
+  let origin =
     if fi.fi_type = "dweet" then
-      base @ [("source_doc", `String fi.fi_source_doc);
-              ("doc_id",     match fi.fi_doc_ids with d :: _ -> `Int d | [] -> `Null);
-              ("source",     match labels with l :: _ -> `String l | [] -> `Null)]
+      [ ("source_doc", `String fi.fi_source_doc)
+      ; ("doc_id", first (List.map (fun d -> `Int d) fi.fi_doc_ids))
+      ; ("source", first (List.map (fun l -> `String l) labels))
+      ]
     else
-      base @ [("source_docs", `List (List.map (fun d -> `String d) fi.fi_source_docs));
-              ("doc_ids",     `List (List.map (fun d -> `Int d) fi.fi_doc_ids));
-              ("sources",     `List (List.map (fun l -> `String l) labels))]
+      [ ("source_docs", strings fi.fi_source_docs)
+      ; ("doc_ids", `List (List.map (fun d -> `Int d) fi.fi_doc_ids))
+      ; ("sources", strings labels)
+      ]
   in
-  let base = match fi.fi_diagram with
-    | None   -> base
-    | Some d -> base @ [("diagram", `String d)]
+  let optional =
+    Option.to_list (Option.map (fun d -> ("diagram", `String d)) fi.fi_diagram)
+    @ Option.to_list (Option.map (fun p -> ("doc_position", `Float p)) fi.fi_doc_position)
   in
-  let base = match fi.fi_doc_position with
-    | None   -> base
-    | Some p -> base @ [("doc_position", `Float p)]
-  in
-  `Assoc base |> Yojson.Basic.to_string
+  Yojson.Basic.to_string (`Assoc (common @ origin @ optional))
 
 (* Announce a newly published item (a dweet just posted, a synthesis just
    saved).  Read back from the DB so the event carries the same fields — and
    the same cursor — as the feed. *)
 let broadcast_item broker store ~item_type id =
-  match Store.get_item_by_id store id item_type with
-  | Some fi -> broadcast ~cursor:(Store.Cursor.of_item fi) ~workspace:fi.fi_workspace broker
-                 (feed_item_to_json fi)
-  | None    -> ()
+  let announce (fi : Store.feed_item) =
+    broadcast ~cursor:(Store.Cursor.of_item fi) ~workspace:fi.fi_workspace broker (feed_item_to_json fi)
+  in
+  Option.iter announce (Store.get_item_by_id store id item_type)
 
 (* SSE: occupies this fiber (already forked by http_server), blocks until
    the client disconnects.  Feed items are sent with their cursor as the
@@ -263,52 +264,60 @@ let handle_sse ~workspace ~store broker flow (req : Http_server.request) =
   Sse.subscribe broker sub;
   Fun.protect ~finally:(fun () -> Sse.unsubscribe broker sub) (fun () -> Eio.Buf_write.with_flow flow stream)
 
-let doc_status_to_json ~llm_active (r : Store.doc_status_row) =
-  `Assoc [
-    ("doc_id",         `Int    r.doc_id);
-    ("file_name",      `String r.file_name);
-    ("source",         `String r.source);
-    ("doc_status",     `String (Doc_status.to_string r.doc_status));
-    ("active_kind",    `String r.active_kind);
-    ("pending",        `Int    r.pending);
-    ("running",        `Int    r.running);
-    ("done",           `Int    r.done_count);
-    ("failed",         `Int    r.failed);
-    ("poi_count",      `Int    r.poi_count);
-    ("dweet_count",    `Int    r.dweet_count);
-    ("queue_priority", `Int    r.queue_priority);
-    ("boost",          `String (Boost.to_string r.boost));
-    ("llm_active",     `Bool   llm_active);
-    ("pending_kinds",  `List (List.map (fun (k, n) ->
-       `Assoc [("k", `String k); ("n", `Int n)]) r.pending_kinds));
-    ("error",          `String r.error);
-    ("updated_at",     `Float  r.updated_at);
-  ] |> Yojson.Basic.to_string
+let doc_status_json ~llm_active (r : Store.doc_status_row) =
+  let pending_kind (kind, n) = `Assoc [ ("k", `String kind); ("n", `Int n) ] in
+  `Assoc
+    [ ("doc_id", `Int r.doc_id)
+    ; ("file_name", `String r.file_name)
+    ; ("source", `String r.source)
+    ; ("doc_status", `String (Doc_status.to_string r.doc_status))
+    ; ("active_kind", `String r.active_kind)
+    ; ("pending", `Int r.pending)
+    ; ("running", `Int r.running)
+    ; ("done", `Int r.done_count)
+    ; ("failed", `Int r.failed)
+    ; ("poi_count", `Int r.poi_count)
+    ; ("dweet_count", `Int r.dweet_count)
+    ; ("queue_priority", `Int r.queue_priority)
+    ; ("boost", `String (Boost.to_string r.boost))
+    ; ("llm_active", `Bool llm_active)
+    ; ("pending_kinds", `List (List.map pending_kind r.pending_kinds))
+    ; ("error", `String r.error)
+    ; ("updated_at", `Float r.updated_at)
+    ]
 
 (* Configured sources with their docs; in serve mode (nothing watched) the
    sources the docs came from.  [workspace]: that workspace's only; without,
    every workspace's (the instance's stats). *)
-let sources_json ?workspace ~(source_status : source_status list) (s : Store.stats) =
+let sources_json ?workspace ?removable ~(source_status : source_status list) (s : Store.stats) =
   let docs w name =
     List.assoc_opt (w, name) s.docs_by_source
     |> Option.value ~default:0
   in
   let mine w = workspace = None || workspace = Some w in
   let workspace_field (WorkspaceId n) = ("workspace", `Int n) in
+  (* whether the admin UI may remove it, when asked *)
+  let removable_field name =
+    match removable with
+    | Some removable -> [ ("removable", `Bool (removable name)) ]
+    | None -> []
+  in
   (* serve mode: the sources the docs came from *)
   let unwatched ((w, name), n) =
     if name = "" || not (mine w) then None
     else
       Some (`Assoc
-        [ ("name", `String name)
-        ; workspace_field w
-        ; ("docs", `Int n)
-        ; ("watched", `Bool false)
-        ])
+        (removable_field name
+         @ [ ("name", `String name)
+           ; workspace_field w
+           ; ("docs", `Int n)
+           ; ("watched", `Bool false)
+           ]))
   in
   let watched st =
     `Assoc
-      [ ("name", `String st.src_name)
+      (removable_field st.src_name
+       @ [ ("name", `String st.src_name)
       ; workspace_field st.src_workspace
       ; ("docs", `Int (docs st.src_workspace st.src_name))
       ; ("watched", `Bool true)
@@ -318,7 +327,7 @@ let sources_json ?workspace ~(source_status : source_status list) (s : Store.sta
       ; ("last_ok", `Float st.src_last_ok)
       ; ("error", `String st.src_error)
       ; ("uploadable", `Bool (st.src_upload <> None))
-      ]
+      ])
   in
   match source_status with
   | [] -> List.filter_map unwatched s.docs_by_source
@@ -326,137 +335,153 @@ let sources_json ?workspace ~(source_status : source_status list) (s : Store.sta
 
 let handle_stats ~status_cache ~llm_status ~source_status flow =
   let s = status_cache.stats_data in
-  let json = `Assoc [
-    ("doc_total",      `Int s.doc_total);
-    ("doc_processing", `Int s.doc_processing);
-    ("doc_done",       `Int s.doc_done);
-    ("doc_failed",     `Int s.doc_failed);
-    ("doc_removed",    `Int s.doc_removed);
-    ("task_pending",   `Int s.task_pending);
-    ("task_running",   `Int s.task_running);
-    ("task_done",      `Int s.task_done);
-    ("task_failed",    `Int s.task_failed);
-    ("poi_count",      `Int s.poi_count);
-    ("dweet_queued",   `Int s.dweet_queued);
-    ("dweet_posted",   `Int s.dweet_posted);
-    ("dweet_flagged",  `Int s.dweet_flagged);
-    ("synth_count",    `Int s.synth_count);
-    ("llm_backends",   `List (List.map (fun (url, state) ->
-       `Assoc [("url", `String url); ("state", `String state)]) !llm_status));
-    ("sources",        `List (sources_json ~source_status:!source_status s));
-  ] |> Yojson.Basic.to_string in
-  Http_server.write_json flow 200 json
+  let backend (url, state) = `Assoc [ ("url", `String url); ("state", `String state) ] in
+  `Assoc
+    [ ("doc_total", `Int s.doc_total)
+    ; ("doc_processing", `Int s.doc_processing)
+    ; ("doc_done", `Int s.doc_done)
+    ; ("doc_failed", `Int s.doc_failed)
+    ; ("doc_removed", `Int s.doc_removed)
+    ; ("task_pending", `Int s.task_pending)
+    ; ("task_running", `Int s.task_running)
+    ; ("task_done", `Int s.task_done)
+    ; ("task_failed", `Int s.task_failed)
+    ; ("poi_count", `Int s.poi_count)
+    ; ("dweet_queued", `Int s.dweet_queued)
+    ; ("dweet_posted", `Int s.dweet_posted)
+    ; ("dweet_flagged", `Int s.dweet_flagged)
+    ; ("synth_count", `Int s.synth_count)
+    ; ("llm_backends", `List (List.map backend !llm_status))
+    ; ("sources", `List (sources_json ~source_status:!source_status s))
+    ]
+  |> Yojson.Basic.to_string
+  |> Http_server.write_json flow 200
 
 let handle_jobs ~workspace ~status_cache ~llm_active_docs ~serve_mode flow =
-  let rows = List.filter (fun (r : Store.doc_status_row) -> r.workspace = workspace) status_cache.jobs in
   let active = !llm_active_docs in
+  let job (r : Store.doc_status_row) = doc_status_json ~llm_active:(List.mem r.doc_id active) r in
   let jobs =
-    `List (List.map (fun r ->
-      let llm_active = List.mem r.Store.doc_id active in
-      Yojson.Basic.from_string (doc_status_to_json ~llm_active r)) rows)
+    status_cache.jobs
+    |> List.filter (fun (r : Store.doc_status_row) -> r.workspace = workspace)
+    |> List.map job
   in
-  let json = `Assoc [("serve_mode", `Bool serve_mode); ("jobs", jobs)]
-             |> Yojson.Basic.to_string in
-  Http_server.write_json flow 200 json
+  `Assoc [ ("serve_mode", `Bool serve_mode); ("jobs", `List jobs) ]
+  |> Yojson.Basic.to_string
+  |> Http_server.write_json flow 200
 
-let bad_request flow msg =
-  Http_server.write_json flow 400
-    (`Assoc [("error", `String msg)] |> Yojson.Basic.to_string)
+let bad_request flow message =
+  Http_server.write_json flow 400 (Yojson.Basic.to_string (`Assoc [ ("error", `String message) ]))
 
 let max_page = 100
+
+(* A feed request's paging and filters, checked. *)
+type feed_query = {
+  limit     : int;
+  offset    : int;
+  cursor    : [ `Before of Store.Cursor.t | `After of Store.Cursor.t ] option;
+  item_type : string option;
+}
+
+let feed_query (req : Http_server.request) =
+  let ( let* ) = Result.bind in
+  let query key = List.assoc_opt key req.query in
+  let int_param key default =
+    match Option.map int_of_string_opt (query key) with
+    | None -> Ok default
+    | Some (Some n) when n >= 0 -> Ok n
+    | Some _ -> Error (Printf.sprintf "%s must be a non-negative integer" key)
+  in
+  let cursor_param key =
+    match Option.map Store.Cursor.of_string (query key) with
+    | None -> Ok None
+    | Some (Some cursor) -> Ok (Some cursor)
+    | Some None -> Error (Printf.sprintf "%s is not a valid cursor" key)
+  in
+  let* limit = int_param "limit" 20 in
+  let* offset = int_param "offset" 0 in
+  let* before = cursor_param "before" in
+  let* after = cursor_param "after" in
+  let* item_type =
+    match query "type" with
+    | Some t when t <> "dweet" && t <> "synthesis" -> Error "type must be dweet or synthesis"
+    | t -> Ok t
+  in
+  let* cursor =
+    match before, after with
+    | Some _, Some _ -> Error "use either before or after, not both"
+    | Some c, None -> Ok (Some (`Before c))
+    | None, Some c -> Ok (Some (`After c))
+    | None, None -> Ok None
+  in
+  Ok { limit; offset; cursor; item_type }
 
 (* GET /api/feed — newest first, [limit] (≤ 100) per page.
    Paging: ?offset=N (web UI), or ?before=<cursor> for older items, or
    ?after=<cursor> for items published since, oldest first (bots catching
    up).  Filters: type=dweet|synthesis, tags=a,b, docs=name,... *)
 let handle_feed ~workspace ~store flow (req : Http_server.request) =
-  let q k = List.assoc_opt k req.query in
-  let int_param k def = match q k with
-    | None   -> Ok def
-    | Some v -> (match int_of_string_opt v with
-        | Some n when n >= 0 -> Ok n
-        | _ -> Error (Printf.sprintf "%s must be a non-negative integer" k))
+  let list_param key =
+    List.assoc_opt key req.query
+    |> Option.fold ~none:[] ~some:(String.split_on_char ',')
+    |> List.map String.trim
+    |> List.filter (( <> ) "")
   in
-  let cursor_param k = match q k with
-    | None   -> Ok None
-    | Some v -> (match Store.Cursor.of_string v with
-        | Some c -> Ok (Some c)
-        | None   -> Error (Printf.sprintf "%s is not a valid cursor" k))
+  (* source=LABEL, repeatable (a label is a URL for a feed: it may hold
+     commas); each label stands for the sources showing it *)
+  let labels = List.filter_map (fun (k, v) -> if k = "source" && v <> "" then Some v else None) req.query in
+  let sources = List.filter (fun name -> List.mem (Source.label name) labels) (Store.doc_source_names store) in
+  let items q =
+    if labels <> [] && sources = [] then []   (* no such source: nothing, not everything *)
+    else
+      Store.get_feed store ?cursor:q.cursor ~workspace ~limit:(min q.limit max_page)
+        ~offset:(if q.cursor = None then q.offset else 0)
+        ~item_type:q.item_type ~tags:(list_param "tags") ~docs:(list_param "docs") ~sources ()
   in
-  let split_csv = function
-    | None   -> []
-    | Some s ->
-      String.split_on_char ',' s
-      |> List.map String.trim
-      |> List.filter (fun s -> s <> "")
-  in
-  match int_param "limit" 20, int_param "offset" 0, cursor_param "before", cursor_param "after", q "type" with
-  | Error e, _, _, _, _ | _, Error e, _, _, _ | _, _, Error e, _, _ | _, _, _, Error e, _ ->
-    bad_request flow e
-  | _, _, _, _, Some t when t <> "dweet" && t <> "synthesis" ->
-    bad_request flow "type must be dweet or synthesis"
-  | _, _, Ok (Some _), Ok (Some _), _ -> bad_request flow "use either before or after, not both"
-  | Ok limit, Ok offset, Ok before, Ok after, item_type ->
-    let cursor = match before, after with
-      | Some c, _ -> Some (`Before c)
-      | _, Some c -> Some (`After c)
-      | None, None -> None
-    in
-    (* source=LABEL, repeatable (a label is a URL for a feed: it may hold
-       commas); each label stands for the sources showing it *)
-    let labels = List.filter_map (fun (k, v) -> if k = "source" && v <> "" then Some v else None)
-                   req.query in
-    let sources = List.filter (fun n -> List.mem (Source.label n) labels)
-                    (Store.doc_source_names store) in
-    let items =
-      if labels <> [] && sources = [] then []   (* no such source: nothing, not everything *)
-      else Store.get_feed store ?cursor ~workspace ~limit:(min limit max_page)
-             ~offset:(if cursor = None then offset else 0)
-             ~item_type ~tags:(split_csv (q "tags")) ~docs:(split_csv (q "docs")) ~sources () in
-    Http_server.write_json flow 200
-      ("[" ^ String.concat "," (List.map feed_item_to_json items) ^ "]")
+  match feed_query req with
+  | Error e -> bad_request flow e
+  | Ok q -> Http_server.write_json flow 200 ("[" ^ String.concat "," (List.map feed_item_to_json (items q)) ^ "]")
 
-let send_command (c : ctx) flow cmd =
-  if c.serve_mode then
-    Http_server.write_json flow 409 {|{"error":"pipeline not running (serve mode)"}|}
+let not_running flow = Http_server.write_json flow 409 {|{"error":"pipeline not running (serve mode)"}|}
+
+let send_command (c : ctx) flow command =
+  if c.serve_mode then not_running flow
   else begin
-    Eio.Stream.add c.ctl.commands cmd;
+    Eio.Stream.add c.ctl.commands command;
     Http_server.write_json flow 200 {|{"ok":true}|}
   end
 
 let doc_id_param (req : Http_server.request) =
-  match List.assoc_opt "id" req.query with
-  | Some s -> (match int_of_string_opt s with Some n when n > 0 -> Some n | _ -> None)
-  | None   -> None
+  match Option.bind (List.assoc_opt "id" req.query) int_of_string_opt with
+  | Some n when n > 0 -> Some n
+  | _ -> None
 
 (* bump / drop / reset-boost.  docs.boost is the one record of it: stored
    here, mirrored into the cached job rows so the UI sees it before the next
    refresh, and sent to the pipeline for its queue. *)
-let handle_boost (c : ctx) flow req (b : Boost.t) =
+let handle_boost (c : ctx) flow req (boost : Boost.t) =
+  let mirror doc_id (r : Store.doc_status_row) = if r.doc_id = doc_id then { r with boost } else r in
   match doc_id_param req with
   | None -> Http_server.write_json flow 400 {|{"error":"missing id"}|}
-  | Some _ when c.serve_mode ->
-    Http_server.write_json flow 409 {|{"error":"pipeline not running (serve mode)"}|}
+  | Some _ when c.serve_mode -> not_running flow
   | Some doc_id ->
-    Store.set_doc_boost c.store doc_id b;
-    c.status_cache.jobs <- List.map (fun (r : Store.doc_status_row) ->
-      if r.doc_id = doc_id then { r with boost = b } else r) c.status_cache.jobs;
-    send_command c flow (Types.Set_boost (doc_id, b))
+      Store.set_doc_boost c.store doc_id boost;
+      c.status_cache.jobs <- List.map (mirror doc_id) c.status_cache.jobs;
+      send_command c flow (Types.Set_boost (doc_id, boost))
 
 (* POST /api/retry?id=<doc_id> requeues that doc's dead-lettered tasks;
    without id, every failed task is requeued. *)
 let handle_retry (c : ctx) flow (req : Http_server.request) =
   match List.assoc_opt "id" req.query, doc_id_param req with
-  | None, _           -> send_command c flow (Types.Retry_failed None)
-  | Some _, Some id   -> send_command c flow (Types.Retry_failed (Some id))
-  | Some _, None      -> Http_server.write_json flow 400 {|{"error":"bad id"}|}
+  | None, _ -> send_command c flow (Types.Retry_failed None)
+  | Some _, Some id -> send_command c flow (Types.Retry_failed (Some id))
+  | Some _, None -> Http_server.write_json flow 400 {|{"error":"bad id"}|}
 
 (* --- Sources --- *)
 
 let max_upload = 1 lsl 30   (* 1 GiB *)
 
-let json_error flow status msg =
-  Http_server.write_json flow status (Yojson.Basic.to_string (`Assoc [("error", `String msg)]))
+let json_error flow status message =
+  Http_server.write_json flow status (Yojson.Basic.to_string (`Assoc [ ("error", `String message) ]))
 
 (* An admin command that answers: sent to the pipeline, its reply awaited. *)
 let ask (c : ctx) flow make k =
@@ -473,91 +498,117 @@ let workspace_sources (c : ctx) workspace =
 let find_source (c : ctx) workspace name =
   List.find_opt (fun st -> st.src_name = name) (workspace_sources c workspace)
 
+let query_value (req : Http_server.request) key = Option.value ~default:"" (List.assoc_opt key req.query)
+
 (* PUT /api/sources/upload?source=NAME&file=FILE_NAME, the file as the body
    (streamed to its destination, never held in memory).  The watcher picks
    the file up on its source's next listing. *)
 let handle_upload ~workspace (c : ctx) flow (req : Http_server.request) =
-  let q k = Option.value ~default:"" (List.assoc_opt k req.query) in
-  match find_source c workspace (q "source") with
-  | None -> json_error flow 404 "no such source"
-  | Some { src_upload = None; _ } -> json_error flow 400 "this source takes no uploads"
-  | Some { src_upload = Some upload; _ } ->
+  let source = query_value req "source" in
+  let name = query_value req "file" in
+  let store upload =
+    match upload ~name req.read_body with
+    | Ok () ->
+        Printf.printf "  uploaded %s to %s (%s)\n%!" name source (fmt_size req.body_length);
+        Http_server.write_json flow 201 {|{"ok":true}|}
+    | Error Upload_exists -> json_error flow 409 (name ^ " already exists")
+    | Error (Upload_invalid e) -> json_error flow 400 e
+    | Error (Upload_failed e) -> json_error flow 502 e
+    | exception (Eio.Cancel.Cancelled _ as e) -> raise e
+    | exception exn ->
+        Printf.eprintf "upload %s to %s: %s\n%!" name source (Printexc.to_string exn);
+        json_error flow 500 ("upload failed: " ^ error_message exn)
+  in
+  let sized upload =
     if not (List.mem_assoc "content-length" req.headers) then json_error flow 411 "Content-Length required"
     else if req.body_length = 0 then json_error flow 400 "empty file"
     else if req.body_length > max_upload then
       json_error flow 413 (Printf.sprintf "file too large (%s at most)" (fmt_size max_upload))
-    else
-      let name = q "file" in
-      match upload ~name req.read_body with
-      | Ok () ->
-        Printf.printf "  uploaded %s to %s (%s)\n%!" name (q "source") (fmt_size req.body_length);
-        Http_server.write_json flow 201 {|{"ok":true}|}
-      | Error Upload_exists      -> json_error flow 409 (name ^ " already exists")
-      | Error (Upload_invalid e) -> json_error flow 400 e
-      | Error (Upload_failed e)  -> json_error flow 502 e
-      | exception (Eio.Cancel.Cancelled _ as e) -> raise e
-      | exception exn ->
-        Printf.eprintf "upload %s to %s: %s\n%!" name (q "source") (Printexc.to_string exn);
-        json_error flow 500 ("upload failed: " ^ error_message exn)
+    else store upload
+  in
+  match find_source c workspace source with
+  | None -> json_error flow 404 "no such source"
+  | Some { src_upload = None; _ } -> json_error flow 400 "this source takes no uploads"
+  | Some { src_upload = Some upload; _ } -> sized upload
 
 (* GET /api/sources: each source as /api/stats has it, plus whether the
    admin UI may remove it (it was added there). *)
 let handle_sources ~workspace (c : ctx) flow =
-  let added = List.filter_map (fun (w, name, _) -> if w = workspace then Some name else None)
-                (Store.added_sources c.store) in
-  let sources = List.map (function
-    | `Assoc fields ->
-      let name = match List.assoc_opt "name" fields with Some (`String n) -> n | _ -> "" in
-      `Assoc (("removable", `Bool (List.mem name added)) :: fields)
-    | j -> j) (sources_json ~workspace ~source_status:(workspace_sources c workspace) c.status_cache.stats_data) in
-  Http_server.write_json flow 200 (Yojson.Basic.to_string (`Assoc [
-    ("serve_mode", `Bool c.serve_mode);
-    ("max_upload", `Int max_upload);
-    ("sources",    `List sources)]))
+  let added =
+    Store.added_sources c.store
+    |> List.filter_map (fun (w, name, _) -> if w = workspace then Some name else None)
+  in
+  let sources =
+    sources_json ~workspace ~removable:(fun name -> List.mem name added)
+      ~source_status:(workspace_sources c workspace) c.status_cache.stats_data
+  in
+  `Assoc
+    [ ("serve_mode", `Bool c.serve_mode)
+    ; ("max_upload", `Int max_upload)
+    ; ("sources", `List sources)
+    ]
+  |> Yojson.Basic.to_string
+  |> Http_server.write_json flow 200
 
 (* GET /api/sources/files?source=NAME *)
 let handle_source_files ~workspace (c : ctx) flow (req : Http_server.request) =
-  let source = Option.value ~default:"" (List.assoc_opt "source" req.query) in
-  let files = Store.source_files c.store ~workspace ~source in
-  Http_server.write_json flow 200 (Yojson.Basic.to_string (`List (List.map (fun (f : Store.source_file) ->
-    `Assoc [("name",   `String f.sf_name);
-            ("doc_id", `Int f.sf_doc_id);
-            ("status", `String (Doc_status.to_string f.sf_status));
-            ("posts",  `Int f.sf_posts)]) files)))
+  let file_json (f : Store.source_file) =
+    `Assoc
+      [ ("name", `String f.sf_name)
+      ; ("doc_id", `Int f.sf_doc_id)
+      ; ("status", `String (Doc_status.to_string f.sf_status))
+      ; ("posts", `Int f.sf_posts)
+      ]
+  in
+  Store.source_files c.store ~workspace ~source:(query_value req "source")
+  |> List.map file_json
+  |> (fun files -> Yojson.Basic.to_string (`List files))
+  |> Http_server.write_json flow 200
 
 (* POST /api/sources/feed, the feed's URL as the body. *)
 let handle_add_feed ~workspace (c : ctx) flow (req : Http_server.request) =
-  let url = String.trim (req.body ()) in
   (* a fragment never reaches the server; in a spec, dwitter's own
      parameters follow '#' *)
-  let url = match String.index_opt url '#' with Some i -> String.sub url 0 i | None -> url in
-  if url = "" || String.exists (fun ch -> ch = ' ' || Char.code ch < 32) url then
-    json_error flow 400 "paste the feed's link"
-  else
-    ask c flow (fun reply -> Types.Add_source { workspace; spec = "rss:" ^ url; reply }) (function
-      | Ok name -> Http_server.write_json flow 200 (Yojson.Basic.to_string (`Assoc [("name", `String name)]))
-      | Error e -> json_error flow 400 e)
+  let url =
+    let url = String.trim (req.body ()) in
+    match String.index_opt url '#' with
+    | Some i -> String.sub url 0 i
+    | None -> url
+  in
+  let added = function
+    | Ok name -> Http_server.write_json flow 200 (Yojson.Basic.to_string (`Assoc [ ("name", `String name) ]))
+    | Error e -> json_error flow 400 e
+  in
+  if url = "" || String.exists (fun c -> c = ' ' || Char.code c < 32) url then json_error flow 400 "paste the feed's link"
+  else ask c flow (fun reply -> Types.Add_source { workspace; spec = "rss:" ^ url; reply }) added
 
 (* POST /api/sources/remove?source=NAME *)
 let handle_remove_source ~workspace (c : ctx) flow (req : Http_server.request) =
-  let name = Option.value ~default:"" (List.assoc_opt "source" req.query) in
-  ask c flow (fun reply -> Types.Remove_source { workspace; name; reply }) (function
-    | Ok ()   -> Http_server.write_json flow 200 {|{"ok":true}|}
-    | Error e -> json_error flow 400 e)
+  let name = query_value req "source" in
+  let removed = function
+    | Ok () -> Http_server.write_json flow 200 {|{"ok":true}|}
+    | Error e -> json_error flow 400 e
+  in
+  ask c flow (fun reply -> Types.Remove_source { workspace; name; reply }) removed
 
 (* --- Accounts --- *)
 
 (* A JSON object body's string and integer fields, as strings. *)
 let json_fields (req : Http_server.request) =
+  let as_string (k, v) =
+    match v with
+    | `String s -> Some (k, s)
+    | `Int n -> Some (k, string_of_int n)
+    | `Bool b -> Some (k, string_of_bool b)
+    | _ -> None
+  in
   match Yojson.Basic.from_string (req.body ()) with
-  | `Assoc kv -> List.filter_map (fun (k, v) -> match v with
-      | `String s -> Some (k, s) | `Int n -> Some (k, string_of_int n)
-      | `Bool b -> Some (k, string_of_bool b) | _ -> None) kv
+  | `Assoc fields -> List.filter_map as_string fields
   | _ -> []
   | exception Yojson.Json_error _ -> []
 
 let reply flow = function
-  | Ok ()   -> Http_server.write_json flow 200 {|{"ok":true}|}
+  | Ok () -> Http_server.write_json flow 200 {|{"ok":true}|}
   | Error e -> json_error flow 400 e
 
 (* A body field, parsed: Error says what was expected. *)
@@ -865,132 +916,127 @@ let handle_member_action (c : ctx) flow req (actor : who) action =
       if_allowed c flow actor (Policy.Run_workspace workspace) (fun () ->
         reply flow (change workspace user))
 
+let write_value flow json = Http_server.write_json flow 200 (Yojson.Basic.to_string json)
+
 let handle_filter_search ~workspace ~store ~filter_cache flow (req : Http_server.request) =
-  let q = List.assoc_opt "q" req.query |> Option.value ~default:"" in
-  let hits = Store.search_filters store ~cache:filter_cache ~workspace
-               ~source_label:Source.label ~query:q in
+  let hits = Store.search_filters store ~cache:filter_cache ~workspace ~source_label:Source.label ~query:(query_value req "q") in
   let strings l = `List (List.map (fun s -> `String s) l) in
-  let json = `Assoc [
-    ("docs",    strings hits.hit_docs);
-    ("tags",    strings hits.hit_tags);
-    ("sources", strings hits.hit_sources);
-  ] |> Yojson.Basic.to_string in
-  Http_server.write_json flow 200 json
+  write_value flow
+    (`Assoc
+      [ ("docs", strings hits.hit_docs)
+      ; ("tags", strings hits.hit_tags)
+      ; ("sources", strings hits.hit_sources)
+      ])
 
 let handle_random ~workspace ~store flow =
   match Store.random_feed_item ~workspace store with
-  | None    -> Http_server.write_json flow 200 "null"
+  | None -> Http_server.write_json flow 200 "null"
   | Some fi -> Http_server.write_json flow 200 (feed_item_to_json fi)
 
 (* ?id=&type= (dweet by default): the feed item, if there is one *)
 let item_param store (req : Http_server.request) =
+  let item_type = Option.value ~default:"dweet" (List.assoc_opt "type" req.query) in
   match Option.bind (List.assoc_opt "id" req.query) int_of_string_opt with
-  | Some id when id > 0 ->
-    Store.get_item_by_id store id (Option.value ~default:"dweet" (List.assoc_opt "type" req.query))
+  | Some id when id > 0 -> Store.get_item_by_id store id item_type
   | _ -> None
 
 let handle_logs ~get_logs flow =
-  let entries = get_logs () in
-  let json = `List (List.map (fun e -> `Assoc [
-      ("doc", `String e.log_doc); ("tag", `String e.log_tag); ("msg", `String e.log_msg)])
-      entries) |> Yojson.Basic.to_string in
-  Http_server.write_json flow 200 json
+  let entry e = `Assoc [ ("doc", `String e.log_doc); ("tag", `String e.log_tag); ("msg", `String e.log_msg) ] in
+  write_value flow (`List (List.map entry (get_logs ())))
 
 let handle_leaderboard ~status_cache flow =
-  let rows = status_cache.leaderboard in
-  let row_to_json (r : Store.leaderboard_row) =
-    let name = r.lb_name |> Filename.basename |> Filename.remove_extension in
-    `Assoc [
-      ("name",  `String name);
-      ("total", `Int    r.lb_total);
-      ("kinds", `Assoc (List.map (fun (k, n) -> (k, `Int n)) r.lb_kinds));
-    ]
+  let row (r : Store.leaderboard_row) =
+    `Assoc
+      [ ("name", `String (r.lb_name |> Filename.basename |> Filename.remove_extension))
+      ; ("total", `Int r.lb_total)
+      ; ("kinds", `Assoc (List.map (fun (kind, n) -> (kind, `Int n)) r.lb_kinds))
+      ]
   in
-  let json = `List (List.map row_to_json rows) |> Yojson.Basic.to_string in
-  Http_server.write_json flow 200 json
+  write_value flow (`List (List.map row status_cache.leaderboard))
 
 let handle_flag (c : ctx) ~store flow (req : Http_server.request) =
-  let id = match List.assoc_opt "id" req.query with
-    | Some s -> (try int_of_string s with _ -> 0)
-    | None   -> 0
-  in
-  if id <= 0 then
-    Http_server.write_json flow 400 {|{"error":"missing id"}|}
-  else begin
-    let comment = String.trim (req.body ()) in
-    Store.flag_dweet store id comment;
-    (* The flag is stored; outside serve mode, have the pipeline act on it
-       now (otherwise it is picked up at the next pipeline start). *)
-    if c.serve_mode then Http_server.write_json flow 200 {|{"ok":true}|}
-    else send_command c flow Types.Recompile_flagged
-  end
+  match Option.bind (List.assoc_opt "id" req.query) int_of_string_opt with
+  | Some id when id > 0 ->
+      Store.flag_dweet store id (String.trim (req.body ()));
+      (* The flag is stored; outside serve mode, have the pipeline act on it
+         now (otherwise it is picked up at the next pipeline start). *)
+      if c.serve_mode then Http_server.write_json flow 200 {|{"ok":true}|}
+      else send_command c flow Types.Recompile_flagged
+  | _ ->
+      Http_server.write_json flow 400 {|{"error":"missing id"}|}
 
 let handle_post_now ~workspace (c : ctx) flow =
-  if c.post_now workspace then
-    Http_server.write_json flow 200 {|{"ok":true}|}
-  else
-    Http_server.write_json flow 200 {|{"ok":false,"reason":"empty"}|}
+  if c.post_now workspace then Http_server.write_json flow 200 {|{"ok":true}|}
+  else Http_server.write_json flow 200 {|{"ok":false,"reason":"empty"}|}
 
-let handle_pause ~paused flow =
-  paused := true;
-  Printf.printf "  *** paused ***\n%!";
-  Http_server.write_json flow 200 {|{"paused":true}|}
+let set_paused ~paused flow on =
+  paused := on;
+  Printf.printf "  *** %s ***\n%!" (if on then "paused" else "resumed");
+  Http_server.write_json flow 200 (Printf.sprintf {|{"paused":%b}|} on)
 
-let handle_resume ~paused flow =
-  paused := false;
-  Printf.printf "  *** resumed ***\n%!";
-  Http_server.write_json flow 200 {|{"paused":false}|}
-
-let handle_paused ~paused flow =
-  Http_server.write_json flow 200
-    (Printf.sprintf {|{"paused":%b}|} !paused)
+let handle_pause ~paused flow = set_paused ~paused flow true
+let handle_resume ~paused flow = set_paused ~paused flow false
+let handle_paused ~paused flow = Http_server.write_json flow 200 (Printf.sprintf {|{"paused":%b}|} !paused)
 
 let handle_reset_feed ~workspace ~store flow =
   Store.reset_feed store ~workspace;
   Printf.printf "  *** feed reset ***\n%!";
   Http_server.write_json flow 200 {|{"ok":true}|}
 
+(* [path] with its percent-escapes decoded (an invalid one is left as is). *)
+let percent_decode path =
+  let n = String.length path in
+  let out = Buffer.create n in
+  let rec go i =
+    if i < n then
+      let escaped = if path.[i] = '%' && i + 2 < n then int_of_string_opt ("0x" ^ String.sub path (i + 1) 2) else None in
+      match escaped with
+      | Some code ->
+          Buffer.add_char out (Char.chr code);
+          go (i + 3)
+      | None ->
+          Buffer.add_char out path.[i];
+          go (i + 1)
+  in
+  go 0;
+  Buffer.contents out
+
 (* Map a request path to a file under the web dir, or None if it could
    escape it.  Percent-escapes are decoded first (so "%2e%2e" and an encoded
    "/" are caught); any segment starting with '.' (".", "..", dotfiles) is
    refused, as are backslashes and NULs.  "/" serves index.html. *)
 let static_path path =
-  let decoded =
-    let n = String.length path and buf = Buffer.create (String.length path) in
-    let rec go i =
-      if i < n then
-        if path.[i] = '%' && i + 2 < n then
-          match int_of_string_opt ("0x" ^ String.sub path (i + 1) 2) with
-          | Some c -> Buffer.add_char buf (Char.chr c); go (i + 3)
-          | None   -> Buffer.add_char buf '%'; go (i + 1)
-        else (Buffer.add_char buf path.[i]; go (i + 1))
-    in
-    go 0; Buffer.contents buf
+  let segments =
+    percent_decode path
+    |> String.split_on_char '/'
+    |> List.filter (( <> ) "")
   in
-  let segs = String.split_on_char '/' decoded |> List.filter (fun s -> s <> "") in
-  let bad s = s.[0] = '.' || String.contains s '\\' || String.contains s '\000' in
-  if segs = [] then Some "index.html"
-  else if List.exists bad segs then None
-  else Some (String.concat "/" segs)
+  let unsafe segment = segment.[0] = '.' || String.contains segment '\\' || String.contains segment '\000' in
+  if segments = [] then Some "index.html"
+  else if List.exists unsafe segments then None
+  else Some (String.concat "/" segments)
 
 let embedded = lazy (Hashtbl.of_seq (List.to_seq Web_assets.files))
 
 (* From the web dir on disk when one is given (to work on the UI without
    rebuilding), else from the copy compiled into the binary. *)
 let handle_static ~env ~web_dir flow path =
-  let found content safe =
-    Http_server.write_response flow 200 content ~headers:["Content-Type", Http_server.content_type safe] in
+  let found safe content =
+    Http_server.write_response flow 200 content ~headers:[ ("Content-Type", Http_server.content_type safe) ]
+  in
+  let load safe =
+    match web_dir with
+    | None -> Hashtbl.find_opt (Lazy.force embedded) safe
+    | Some dir ->
+        (try Some (Eio.Path.load Eio.Path.(Eio.Stdenv.fs env / Filename.concat dir safe)) with _ -> None)
+  in
   let not_found () = Http_server.write_response flow 404 "Not Found" in
-  match static_path path, web_dir with
-  | None, _ -> not_found ()
-  | Some safe, None ->
-    (match Hashtbl.find_opt (Lazy.force embedded) safe with
-     | Some content -> found content safe
-     | None         -> not_found ())
-  | Some safe, Some dir ->
-    match Eio.Path.load Eio.Path.(Eio.Stdenv.fs env / Filename.concat dir safe) with
-    | content       -> found content safe
-    | exception _   -> not_found ()
+  match static_path path with
+  | None -> not_found ()
+  | Some safe ->
+      (match load safe with
+       | Some content -> found safe content
+       | None -> not_found ())
 
 (* GET /api/audit?workspace=<id>|all[&before=<entry id>][&limit=][&format=csv]:
    a workspace's entries, for the owner and its managers, or everyone's, for
