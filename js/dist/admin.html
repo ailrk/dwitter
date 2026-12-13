@@ -1063,19 +1063,35 @@ select.src-input, .pipeline-ctrl-group select {
 .mode-about { font: 13px/1.5 var(--sans); color: var(--muted); }
 .mode-by { font-size: 12px; color: var(--faint); }
 .mode-fixed { font: 12.5px/1.5 var(--sans); color: var(--faint); margin-top: 6px; }
-.mode-start { margin-top: auto; align-self: flex-start; }
+.mode-card-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; padding-top: 6px; }
+.mode-view { margin-top: 10px; }
 .mode-current .mode-about { margin-top: 8px; }
-.mode-instructions { margin: 4px 0 6px; font-family: var(--sans); }
-.mode-instructions summary { cursor: pointer; font-size: 12.5px; color: var(--muted); }
-.mode-instructions summary:hover { color: var(--ink); }
-.mode-ins-label {
-  margin: 12px 0 4px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.6px;
-  text-transform: uppercase; color: var(--faint);
-}
 .mode-ins {
-  margin: 0; padding: 10px 12px; max-height: 260px; overflow: auto;
+  margin: 0; padding: 12px 14px; height: min(46vh, 420px); overflow: auto;
   border: 1px solid var(--line-soft); border-radius: var(--radius); background: var(--field);
-  font: 12.5px/1.55 var(--sans); color: var(--ink-2); white-space: pre-wrap;
+  font: 13px/1.6 var(--sans); color: var(--ink-2); white-space: pre-wrap;
+}
+/* the panel a mode is read in */
+.modal-card.mode-panel { max-width: 760px; display: flex; flex-direction: column; gap: 10px; max-height: calc(100vh - 32px); }
+.mode-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.mode-panel-head .mode-name { font-size: 20px; margin: 0; }
+.mode-panel-close {
+  flex: 0 0 auto; width: 32px; height: 32px; border: none; border-radius: var(--radius);
+  background: none; color: var(--muted); font-size: 22px; line-height: 1; cursor: pointer;
+}
+.mode-panel-close:hover { background: var(--paper-2); color: var(--ink); }
+.mode-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin-top: 4px; }
+.mode-tabs [role=tab] {
+  padding: 8px 12px; border: none; border-bottom: 2px solid transparent; margin-bottom: -1px;
+  background: none; color: var(--muted); font: 500 13px var(--sans); cursor: pointer;
+}
+.mode-tabs [role=tab]:hover { color: var(--ink); }
+.mode-tabs [role=tab].active { color: var(--ink); border-bottom-color: var(--ink); font-weight: 600; }
+.mode-tab-hint { font: 12.5px var(--sans); color: var(--faint); }
+@media (max-width: 720px) {
+  .modal-card.mode-panel { padding: 16px; }
+  .mode-ins { height: 50vh; }
+  .mode-card-actions .src-btn { flex: 1 1 auto; }
 }
 .mode-setup { border-color: var(--gold-line); background: var(--gold-bg); font: 13.5px/1.55 var(--sans); color: var(--ink-2); }
 .mode-setup-title { font: 700 17px var(--serif); color: var(--ink); margin-bottom: 4px; }
@@ -1375,6 +1391,30 @@ select.src-input, .pipeline-ctrl-group select {
         <button type="submit" id="modal-confirm" class="src-btn primary">Confirm</button>
       </div>
     </form>
+  </div>
+</div>
+<div id="mode-panel" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="mode-panel-name">
+  <div class="modal-card mode-panel">
+    <div class="mode-panel-head">
+      <div>
+        <div class="mode-card-head"><h3 id="mode-panel-name" class="mode-name"></h3><span id="mode-panel-badges"></span></div>
+        <div id="mode-panel-by" class="mode-by"></div>
+      </div>
+      <button class="mode-panel-close" aria-label="Close" onclick="closeModePanel()">×</button>
+    </div>
+    <p id="mode-panel-about" class="mode-about"></p>
+    <div class="mode-tabs" role="tablist" aria-label="Instructions">
+      <button role="tab" data-ins="compile" onclick="showModeTab('compile')">Points</button>
+      <button role="tab" data-ins="post" onclick="showModeTab('post')">Posts</button>
+      <button role="tab" data-ins="synthesis" onclick="showModeTab('synthesis')">Syntheses</button>
+    </div>
+    <div id="mode-panel-hint" class="mode-tab-hint"></div>
+    <pre id="mode-panel-text" class="mode-ins" role="tabpanel" tabindex="0"></pre>
+    <p class="mode-fixed">dwitter adds what it depends on after these: keeping to the document's text, the reply's format, and the rules for diagrams and math.</p>
+    <div class="modal-actions">
+      <button class="src-btn" onclick="closeModePanel()">Close</button>
+      <button id="mode-panel-start" class="src-btn primary"></button>
+    </div>
   </div>
 </div>
 <div id="toast-host" class="toast-host"></div>
@@ -2489,13 +2529,68 @@ async function loadMode() {
   renderMode();
 }
 
-// A mode's instructions, to read (never to edit: a mode in use is fixed).
-const modeInstructions = m => `
-  <details class="mode-instructions">
-    <summary>Instructions</summary>
-    ${[['compile', 'Which points to take'], ['post', 'How to write a post'], ['synthesis', 'How to write a synthesis']]
-      .map(([k, label]) => `<div class="mode-ins-label">${label}</div><pre class="mode-ins">${esc(m.instructions[k])}</pre>`).join('')}
-  </details>`;
+// ---- A mode, read in a panel: who made it, and its three instructions ----
+
+const MODE_TABS = {
+  compile:   'What it takes from each part of a document as a point.',
+  post:      'How each point is written up as a post.',
+  synthesis: 'How related points, across documents, are written up together.',
+};
+let panelMode = null, panelOpener = null;
+
+function openModePanel(id, opener) {
+  const { mode, library } = modeData;
+  const m = (mode && mode.id === id) ? mode : library.find(m => m.id === id);
+  panelMode = m;
+  panelOpener = opener || document.activeElement;
+  document.getElementById('mode-panel-name').textContent = m.name;
+  document.getElementById('mode-panel-badges').innerHTML =
+    (mode && mode.id === m.id ? '<span class="badge ok">in use</span> ' : '') + (m.built_in ? '<span class="badge">built in</span>' : '');
+  document.getElementById('mode-panel-by').textContent = `by ${m.author} · version ${m.version}`;
+  document.getElementById('mode-panel-about').textContent = m.about;
+  const start = document.getElementById('mode-panel-start');
+  const canStart = !mode && accessHere() === 'manager';
+  start.style.display = canStart ? '' : 'none';
+  start.textContent = `Start with ${m.name}`;
+  start.onclick = () => { closeModePanel(); startWorkspace(m.id); };
+  showModeTab('compile');
+  document.getElementById('mode-panel').classList.add('open');
+  document.addEventListener('keydown', modePanelKey);
+  document.querySelector('#mode-panel [role=tab]').focus();
+}
+
+function showModeTab(k) {
+  document.querySelectorAll('#mode-panel [role=tab]').forEach(t => {
+    const on = t.dataset.ins === k;
+    t.classList.toggle('active', on);
+    t.setAttribute('aria-selected', String(on));
+    t.tabIndex = on ? 0 : -1;
+  });
+  document.getElementById('mode-panel-hint').textContent = MODE_TABS[k];
+  const text = document.getElementById('mode-panel-text');
+  text.textContent = panelMode.instructions[k];
+  text.scrollTop = 0;
+}
+
+function closeModePanel() {
+  document.getElementById('mode-panel').classList.remove('open');
+  document.removeEventListener('keydown', modePanelKey);
+  panelOpener?.focus?.();
+}
+
+// Escape closes; arrows move between the tabs.
+function modePanelKey(e) {
+  if (e.key === 'Escape') { e.stopPropagation(); closeModePanel(); return; }
+  if (!e.target.matches('#mode-panel [role=tab]') || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+  const tabs = [...document.querySelectorAll('#mode-panel [role=tab]')];
+  const next = tabs[(tabs.indexOf(e.target) + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+  showModeTab(next.dataset.ins);
+  next.focus();
+}
+
+document.getElementById('mode-panel').addEventListener('click', e => {
+  if (e.target.id === 'mode-panel') closeModePanel();
+});
 
 function renderMode() {
   const { mode, library } = modeData;
@@ -2512,7 +2607,7 @@ function renderMode() {
       </div>
       <p class="mode-about">${esc(mode.about)}</p>
       <p class="mode-fixed">A workspace's mode is chosen once, when it starts, and stays: every point and post here was made the same way.</p>
-      ${modeInstructions(mode)}
+      <button class="src-btn mode-view" onclick="openModePanel('${mode.id}', this)">Read its instructions</button>
     </div>` : `
     <div class="card mode-setup">
       <div class="mode-setup-title">Not started</div>
@@ -2530,8 +2625,10 @@ function renderMode() {
       </div>
       <p class="mode-about">${esc(m.about)}</p>
       <div class="mode-by">by ${esc(m.author)} · version ${esc(m.version)}</div>
-      ${modeInstructions(m)}
-      ${!mode && manage ? `<button class="src-btn primary mode-start" onclick="startWorkspace('${m.id}')">Start with ${esc(m.name)}</button>` : ''}
+      <div class="mode-card-actions">
+        <button class="src-btn" onclick="openModePanel('${m.id}', this)">View</button>
+        ${!mode && manage ? `<button class="src-btn primary mode-start" onclick="startWorkspace('${m.id}')">Start with ${esc(m.name)}</button>` : ''}
+      </div>
     </div>`).join('');
 }
 
