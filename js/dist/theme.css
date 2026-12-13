@@ -190,7 +190,9 @@ header h1 a {
 
 .filter-bar {
   position: sticky;
-  top: var(--header-h, 56px);
+  /* 1px under the header (which sits above it), so no rounding of either
+     edge to device pixels can open a seam between them */
+  top: calc(var(--header-h, 56px) - 1px);
   z-index: 15;
   background: var(--header-bg);
   backdrop-filter: blur(10px);

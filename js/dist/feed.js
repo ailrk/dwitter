@@ -512,10 +512,13 @@ function initFeed(opts) {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   });
 
+  // The filter bar sticks under the header: at its real height, fractions
+  // and all (offsetHeight rounds, and on a scaled screen a rounded-up
+  // height leaves a seam the feed shows through).
   const header = document.querySelector('header');
   if (header && typeof ResizeObserver !== 'undefined') {
     new ResizeObserver(([e]) => document.documentElement.style.setProperty(
-      '--header-h', e.target.offsetHeight + 'px')).observe(header);
+      '--header-h', e.target.getBoundingClientRect().height + 'px')).observe(header);
   }
 
   document.addEventListener('keydown', e => {
