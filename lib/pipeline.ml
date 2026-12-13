@@ -11,8 +11,8 @@ let pad36 s =
   let w = Util.display_width s in
   if w >= 36 then s else s ^ String.make (36 - w) ' '
 
-(* An LLM slot runs requests for one backend (its url, model and options):
-   one slot per unit of backend concurrency, each with its own runner. *)
+(* All LLM slots that runs requests for one backend: one slot per unit of
+   backend concurrency. *)
 let llm_slots (cfg : Types.config) =
   List.concat_map (fun (b : Types.llm_backend) ->
     List.init b.concurrency (Fun.const b)
@@ -27,10 +27,13 @@ let list_remove_one x lst =
   go [] lst
 
 (* --- Circuit breaker, one per backend URL ---
-   Closed: requests flow.  After [threshold] consecutive [Llm.Unavailable]
-   errors it opens: the backend's slots are withheld for [cooldown] seconds.
-   Then one runner gets to send a probe — success closes the breaker,
-   failure reopens it with the cooldown doubled (up to [max_cooldown]).
+   Closed: requests flow as usual.
+
+   After [threshold] consecutive [Llm.Unavailable] errors it opens: the
+   backend's slots are withheld for [cooldown] seconds. Then one runner gets to
+   send a probe — success closes the breaker, failure reopens it with the
+   cooldown doubled (up to [max_cooldown]).
+
    Any reply at all (even an unparseable one) counts as the server being up. *)
 module Breaker = struct
   type backend = {
@@ -76,9 +79,9 @@ module Breaker = struct
 
   let publish t = t.publish (snapshot t)
 
-  (* May [runner] send a request to [url] now?  [`Wait d]: ask again in [d]
-     seconds.  Once the cooldown is over, the first runner to ask becomes the
-     prober; the rest wait for its result. *)
+  (* May [runner] send a request to [url] now?
+     [`Wait d]: ask again in [d] seconds. Once the cooldown is over, the first
+     runner to ask becomes the prober; the rest wait for its result. *)
   let admit t url ~runner =
     match Hashtbl.find_opt t.backends url with
     | None -> `Go
@@ -145,8 +148,9 @@ let enqueue store queue (doc : doc) doc_id kind =
   let id = Store.insert_task store ~doc_id ~kind in
   Task_queue.push queue doc_id { Task.id; doc; doc_id; kind }
 
-(* Persist all tasks in one transaction, then make them visible to workers.
-   Pushing only after COMMIT means the queue never holds rolled-back ids. *)
+(* Persist ALL tasks of aone doc in one transaction, then make them visible to
+   workers. Pushing only after COMMIT means the queue never holds rolled-back
+   ids. *)
 let enqueue_many store queue (doc : doc) doc_id kinds =
   let ids = Store.insert_tasks store ~doc_id kinds in
   Task_queue.push_many queue doc_id
@@ -170,14 +174,14 @@ let resolve_lang cfg detected =
   | None   -> script_lang detected
 
 (* Which file is at a path, as far as stat can tell: device, inode, size,
-   mtime, ctime.  Only ever compared whole. *)
+   mtime, ctime. Only ever compared whole. *)
 type file_id = int * int * int * float * float
 
 let file_id_of path : file_id =
   let st = Unix.stat path in
   (st.st_dev, st.st_ino, st.st_size, st.st_mtime, st.st_ctime)
 
-(* The sources' cache dirs: files there are ours to delete. *)
+(* The sources' cache dirs: files there are to get gced. *)
 let cache_dirs sources = List.filter_map (fun (b : Source.t) -> b.cache_dir) sources
 
 (* Internal worker state; created by watch, passed down to execute/worker. *)
@@ -215,22 +219,22 @@ let use_slot (s : state) ~runner (slot : Types.llm_backend) ~doc_id f =
 
 (* --- Execute one task; enqueues children directly --- *)
 
-(* A doc's text so far, the chunks that can be compiled from it (all of
-   them once it is complete, the settled ones while a scan is still being
-   read) and whether it is complete.  Read per task, not cached: a read
-   costs a few ms (20 ms for the largest, 6.5 MB, text) against an LLM call
-   of many seconds, and with the scheduler rotating over hundreds of docs a
-   cache would hold every text in memory while rarely being hit. *)
+(* Get a triple: a doc's text so far; the chunks that can be compiled from it
+   (all of them once it is complete, the settled ones while a scan is still
+   being read) and whether it is complete.
+   Read per task, not cached: a read costs a few ms (largest is around MBs of
+   text) against an LLM call of many seconds, and with the scheduler rotating
+   over hundreds of docs a cache would hold every text in memory while rarely
+   being hit. *)
 let doc_text_chunks (s : state) ~doc_id hash =
   Option.map (fun (text, complete) ->
       (text, (if complete then Generate.chunk_text else Generate.settled_chunks) text, complete))
     (Store.doc_text_so_far s.store ~doc_id hash)
 
-(* The doc's source file can't be used right now: missing (still being
-   downloaded) or holding other content (renamed or changed).  That's the
-   watcher's to resolve — it re-fetches the file, points the doc at its new
-   location, or marks the doc removed (whose tasks are then cancelled) — so
-   the task waits [source_wait] seconds and tries again without spending an
+(* The source file isn't ready yet—it may be missing, still downloading, or
+   renamed/modified. The watcher will handle this by re-fetching the file,
+   updating its path, or marking the doc as removed (which cancels its tasks).
+   Wait [source_wait] seconds and retry without counting this as a failed
    attempt. *)
 exception Source_pending of string
 
@@ -241,8 +245,8 @@ let () = Printexc.register_printer (function
 let source_wait = 30.0
 
 (* The task ran, but what it produced is useless (e.g. OCR that found no
-   text).  Retrying would give the same, so the task is dead-lettered at once
-   and the doc marked failed with this message. *)
+   text).  Retrying would give the same result, so the task is dead-lettered at
+   once and the doc marked failed with this message. *)
 exception Unusable_output of string
 
 let () = Printexc.register_printer (function
@@ -254,8 +258,7 @@ let () = Printexc.register_printer (function
 let synthesis_max_overlap = 0.6
 
 (* OCR guard: a page "has text" with at least this many non-whitespace
-   characters, and at least this share of a doc's pages must have text.
-   Real blank, title and picture pages stay well under half of a book. *)
+   characters, and at least this share of a doc's pages must have text. *)
 let ocr_min_page_chars = 20
 let ocr_min_text_share = 0.5
 
@@ -263,8 +266,8 @@ let ocr_readable texts =
   let with_text = List.length (List.filter (fun t -> Ocr.nonws t >= ocr_min_page_chars) texts) in
   float with_text >= ocr_min_text_share *. float (List.length texts)
 
-(* Before reading a doc's source, make sure it still holds the doc's content:
-   otherwise another version's text would be stored under this hash.
+(* Before reading a doc's source, make sure it still holds the doc's content.
+   Otherwise another version's text would be stored under this hash.
    A book's OCR checks before every page, so a hash is remembered for the
    file it was taken of, by its stat: while the same file is unchanged
    (same inode, size, mtime, ctime) the check is one stat, not a re-hash of
@@ -285,16 +288,21 @@ let verify_source (s : state) (doc : doc) =
     pending (doc.file_path ^ " no longer holds this doc's content")
 
 let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
-  let { store; fan_in_mutex; queue;
-        on_dweet; on_synthesis; log_fn; _ } = s in
-  let doc    = task.doc in
-  let doc_id = task.doc_id in
+  let { store
+      ; fan_in_mutex
+      ; queue
+      ; on_dweet
+      ; on_synthesis
+      ; log_fn; _
+      } = s
+  in
+  let doc             = task.doc in
+  let doc_id          = task.doc_id in
   let with_llm_slot f = match slot with
     | Some (runner, sl) -> use_slot s ~runner sl ~doc_id f
     | None -> failwith "LLM task dispatched to a local runner" in
-  let log    = log ~log_fn in
+  let log             = log ~log_fn in
   match task.kind with
-
   | Task.Extract ->
     (* only a complete text: a scan partly read goes on with its pages *)
     (match Option.map (fun t -> (t, Generate.chunk_text t)) (Store.get_doc_text store doc.hash) with
@@ -353,24 +361,27 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
        doc's content: hashing costs far less than the OCR call) before an
        LLM slot is taken, and its image deleted whatever the outcome. *)
     verify_source s doc;
-    let page_path = Ocr.render_page ~env ~pdf_path:doc.file_path
-        ~out_dir:(Ocr.make_work_dir ~data_dir:cfg.data_dir doc.hash) ~page_n in
+    let page_path = Ocr.render_page ~env
+                      ~pdf_path: doc.file_path
+                      ~out_dir:  (Ocr.make_work_dir
+                      ~data_dir: cfg.data_dir doc.hash) ~page_n
+    in
     let page_text =
+      (* A failed page raises (-> retry / dead-letter) instead of being saved as
+         "" forever. *)
       Fun.protect ~finally:(fun () -> try Sys.remove page_path with Sys_error _ -> ())
         (fun () ->
           with_llm_slot (fun slot ->
-            (* A failed page raises (-> retry / dead-letter) instead of being
-               saved as "" forever. *)
             match Ocr.ocr_page ~env ~cfg ~backend:slot ~page_n page_path with
             | Error e -> failwith e
             | Ok text -> text))
     in
-    ignore (Store.save_page_text store doc_id page_n page_text);
+    Store.save_page_text store doc_id page_n page_text |> ignore;
     (* Compiling doesn't wait for the whole doc: a chunk is queued as soon as
        the pages read from page 1 on settle it, so a long scan yields posts
        while it is still being read.  When the last page is in, the text is
-       stored and the remaining chunks queued.  Checked on every run, not
-       only when this page was new: a retried last page must reach the end
+       stored and the remaining chunks queued. Checked on every run, not only
+       when this page was new: a retried last page must reach the end
        again. *)
     with_mutex fan_in_mutex (fun () ->
       if not (Store.has_doc_text store doc.hash) then begin
@@ -418,9 +429,9 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
     | Some chunk ->
       with_llm_slot (fun slot ->
         let corrections = Store.get_chunk_corrections store doc_id chunk_idx in
-        let lang     = Generate.detect_lang full_text in
+        let lang        = Generate.detect_lang full_text in
         Store.set_doc_lang store doc_id lang;
-        let out_lang = resolve_lang cfg lang in
+        let out_lang    = resolve_lang cfg lang in
         let pois =
           match Generate.compile_chunk ~env ~cfg ~backend:slot ~corrections ~lang:out_lang chunk with
           | Error e -> failwith e
@@ -435,15 +446,16 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
 
   | Task.GenerateDweet { poi_id } ->
     (match Store.get_poi_by_id store poi_id with
-    | None ->
-      failwith (Printf.sprintf "poi %d not found" poi_id)
+    | None -> failwith (Printf.sprintf "poi %d not found" poi_id)
     | Some poi ->
       let preview = Util.clip 50 poi.fact in
       log doc.file_name "generate" (Printf.sprintf "poi %d  \"%s\"" poi_id preview);
       with_llm_slot (fun slot ->
         let out_lang = resolve_lang cfg (Store.get_doc_lang store task.doc_id) in
-        match Generate.generate_dweet ~env ~cfg ~backend:slot
-                ~source_doc:doc.file_name ~lang:out_lang poi with
+        match Generate.generate_dweet ~env ~cfg
+                ~backend:    slot
+                ~source_doc: doc.file_name
+                ~lang:       out_lang poi with
         | Error e -> failwith e
         | Ok d ->
           let d' = Store.insert_dweet store ~poi_id ~doc_id d in
@@ -480,17 +492,18 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
            poi_id (List.length sources) (List.length unique_docs));
       with_llm_slot (fun slot ->
         let out_lang = resolve_lang cfg (Store.get_doc_lang store doc_id) in
-        match Generate.generate_synthesis ~env ~cfg ~backend:slot ~lang:out_lang sources with
+        match Generate.generate_synthesis ~env ~cfg
+                ~backend: slot
+                ~lang:    out_lang sources with
         | Error reason -> failwith reason
         | Ok s ->
           let s' = Store.insert_synthesis store
-            ~source_pois:source_ids
-            ~source_doc_ids:(List.map snd unique_docs)
-            ~source_docs:(List.map fst unique_docs) s in
+            ~source_pois:    source_ids
+            ~source_doc_ids: (List.map snd unique_docs)
+            ~source_docs:    (List.map fst unique_docs) s in
           Store.mark_pois_synthesized store source_ids;
           on_synthesis s';
-          log doc.file_name "synthesize"
-            (Printf.sprintf "saved synthesis %d" s'.Types.id))
+          log doc.file_name "synthesize" (Printf.sprintf "saved synthesis %d" s'.Types.id))
     end
 
 (* --- Worker fiber: pop -> execute -> mark done -> check completion --- *)
@@ -535,10 +548,10 @@ let check_doc_complete (s : state) (task : Task.t) =
           finish Doc_status.Done "no text to re-pass"
     end)
 
-(* Backoff after failure n (1-based): 30s, 5 min, 30 min.  Long enough to
-   ride out transient trouble (a model loading, a briefly overloaded server),
-   short enough that a task that always fails is dead-lettered within ~35 min
-   instead of blocking its doc. *)
+(* Backoff after failure n (1-based): 30s, 5 min, 30 min. Long enough to ride
+   out transient trouble (a model loading, a briefly overloaded server), short
+   enough that a task that always fails is dead-lettered within ~35 min instead
+   of blocking its doc. *)
 let retry_delays = [| 30.0; 300.0; 1800.0 |]
 
 let retry_delay attempts =
@@ -640,11 +653,12 @@ let run_task_guarded ~env ~sw ~cfg (s : state) ~slot (task : Task.t) =
          (Printexc.to_string exn))
 
 (* --- Runners ---
-   Concurrency follows resources, not a worker count: one runner per LLM
-   slot, plus [cfg.local_concurrency] runners for work that needs no LLM
-   (hashing, pdftotext, mutool).  A runner secures its resource before it takes a
-   task, so a task is 'running' only while it really runs, and during an
-   LLM outage tasks stay queued (bumps/drops still apply to them). *)
+   Concurrency follows resources: one runner per LLM slot, plus
+   [cfg.local_concurrency] runners for work that needs no LLM (hashing,
+   pdftotext, mutool).
+   A runner secures its resource before it takes a task, so a task is 'running'
+   only while it really runs, and during an LLM outage tasks stay queued
+   (bumps/drops still apply to them). *)
 
 (* A popped task can't run after all (paused, or the backend went down while
    the runner waited for work): give it back. *)
@@ -689,9 +703,9 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
   let fan_in_mutex = Eio.Mutex.create () in
   let breaker =
     Breaker.create
-      ~urls:(List.map (fun (b : Types.llm_backend) -> b.url) cfg.llm_backends)
-      ~log:(fun url msg -> log ~log_fn "(llm)" "breaker" (url ^ " " ^ msg))
-      ~publish:(fun st -> ctl.llm_status := st) in
+      ~urls:    (List.map (fun (b : Types.llm_backend) -> b.url) cfg.llm_backends)
+      ~log:     (fun url msg -> log ~log_fn "(llm)" "breaker" (url ^ " " ^ msg))
+      ~publish: (fun st -> ctl.llm_status := st) in
   Breaker.publish breaker;
   let workspace_of doc_id =
     Store.doc_workspace store doc_id
@@ -699,20 +713,35 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
   in
   let settings_of w : Task_queue.settings =
     match Store.get_workspace store w with
-    | Some ws -> { weight = ws.ws_weight; paused = ws.ws_paused; strategy = ws.ws_strategy }
-    | None -> { weight = 1; paused = false; strategy = Spread }
+    | Some ws -> { weight = ws.ws_weight
+                 ; paused = ws.ws_paused
+                 ; strategy = ws.ws_strategy
+                 }
+    | None    -> { weight = 1
+                 ; paused = false
+                 ; strategy = Spread
+                 }
   in
-  let queue        = Task_queue.create ~workspace_of ~settings_of in
-  let clock        = Eio.Stdenv.clock env in
-  let s = { store; fan_in_mutex; queue;
-            on_dweet; on_synthesis; paused = ctl.paused;
-            log_fn; llm_active_docs = ctl.llm_active_docs;
-            breaker; clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t);
-            verified = Hashtbl.create 64;
-            gc = Gc.create ~store ~data_dir:cfg.data_dir ~tmp_dir:(Ocr.tmp_dir ~data_dir:cfg.data_dir)
-                   ~cache_dirs:(cache_dirs sources)
-                   ~cache_roots:(Source.cache_roots ~data_dir:cfg.data_dir) } in
-
+  let queue = Task_queue.create ~workspace_of ~settings_of in
+  let clock = Eio.Stdenv.clock env in
+  let s = { store
+          ; fan_in_mutex
+          ; queue
+          ; on_dweet
+          ; on_synthesis
+          ; paused          = ctl.paused
+          ; log_fn
+          ; llm_active_docs = ctl.llm_active_docs
+          ; breaker
+          ; clock           = (clock :> float Eio.Time.clock_ty Eio.Resource.t)
+          ; verified        = Hashtbl.create 64
+          ; gc              = Gc.create ~store
+                                ~data_dir:    cfg.data_dir
+                                ~tmp_dir:     (Ocr.tmp_dir ~data_dir:cfg.data_dir)
+                                ~cache_dirs:  (cache_dirs sources)
+                                ~cache_roots: (Source.cache_roots ~data_dir:cfg.data_dir)
+          }
+  in
   Eio.Fiber.yield ();  (* let server start accepting before we do heavy startup work *)
   Store.reset_running_tasks store;
   (match Store.repair_lost_ocr_pages store with
@@ -720,7 +749,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
    | n -> log ~log_fn "(startup)" "repair"
             (Printf.sprintf "%d OCR pages marked done had lost their text: read again" n));
 
-  let resumed = Store.load_pending_tasks store in
+  let resumed       = Store.load_pending_tasks store in
   let resume_counts = Hashtbl.create 64 in
   List.iter (fun (t : Task.t) ->
     let n = Option.value ~default:0 (Hashtbl.find_opt resume_counts t.doc.file_name) in
@@ -732,8 +761,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
   ) resume_counts;
   Store.get_all_boosts store |> List.iter (fun (doc_id, b) -> Task_queue.set_boost queue doc_id b);
 
-  (* Sources -> docs.  What the watcher decides about a doc, done to the
-     queue and the files here. *)
+  (* Watcher handles the sources -> docs logic. *)
   let watcher = Watcher.create ~store ~sources ~status:ctl.source_status ~hooks:{
       log     = log ~log_fn;
       queue   = (fun doc doc_id -> enqueue store queue doc doc_id Task.Extract);
@@ -743,7 +771,7 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
                    Gc.collect ~also s.gc ~doc_id hash);
     } in
 
-  (* Per item, so one failure is logged and the loop goes on. *)
+  (* Per item, one failure is logged and the loop goes on. *)
   let guarded label f =
     match f () with
     | () -> ()
@@ -751,30 +779,24 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
     | exception exn -> log ~log_fn label "error" (Printexc.to_string exn)
   in
 
-  (* Periodic sweep (see Gc): whatever collection right after tasks missed.
-     The first runs at startup, for what a crash or hard stop left behind.
-     One log line per run that freed anything. *)
+  (* Periodic sweep (see Gc). The first runs at startup to clean up after a
+     crash. Only log if something is freed. *)
   let gc_interval = 60.0 and gc_grace = 120.0 in
   let gc_total = ref 0 in   (* bytes freed since start *)
   let sweep () =
     let swept = Gc.sweep s.gc ~grace:gc_grace in
-    let c = Gc.take_collected s.gc in
+    let c     = Gc.take_collected s.gc in
     gc_total := !gc_total + c.bytes + swept.bytes + swept.db_bytes;
     let part label (g : Gc.stats) =
-      if g.files + g.pages = 0 then None
-      else Some (Printf.sprintf "%s %d files/dirs (%s), %d page texts"
-                   label g.files (fmt_size g.bytes) g.pages) in
-    let parts = List.filter_map Fun.id [
+      if g.files + g.pages = 0 then []
+      else [ (Printf.sprintf "%s %d files/dirs (%s), %d page texts" label g.files (fmt_size g.bytes) g.pages) ] in
+    let parts = List.concat [
       part (Printf.sprintf "after %d tasks:" c.tasks) c;
       part "sweep:" swept;
-      (if swept.evicted = 0 then None
-       else Some (Printf.sprintf "%d removed docs deleted" swept.evicted));
-      (if swept.purged = 0 then None
-       else Some (Printf.sprintf "%d deleted workspaces purged" swept.purged));
-      (if swept.forgotten = 0 then None
-       else Some (Printf.sprintf "%d audit entries past a year forgotten" swept.forgotten));
-      (if swept.db_bytes = 0 then None
-       else Some ("database file " ^ fmt_size swept.db_bytes ^ " smaller"));
+      (if swept.evicted   = 0 then [] else [Printf.sprintf "%d removed docs deleted" swept.evicted]);
+      (if swept.purged    = 0 then [] else [Printf.sprintf "%d deleted workspaces purged" swept.purged]);
+      (if swept.forgotten = 0 then [] else [Printf.sprintf "%d audit entries past a year forgotten" swept.forgotten]);
+      (if swept.db_bytes  = 0 then [] else ["database file " ^ fmt_size swept.db_bytes ^ " smaller"]);
     ] in
     if parts <> [] then
       log ~log_fn "(gc)" "run"
@@ -791,13 +813,11 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
     loop ()
   in
 
-  (* A source added from the admin UI (a feed).  It is listed once first, so
-     a link that isn't a feed is refused now rather than failing at every
-     poll; then watched, and stored to be watched again after a restart. *)
+  (* A source added from the admin UI. Souce added is persisted *)
   let add_source ~workspace spec =
     let ( let* ) = Result.bind in
-    let* src = Source.of_spec ~env ~data_dir:cfg.data_dir spec in
-    let src = { src with workspace } in
+    let* src     = Source.of_spec ~env ~data_dir:cfg.data_dir spec in
+    let src      = { src with workspace } in
     let* () =
       if List.exists (fun (b : Source.t) -> b.workspace = workspace && b.name = src.name)
            (Watcher.sources watcher)
@@ -814,9 +834,9 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
     Ok src.name
   in
 
-  (* Workspaces: created with their inbox watched; deleted, their sources
-     stop and their docs are removed; restored, their inbox and added
-     sources are watched again. *)
+  (* Workspaces: created with their inbox watched.
+     deleted: their sources stop and their docs are removed;
+     restored: their inbox and added sources are watched again. *)
   let refresh_cache_dirs () = Gc.set_cache_dirs s.gc (cache_dirs (Watcher.sources watcher)) in
   let create_workspace name =
     let ( let* ) = Result.bind in
@@ -866,8 +886,9 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
     Ok ()
   in
 
-  (* Admin actions, handled as they arrive — independent of the scan tick and
-     of pause (pausing stops the runners, not bookkeeping). *)
+  (* Admin actions, handled as they arrive
+     Note: it's independent of the scan tick and of pause, pausing stops the
+     runners, not bookkeeping. *)
   let handle_command (cmd : Types.command) =
     match cmd with
     | Types.Set_boost (id, b) -> Task_queue.set_boost queue id b   (* the server stored it *)
@@ -891,12 +912,9 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
           Gc.set_cache_dirs s.gc (cache_dirs (Watcher.sources watcher));
           Ok ()
         end)
-    | Types.Create_workspace { name; reply } ->
-      Eio.Promise.resolve reply (create_workspace name)
-    | Types.Delete_workspace { workspace; reply } ->
-      Eio.Promise.resolve reply (delete_workspace workspace)
-    | Types.Restore_workspace { workspace; reply } ->
-      Eio.Promise.resolve reply (restore_workspace workspace)
+    | Types.Create_workspace { name; reply } -> Eio.Promise.resolve reply (create_workspace name)
+    | Types.Delete_workspace { workspace; reply } -> Eio.Promise.resolve reply (delete_workspace workspace)
+    | Types.Restore_workspace { workspace; reply } -> Eio.Promise.resolve reply (restore_workspace workspace)
     | Types.Recompile_flagged ->
       List.iter (fun (doc_id, (doc : doc)) ->
         Store.set_needs_recompile store doc_id false;
@@ -942,8 +960,11 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
     loop ()
   in
 
-  let llm_runners = List.mapi (fun runner slot () -> llm_runner ~env ~sw ~cfg s ~runner slot)
-                      (llm_slots cfg) in
-  let local = List.init cfg.local_concurrency (fun _ () -> local_runner ~env ~sw ~cfg s) in
-  Eio.Fiber.all ((fun () -> Watcher.run watcher ~clock:s.clock ~paused:ctl.paused)
-                 :: [commander; synth_loop; gc_loop] @ llm_runners @ local)
+  let llm_runners = List.mapi (fun runner slot () -> llm_runner ~env ~sw ~cfg s ~runner slot) (llm_slots cfg) in
+  let local       = List.init cfg.local_concurrency (fun _ () -> local_runner ~env ~sw ~cfg s) in
+  let watcher     = fun () -> Watcher.run watcher ~clock:s.clock ~paused:ctl.paused in
+  [ [watcher; commander; synth_loop; gc_loop]
+  ; llm_runners
+  ; local
+  ] |> List.concat
+    |> Eio.Fiber.all

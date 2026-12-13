@@ -410,8 +410,8 @@ let insert_task store ~doc_id ~(kind : Task.kind) =
            Float now; Float now];
   last_id store
 
-(* Insert many tasks for one doc atomically.  Returns ids in input order.
-   The transaction body is pure SQLite — it cannot yield to other fibers. *)
+(* Insert many tasks for one doc atomically. Returns ids in input order. The
+   transaction body is pure SQLite — it cannot yield to other fibers. *)
 let insert_tasks store ~doc_id (kinds : Task.kind list) =
   if kinds = [] then []
   else with_transaction store (fun () ->

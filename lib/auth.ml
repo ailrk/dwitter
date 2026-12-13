@@ -1,15 +1,17 @@
-(* Who a request is from, and the accounts: a signed-in account (a session
-   token, which the server keeps in a cookie) or a bot (an API token, for
-   one workspace).  What a caller may do is Policy's; changes to accounts
-   and invites are checked with it here.  Nothing here knows HTTP: the
-   server hands in the tokens and turns the results into responses.
+(* Who a request is from, and the accounts.
+    - signed-in account: a session token, which the server keeps in a cookie
+    - a bot an API token, for one workspace.
+
+   What a caller may do is Policy's: changes to accounts and invites are checked
+   with it here.  Nothing here knows HTTP: the server hands in the tokens and
+   turns the results into responses.
 
    Accounts are kept, hashed, in the database; --owner-password adds an
-   owner stored nowhere.  Until there is an owner, /admin asks for one
-   together with a setup code printed in the server's log, so only someone
-   who can read the log can claim the instance.  Sign-ins and password
-   checks are serialised and each failure costs a second, capping guessing
-   at ~1/s.  Sessions expire after [ttl] and end on sign-out. *)
+   owner stored nowhere. Until there is an owner, /admin asks for one together
+   with a setup code printed in the server's log, so only someone who can read
+   the log can claim the instance. Sign-ins and password checks are serialised
+   and each failure costs a second, capping guessing at ~1/s. Sessions expire
+   after [ttl] and end on sign-out. *)
 
 
 open Types
@@ -32,8 +34,7 @@ type t = {
   dummy_hash     : string;          (* checked for unknown names: same cost *)
   setup_code     : string;
   api_tokens     : (string * (workspace_id * Access.t)) list;   (* token -> its workspace *)
-  sessions       : (string, int option * float) Hashtbl.t;
-                   (* token -> (account (None: the built-in owner), expiry) *)
+  sessions       : (string, int option * float) Hashtbl.t;      (* token -> (account (None: the built-in owner), expiry) *)
   lock           : Eio.Mutex.t;
 }
 
@@ -60,12 +61,10 @@ let matches stored password =
        | None -> false)
   | _ -> false
 
-(* Hashing runs in a system thread, so other requests are served meanwhile.
-   A check of a password someone types runs under the lock, and a wrong one
-   costs a second: guessing is slow.  A new password is hashed first, and
-   only then is the account checked and written, with no wait in between —
-   so two requests can't both pass the check (two owners, an invite used
-   twice). *)
+(* Hash on a system thread so other requests aren't blocked. Wrong login
+   passwords take ~1s under the lock to slow guessing. For new accounts, hash
+   before checking/writing so concurrent requests can't race (e.g. double-used
+   invite or duplicate owner). *)
 let check_slowly ~clock t attempt =
   let attempt_once () =
     let result = Eio_unix.run_in_systhread attempt in
@@ -99,8 +98,8 @@ let builtin_owner =
   ; reach   = Everywhere
   }
 
-(* A bot is named by its token's hash, so the audit log tells bots apart
-   without keeping the token. *)
+(* A bot is named by its token's hash, the audit log tells bots apart without
+   keeping the token. *)
 let bot token scope =
   let token_id = String.sub Digestif.SHA256.(to_hex (digest_string token)) 0 8 in
   { account = None
@@ -145,8 +144,8 @@ let start_session t (w : who) =
 
 let end_session t token = Hashtbl.remove t.sessions token
 
-(* An account's sessions, but [except] (theirs, when they changed their
-   own password): signed out everywhere else. *)
+(* End an account's sessions, but [except] (when they changed their own
+   password): signed out everywhere else. *)
 let end_sessions_of ?except t id =
   let others token ((account, _) as session) =
     if account = Some id && Some token <> except then None else Some session
@@ -226,9 +225,7 @@ let login ~clock t ~name ~password =
   if not (has_users t) then Error `No_users
   else check_slowly ~clock t attempt
 
-(* The owner, chosen on the first visit; the setup code printed at
-   startup proves it is whoever runs the server (a wrong one costs a
-   second, like a wrong password). *)
+(* The setup code printed at startup. It proves someone runs the server. *)
 let setup ~clock t ~code ~name ~password ~confirm =
   let no_owner_yet () =
     if has_users t then Error "this instance already has an owner" else Ok ()

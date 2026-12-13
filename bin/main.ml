@@ -9,7 +9,7 @@ let getenv key default =
 let port_ref               = ref (int_of_string (getenv "DWITTER_PORT" "8080"))
 (* Everything dwitter owns lives under the data dir: the database (unless
    --db says otherwise), docs/ (the default folder source) and the caches
-   tmp/, s3/, rss/.  Not the current directory, so where dwitter is started
+   tmp/, s3/, rss/.  NOT the current directory, so where dwitter is started
    from doesn't matter. *)
 let default_data_dir =
   match Sys.getenv_opt "XDG_DATA_HOME", Sys.getenv_opt "HOME" with
@@ -53,10 +53,7 @@ let read_prompt_file path default =
 (* API tokens for bots: one per line, "<token> [<workspace id> [<access>]]"
    — a token is for one workspace (Default if none is given), with manager,
    editor or reader access (manager if none is given).  Blank lines and "#"
-   comments are ignored (use a comment to note which bot a token belongs
-   to).  A configured file that can't be read, or a line that can't be
-   understood, is fatal: running without the tokens meant could leave the
-   API open, or shut a bot out without saying why. *)
+   comments are ignored. *)
 let min_token_length = 32
 
 let read_api_tokens path =
@@ -114,15 +111,12 @@ let parse_lang_map s =
 
 let lang_map_ref = ref (parse_lang_map (getenv "DWITTER_LANG_MAP" "{}"))
 
-(* A backend that can't be parsed is fatal: running with a backend silently
-   dropped, or an option silently ignored, is worse than not starting. *)
-let backend_usage = Llm.backend_usage
-
+(* A backend that can't be parsed is instant panic. *)
 let parse_llm_backend s =
   match Llm.parse_backend s with
   | Ok b -> b
   | Error msg ->
-    Printf.eprintf "Error: bad LLM backend %S: %s (expected %s)\n%!" s msg backend_usage;
+    Printf.eprintf "Error: bad LLM backend %S: %s (expected %s)\n%!" s msg Llm.backend_usage;
     exit 1
 
 let parse_llm_backends s =
@@ -146,7 +140,7 @@ let () = Arg.parse [
   flag "--local-concurrency" (Arg.Int   (fun v -> local_concurrency_ref := v)) " Parallel non-LLM tasks: text extraction, page rendering [DWITTER_LOCAL_CONCURRENCY, default 2]";
   flag "--llm-backend"      (Arg.String (fun v ->
     llm_backends_ref := !llm_backends_ref @ [parse_llm_backend v]))
-    (" LLM backend: " ^ backend_usage ^ " (repeatable) [DWITTER_LLM_BACKENDS]");
+    (" LLM backend: " ^ Llm.backend_usage ^ " (repeatable) [DWITTER_LLM_BACKENDS]");
   flag "--compile-prompt"   (Arg.String (fun v -> compile_prompt_file   := v)) " Compile prompt file (overrides built-in)";
   flag "--dweet-prompt"     (Arg.String (fun v -> dweet_prompt_file     := v)) " Dweet prompt file (overrides built-in)";
   flag "--synthesize-prompt"(Arg.String (fun v -> synthesize_prompt_file := v)) " Synthesize prompt file (overrides built-in)";
@@ -252,13 +246,17 @@ let () = Eio_main.run @@ fun env ->
     let from_env = parse_llm_backends (getenv "DWITTER_LLM_BACKENDS" "") in
     let from_cli = !llm_backends_ref in
     match from_env @ from_cli with
-    | [] when !serve_ref -> []   (* serving only: no LLM is used *)
-    | [] -> Printf.eprintf "Error: no LLM backend configured.\nUse --llm-backend %s or set DWITTER_LLM_BACKENDS.\n%!" backend_usage; exit 1
+    | [] when !serve_ref -> []  (* serving only: no pipeline runs *)
+    | [] ->
+        Printf.eprintf "Error: no LLM backend configured.\nUse --llm-backend %s or set DWITTER_LLM_BACKENDS.\n%!" Llm.backend_usage;
+        exit 1
     | bs -> bs
   in
   List.iter (fun (b : Types.llm_backend) ->
     Printf.printf "LLM: %s  model=%s  concurrency=%d%s\n%!" b.url b.model b.concurrency
-      (match b.reasoning_effort with Some e -> "  reasoning_effort=" ^ e | None -> ""))
+      (match b.reasoning_effort with
+      | Some e -> "  reasoning_effort=" ^ e
+      | None -> ""))
     llm_backends;
   let data_dir = match !data_dir_ref with
     | "" -> Printf.eprintf "Error: no data directory: set --data-dir or DWITTER_DATA_DIR (HOME is unset)\n%!"; exit 1
@@ -280,8 +278,7 @@ let () = Eio_main.run @@ fun env ->
     synthesize_prompt = read_prompt_file !synthesize_prompt_file Generate.default_synthesize_prompt;
   } in
 
-  (* Without these every PDF would fail, retried and set aside one by one:
-     say so once, now. *)
+  (* Only check missing tools if is in --serve mode *)
   if not !serve_ref then begin
     match Ocr.missing_tools () with
     | [] -> ()
@@ -327,8 +324,7 @@ let () = Eio_main.run @@ fun env ->
   } in
 
   if not !serve_ref then begin
-    (* A spec that doesn't parse, or two sources with the same name, stop
-       startup: watching less than configured must not go unnoticed. *)
+    (* A spec that doesn't parse, or two sources with the same name, stop startup. *)
     let specs = !source_specs_ref in
     let sources = List.map (fun spec ->
       match Source.of_spec ~env:(env :> Eio_unix.Stdenv.base) ~data_dir:cfg.data_dir spec with
@@ -342,7 +338,7 @@ let () = Eio_main.run @@ fun env ->
       Printf.printf "Source: %s  (every %.0fs%s)\n%!" src.name src.poll_interval
         (if src.on_disappear = Source.Keep then ", keeps items that leave the listing" else ""))
       sources;
-    (* every workspace's inbox, unless a source above is that very folder *)
+    (* create a default inbox for each workspace unless a source above is that very folder *)
     let inboxes = List.filter_map (fun (workspace, name) ->
       let inbox = Source.inbox ~data_dir:cfg.data_dir workspace in
       if List.exists (fun (b : Source.t) -> b.workspace = workspace && b.name = inbox.name) sources
@@ -352,8 +348,7 @@ let () = Eio_main.run @@ fun env ->
         Some inbox
       end) (Store.workspaces store) in
     let sources = inboxes @ sources in
-    (* feeds added from the admin UI: one that no longer parses is skipped,
-       not fatal — it's data, fixed from the UI *)
+    (* feeds added from the admin UI *)
     let added = List.filter_map (fun (workspace, name, spec) ->
       if List.exists (fun (b : Source.t) -> b.workspace = workspace && b.name = name) sources then begin
         (* configured now: the command line owns it, the UI can't remove it *)
