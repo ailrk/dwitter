@@ -1084,6 +1084,19 @@ select.src-input, .pipeline-ctrl-group select {
   .tpl-actions .src-btn { flex: 1 1 auto; }
   .tpl-state { flex: 1 1 100%; }
 }
+
+/* the template in use, said once at the top of its tab */
+.in-use { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-family: var(--sans); }
+.in-use-label {
+  font-size: 10.5px; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase;
+  color: var(--accent); background: var(--accent-bg); padding: 2px 7px; border-radius: var(--radius-sm);
+}
+.in-use-name { font: 700 17px var(--serif); color: var(--ink); }
+.in-use-meta { font-size: 12.5px; color: var(--faint); }
+.preset .badge { margin-left: 4px; vertical-align: 1px; }
+.callout.info { border-color: var(--info); background: var(--info-bg); color: var(--ink-2); margin: 12px 0 0; }
+.ws-template { width: 100%; justify-content: space-between; }
+.ws-template .faint { color: var(--faint); font-size: 12px; }
 </style>
 </head>
 <body>
@@ -1335,8 +1348,12 @@ select.src-input, .pipeline-ctrl-group select {
       </div>
     </div>
     <div class="block">
+      <div id="tpl-in-use" class="card in-use"></div>
+    </div>
+    <div class="block">
       <div class="block-head"><div class="stats-heading">Start from a preset</div></div>
       <div id="tpl-presets" class="preset-grid" role="radiogroup" aria-label="Preset"></div>
+      <div id="tpl-unsaved" class="callout info" role="status"></div>
     </div>
     <div class="block">
       <div class="block-head"><div class="stats-heading">Instructions</div></div>
@@ -2369,6 +2386,11 @@ async function loadWorkspaces() {
               `<option value="${v}"${v === w.delivery ? ' selected' : ''}>${l}</option>`).join('')}
           </select>
         </div>
+        <div class="ws-field">
+          <label>Template</label>
+          <button class="src-btn ws-template" title="Open its Template tab"
+                  onclick="openTemplate(${w.id})">${esc(w.template.name)}${w.template.edited ? ', edited' : ''} <span class="faint">v${w.template.version} →</span></button>
+        </div>
         ${me.role === 'owner' ? `
         <div class="ws-field">
           <label>Pipeline weight (1–100)</label>
@@ -2376,7 +2398,7 @@ async function loadWorkspaces() {
                  title="Share of pipeline turns against other workspaces"
                  onchange="setWeight(${w.id}, this.value)">
         </div>` : ''}
-      </div>` : `<div class="src-state" style="margin-top:8px">Visibility: ${esc(w.visibility)} · Strategy: ${esc(w.strategy)} · Delivery: ${w.delivery === 'at_once' ? 'all at once' : 'drip'}</div>`;
+      </div>` : `<div class="src-state" style="margin-top:8px">Visibility: ${esc(w.visibility)} · Strategy: ${esc(w.strategy)} · Delivery: ${w.delivery === 'at_once' ? 'all at once' : 'drip'} · Template: ${esc(w.template.name)}</div>`;
 
     return `
       <div class="ws-card${isCurrent ? ' is-current' : ''}${w.deleted_at ? ' is-deleted' : ''}">
@@ -2544,21 +2566,37 @@ function renderTemplate() {
     area.value = draft[f];
     area.maxLength = tpl.max_chars;
   });
-  document.getElementById('tpl-sub').textContent = tpl.version
-    ? `${wsName(workspace)}: version ${tpl.version}, from the ${presetName(tpl.preset)} preset`
-    : `${wsName(workspace)}: the built-in ${presetName(tpl.preset)} preset, not yet saved`;
+  document.getElementById('tpl-sub').textContent =
+    `What ${wsName(workspace)} looks for in its documents, and how it writes`;
+  renderInUse();
   renderPresets();
   renderBehind();
   renderHistory();
   tplEdited();
 }
 
+// What the workspace reads with now: its preset, version, and whether its
+// instructions were changed from the preset's.
+const inUseText = t => t.version
+  ? `${presetName(t.preset)}${t.edited ? ', edited' : ''} · version ${t.version}`
+  : `${presetName(t.preset)} · built in, never changed`;
+
+function renderInUse() {
+  const last = tpl.history[0];
+  document.getElementById('tpl-in-use').innerHTML = `
+    <span class="in-use-label">In use</span>
+    <span class="in-use-name">${esc(presetName(tpl.preset))}</span>
+    <span class="in-use-meta">${tpl.version
+      ? `version ${tpl.version}${tpl.edited ? ' · instructions edited from the preset' : ''}${last ? ` · saved ${esc(reltime(last.at))}${last.by ? ' by ' + esc(last.by) : ''}` : ''}`
+      : "the built-in preset dwitter has always used; save to change it"}</span>`;
+}
+
 function renderPresets() {
-  const chosen = tplDraft().preset;
+  const picked = tplDraft().preset;
   document.getElementById('tpl-presets').innerHTML = tpl.presets.map(p => `
-    <button class="preset${p.id === chosen ? ' chosen' : ''}" role="radio" aria-checked="${p.id === chosen}"
+    <button class="preset${p.id === picked ? ' chosen' : ''}" role="radio" aria-checked="${p.id === picked}"
             onclick="choosePreset('${p.id}')">
-      <span class="preset-name">${esc(p.name)}</span>
+      <span class="preset-name">${esc(p.name)}${p.id === tpl.preset ? ' <span class="badge ok">in use</span>' : ''}</span>
       <span class="preset-about">${esc(p.about)}</span>
     </button>`).join('');
 }
@@ -2602,6 +2640,12 @@ function tplEdited() {
   setOff(document.getElementById('tpl-discard'), dirty ? null : 'nothing changed');
   document.getElementById('tpl-save').textContent = `Save as version ${tpl.version + 1}`;
   document.getElementById('tpl-state').textContent = dirty ? 'Unsaved changes' : '';
+  const picked = tplDraft().preset, notice = document.getElementById('tpl-unsaved');
+  notice.classList.toggle('visible', dirty);
+  notice.textContent = !dirty ? ''
+    : picked !== tpl.preset
+      ? `Not saved: you picked ${presetName(picked)}. ${wsName(workspace)} keeps using ${presetName(tpl.preset)} until you save.`
+      : `Not saved: your edits apply once you save. Until then ${wsName(workspace)} keeps using ${inUseText(tpl)}.`;
 }
 
 function discardTemplate() {
@@ -2677,6 +2721,12 @@ function renderHistory() {
         <div class="row-sub">saved ${esc(reltime(v.at))}${v.by ? ' by ' + esc(v.by) : ''}</div>
       </div>
     </div>`).join('');
+}
+
+// A workspace's Template tab, from its card.
+function openTemplate(id) {
+  if (id !== workspace) switchWorkspace(id);
+  showView('template');
 }
 
 // Unsaved instructions in any workspace: leaving the page asks first.

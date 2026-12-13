@@ -33,6 +33,9 @@ val find_preset : string -> preset option
 (* The research preset, version 0: a workspace's until it saves its own. *)
 val default : t
 
+(* Its instructions differ from its preset's own. *)
+val edited : t -> bool
+
 (* The workspace's current template. *)
 val current : Store.t -> workspace_id -> t
 

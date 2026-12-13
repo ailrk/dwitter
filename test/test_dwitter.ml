@@ -1518,6 +1518,8 @@ let access_tests env ~port = [
       check Alcotest.int "an empty instruction: refused" 400 (save as_owner "2" " ");
       check Alcotest.int "the owner saves Default's" 200 (save as_owner "1" "Points.");
       check Alcotest.int "still version 1 in 2" 1 (Template.current st (WorkspaceId 2)).version;
+      check Alcotest.bool "the workspace list says which template each uses" true
+        (Util.contains (get as_cy "/api/workspaces") {|"template":{"preset":"litigation","name":"Litigation","version":1,"edited":true}|});
       check Alcotest.int "a re-run needs documents" 400
         (status ~meth:"POST" ~body:{|{"docs":[]}|} as_cy "/api/template/rerun?workspace=2");
       check Alcotest.int "and a running pipeline (serve mode here)" 409

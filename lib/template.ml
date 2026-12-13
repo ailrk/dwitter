@@ -137,6 +137,11 @@ let find_preset id = List.find_opt (fun p -> p.id = id) presets
 
 let default = research.initial
 
+let edited t =
+  match find_preset t.preset with
+  | None -> true
+  | Some p -> (t.compile, t.post, t.synthesis) <> (p.initial.compile, p.initial.post, p.initial.synthesis)
+
 let of_row (r : Store.template_row) =
   { version   = r.tr_version
   ; preset    = r.tr_preset

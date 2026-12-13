@@ -616,6 +616,7 @@ let reply flow = function
 let template_json (t : Template.t) =
   [ ("version", `Int t.version)
   ; ("preset", `String t.preset)
+  ; ("edited", `Bool (Template.edited t))
   ; ("compile", `String t.compile)
   ; ("post", `String t.post)
   ; ("synthesis", `String t.synthesis)
@@ -852,6 +853,18 @@ let handle_workspaces (c : ctx) flow (actor : who) =
     | Some t -> [ ("deleted_at", `Float t); ("purge_at", `Float (t +. Workspace.undo_window)) ]
     | None -> []
   in
+  (* the template it reads with: its preset's name, version, and whether
+     its instructions were changed from the preset's *)
+  let template_summary ws =
+    let t = Template.current c.store ws in
+    let name = Option.fold ~none:t.preset ~some:(fun (p : Template.preset) -> p.name) (Template.find_preset t.preset) in
+    `Assoc
+      [ ("preset", `String t.preset)
+      ; ("name", `String name)
+      ; ("version", `Int t.version)
+      ; ("edited", `Bool (Template.edited t))
+      ]
+  in
   let workspace_json ((w : Store.workspace), docs) =
     let (WorkspaceId id) = w.ws_id in
     `Assoc
@@ -866,6 +879,7 @@ let handle_workspaces (c : ctx) flow (actor : who) =
        ; ("delivery", `String (delivery_name w.ws_delivery))
        ; ("manageable", `Bool (runs w.ws_id))
        ; ("default", `Bool (w.ws_id = default_workspace))
+       ; ("template", template_summary w.ws_id)
        ]
        @ deletion_json w)
   in
