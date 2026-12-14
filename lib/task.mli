@@ -9,6 +9,9 @@ type kind =
   | CompileChunk  of { chunk_idx : int }
   | GenerateDweet of { poi_id : int }
   | Synthesize    of { poi_id : int }
+  (* the lab: a mode tried on a document, its output kept apart (Lab) *)
+  | TrialCompile  of { trial_id : int; chunk_idx : int }   (* points from one chunk *)
+  | TrialPost     of { trial_id : int; point_id : int }    (* a post from one trial point *)
 
 type t = {
   id     : int;
@@ -32,6 +35,9 @@ module Status : sig
 end
 
 val needs_llm : kind -> bool
+(* A trial's task makes nothing of its doc's own, so it never decides the
+   doc's state. *)
+val is_trial  : kind -> bool
 val kind_name : kind -> string
 
 (* Stored kind names, for SQL that filters on one kind. *)
@@ -39,6 +45,8 @@ module Name : sig
   val ocr_page      : string
   val compile_chunk : string
   val synthesize    : string
+  val trial_compile : string
+  val trial_post    : string
 end
 
 val stage_priority       : kind -> int

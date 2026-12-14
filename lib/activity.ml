@@ -64,6 +64,9 @@ let requests =
   ; routine "POST /api/reset-boost" "Reset a document's priority"
   ; routine "POST /api/retry" "Retried failed tasks"
   ; routine "POST /api/post" "Posted the next item"
+    (* the lab: trying modes changes nothing published *)
+  ; routine "POST /api/lab/draft" "Edited the lab draft"
+  ; routine "POST /api/lab/trial" "Ran a trial"
   ]
 
 let all = [ sign_in; set_up; accept_invite; export_audit ] @ requests

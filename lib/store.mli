@@ -72,6 +72,36 @@ val workspaces_to_purge   : t -> before:float -> workspace_id list   (* deleted 
    files are the caller's. *)
 val purge_workspace : t -> workspace_id -> unit
 
+(* --- The lab (storage only; what a trial does is Lab's and the pipeline's) --- *)
+val lab_draft     : t -> workspace_id -> string option          (* the mode being worked on, as JSON *)
+val set_lab_draft : t -> workspace_id -> by:string -> string -> unit
+
+type trial = {
+  trial_id        : int;
+  trial_workspace : workspace_id;
+  trial_mode      : string;   (* the mode tried, as JSON, as it was *)
+  trial_docs      : int list;
+  trial_chunks    : int;      (* per doc; 0: all *)
+  trial_at        : float;
+  trial_by        : string;
+}
+
+val insert_trial : t -> workspace_id -> by:string -> mode:string -> docs:int list -> chunks:int -> int
+val get_trial         : t -> int -> trial option
+val workspace_trials  : t -> workspace_id -> trial list   (* newest first *)
+val insert_trial_point : t -> trial:int -> doc_id:int -> chunk_idx:int -> poi -> int
+val get_trial_point   : t -> int -> (int * poi) option   (* (its trial, the point) *)
+val trial_points      : t -> int -> (int * int * int * poi) list   (* (id, doc id, chunk, point) *)
+val insert_trial_post : t -> trial:int -> point_id:int -> dweet -> unit
+val trial_posts       : t -> int -> (int * (string * string option)) list   (* point id -> (content, diagram) *)
+(* A trial's tasks: (waiting or running, failed). *)
+val trial_progress    : t -> int -> int * int
+(* A workspace's trials and all they made, but its [keep] newest. *)
+val delete_trials     : ?keep:int -> t -> workspace_id -> unit
+val clear_lab         : t -> workspace_id -> unit   (* its trials and draft: it has started *)
+(* Its docs whose text is in: (id, name, chunks). *)
+val docs_with_text    : t -> workspace_id -> (int * string * int) list
+
 (* --- Modes (storage only; what a mode is, and the built-in ones, are Mode's) --- *)
 val saved_modes        : t -> string list              (* the saved modes' JSON documents *)
 val workspace_mode     : t -> workspace_id -> string option   (* its mode's JSON; None: in setup *)

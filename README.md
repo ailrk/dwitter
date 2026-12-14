@@ -252,6 +252,14 @@ people and sums can be checked, shown under its posts, and indexed for
 grouping and sorting. A mode can also name phrases it won't have in a
 claim (Research rejects "this document", "the author", ...).
 
+Before starting, try modes in the **lab**, on the Mode tab: start a draft
+from any mode, change its instructions, fields and rejected phrases, and
+run a **trial** on a few of the workspace's documents (their first part,
+or all of them). A trial shows the points it found, with their fields,
+and the post written for each; nothing reaches the feed. Change the
+draft, try again, and start the workspace with it when it suits you. The
+lab is cleared when the workspace starts.
+
 A mode is plain JSON: `dwitter --export-mode research` prints one. It holds
 instructions only. dwitter adds what it depends on after them, so a mode
 can't break the pipeline: points come only from the document's text, the

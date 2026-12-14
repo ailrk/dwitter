@@ -1192,7 +1192,7 @@ let pipeline env ~port = [
       let reply, r = Eio.Promise.create () in
       Eio.Stream.add ctl.commands (make r);
       Eio.Promise.await reply in
-    let start workspace mode = ask (fun reply -> Start_workspace { workspace; mode; reply }) in
+    let start workspace mode = ask (fun reply -> Start_workspace { workspace; mode = `Library mode; reply }) in
     Eio.Switch.run (fun sw ->
       Eio.Fiber.first
         (fun () -> Pipeline.watch ~env ~sw ~cfg ~store ~on_dweet:ignore ~on_synthesis:ignore
@@ -1215,6 +1215,58 @@ let pipeline env ~port = [
       (List.exists (fun p -> Util.contains p "litigation team" && Util.contains p {|{"pois":|}) !prompts);
     check Alcotest.int "points" 2 (count "SELECT COUNT(*) FROM pois");
     check Alcotest.int "nothing failed" 0 (count "SELECT COUNT(*) FROM tasks WHERE status = 'failed'"));
+
+  case "the lab: a trial reads with the draft, its output kept apart; starting from the draft clears it" (fun () ->
+    let data_dir = temp_dir "dwitter-e2e" in
+    let docs = Filename.concat data_dir "docs" in
+    Sys.mkdir docs 0o755;
+    Out_channel.with_open_text (Filename.concat docs "fox.txt") (fun oc ->
+      output_string oc (repeat 40 "The quick brown fox jumps over the lazy dog. "));
+    let cfg = test_cfg ~port ~data_dir in
+    let store = Store.open_db cfg.db_path in
+    let source = match Source.of_spec ~env ~data_dir ("dir:" ^ docs ^ "?interval=1") with
+      | Ok s -> s | Error e -> Alcotest.fail e in
+    let ctl = { paused = ref false; commands = Eio.Stream.create 16;
+                llm_active_docs = ref []; llm_status = ref []; source_status = ref [] } in
+    let count sql = let n = ref 0 in
+      ignore (Sqlite3.exec_not_null_no_headers store.db sql ~cb:(fun r -> n := int_of_string r.(0))); !n in
+    let clock = Eio.Stdenv.clock env in
+    let rec wait n what f = if not (f ()) then
+        if n = 0 then Alcotest.fail ("timed out: " ^ what) else (Eio.Time.sleep clock 0.2; wait (n - 1) what f) in
+    let ask make =
+      let reply, r = Eio.Promise.create () in
+      Eio.Stream.add ctl.commands (make r);
+      Eio.Promise.await reply in
+    let trial docs = ask (fun reply -> Start_trial { workspace = default_workspace; by = "ann"; docs; chunks = 1; reply }) in
+    let lit = Option.get (Mode.find store "litigation") in
+    Eio.Switch.run (fun sw ->
+      Eio.Fiber.first
+        (fun () -> Pipeline.watch ~env ~sw ~cfg ~store ~on_dweet:ignore ~on_synthesis:ignore
+                     ~sources:[source] ~log_fn:ignore ctl)
+        (fun () ->
+          wait 150 "the text" (fun () -> Store.docs_with_text store default_workspace <> []);
+          let doc = match Store.docs_with_text store default_workspace with [ (id, _, _) ] -> id | _ -> Alcotest.fail "one doc" in
+          check Alcotest.bool "no draft yet: no trial" true (Result.is_error (trial [ doc ]));
+          Store.set_lab_draft store default_workspace ~by:"ann" (Yojson.Basic.to_string (Mode.to_json lit));
+          check Alcotest.bool "not its document" true (Result.is_error (trial [ doc + 100 ]));
+          let id = match trial [ doc ] with Ok id -> id | Error e -> Alcotest.fail e in
+          wait 150 "the trial's posts" (fun () ->
+            fst (Store.trial_progress store id) = 0 && List.length (Store.trial_posts store id) >= 2);
+          let points = Store.trial_points store id in
+          check Alcotest.int "its points" 2 (List.length points);
+          check Alcotest.bool "read by the draft: litigation's why" true
+            (List.for_all (fun (_, _, _, (p : poi)) -> List.mem_assoc "why" p.fields) points);
+          check Alcotest.int "nothing of the doc's own: no points" 0 (count "SELECT COUNT(*) FROM pois");
+          check Alcotest.int "no posts" 0 (count "SELECT COUNT(*) FROM dweets");
+          check Alcotest.int "the doc still waits" 1 (count "SELECT COUNT(*) FROM docs WHERE status = 'pending'");
+          check Alcotest.bool "started from the draft" true
+            (ask (fun reply -> Start_workspace { workspace = default_workspace; mode = `Draft; reply }) = Ok 1);
+          check Alcotest.int "the lab cleared" 0 (List.length (Store.workspace_trials store default_workspace));
+          check Alcotest.int "what trials left too" 0 (count "SELECT COUNT(*) FROM trial_points");
+          check Alcotest.bool "a started workspace runs no trials" true (Result.is_error (trial [ doc ]));
+          wait 150 "its own posts" (fun () -> count "SELECT COUNT(*) FROM dweets" >= 2)));
+    check Alcotest.(option string) "its mode: the draft" (Some "litigation")
+      (Option.map (fun (m : Mode.t) -> m.id) (Mode.of_workspace store default_workspace)));
 
   case "a text too short to use fails, saying so" (fun () ->
     let data_dir = temp_dir "dwitter-e2e" in

@@ -437,6 +437,63 @@ let synthesize (j : job) poi_id =
            j.log "synthesize" (Printf.sprintf "poi %d — not enough source POIs (%d), skipping" poi_id (List.length sources))
        | sources -> synthesize_from sources)
 
+(* --- The lab: a mode tried, its output kept apart --- *)
+
+(* The trial's mode, or None: the trial is gone (deleted, or its workspace
+   started), and its task has nothing left to do. *)
+let trial_mode (j : job) trial =
+  Store.get_trial j.s.store trial
+  |> Option.map (fun (t : Store.trial) ->
+         match Mode.of_string t.trial_mode with
+         | Ok m -> m
+         | Error e -> failwith ("the trial's mode doesn't read: " ^ e))
+
+let trial_compile (j : job) ~trial ~chunk_idx =
+  match trial_mode j trial with
+  | None -> j.log "trial" (Printf.sprintf "trial %d is gone" trial)
+  | Some m ->
+      let store = j.s.store in
+      let full_text, chunks, _ =
+        match doc_text_chunks j.s ~doc_id:j.doc_id j.doc.hash with
+        | Some found -> found
+        | None -> failwith (Printf.sprintf "no text for doc %s" j.doc.file_name)
+      in
+      let chunk =
+        match List.nth_opt chunks chunk_idx with
+        | Some chunk -> chunk
+        | None -> failwith (Printf.sprintf "chunk %d out of range (have %d)" chunk_idx (List.length chunks))
+      in
+      let add (p : poi) =
+        let point_id = Store.insert_trial_point store ~trial ~doc_id:j.doc_id ~chunk_idx p in
+        enqueue store j.s.queue j.doc j.doc_id (Task.TrialPost { trial_id = trial; point_id })
+      in
+      let run backend =
+        let lang = resolve_lang j.cfg (Generate.detect_lang full_text) in
+        let pois =
+          fail_with
+            (Generate.compile_chunk ~env:j.env ~cfg:j.cfg ~backend ~instructions:m.instructions.compile ~fields:m.fields
+               ~reject:m.reject ~corrections:[] ~lang chunk)
+        in
+        j.log "trial" (Printf.sprintf "trial %d, chunk %d → %d points" trial (chunk_idx + 1) (List.length pois));
+        List.iter add pois
+      in
+      j.with_llm run
+
+let trial_post (j : job) ~trial ~point_id =
+  match trial_mode j trial, Store.get_trial_point j.s.store point_id with
+  | Some m, Some (_, poi) ->
+      let run backend =
+        let lang = resolve_lang j.cfg (Store.get_doc_lang j.s.store j.doc_id) in
+        let post =
+          fail_with
+            (Generate.generate_dweet ~env:j.env ~cfg:j.cfg ~backend ~instructions:m.instructions.post ~fields:m.fields
+               ~source_doc:j.doc.file_name ~lang poi)
+        in
+        Store.insert_trial_post j.s.store ~trial ~point_id post
+      in
+      j.with_llm run
+  | _ -> j.log "trial" (Printf.sprintf "trial %d is gone" trial)
+
 let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
   let with_llm f =
     match slot with
@@ -460,6 +517,8 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
   | Task.CompileChunk { chunk_idx } -> compile job chunk_idx
   | Task.GenerateDweet { poi_id } -> generate job poi_id
   | Task.Synthesize { poi_id } -> synthesize job poi_id
+  | Task.TrialCompile { trial_id; chunk_idx } -> trial_compile job ~trial:trial_id ~chunk_idx
+  | Task.TrialPost { trial_id; point_id } -> trial_post job ~trial:trial_id ~point_id
 
 (* --- Worker fiber: pop -> execute -> mark done -> check completion --- *)
 
@@ -480,7 +539,7 @@ let enqueue_repass (s : state) (doc : doc) doc_id =
    - dead-lettered tasks  -> 'failed'; wait for a manual retry
    - pass found no new POIs -> 'done'; the doc has converged
    - otherwise             -> start another pass *)
-let check_doc_complete (s : state) (task : Task.t) =
+let doc_complete (s : state) (task : Task.t) =
   let store = s.store in
   let doc_id = task.doc_id in
   let finish status message =
@@ -507,6 +566,11 @@ let check_doc_complete (s : state) (task : Task.t) =
       Store.set_doc_boost store doc_id Boost.Normal;
       next_step ()
     end)
+
+(* After a task: its doc's next step, unless it was a trial's (Task.is_trial),
+   which makes nothing of the doc's own. *)
+let check_doc_complete (s : state) (task : Task.t) =
+  if not (Task.is_trial task.kind) then doc_complete s task
 
 (* Backoff after failure n (1-based): 30s, 5 min, 30 min. Long enough to ride
    out transient trouble (a model loading, a briefly overloaded server), short
@@ -910,8 +974,16 @@ let recompile_flagged (a : admin) =
 let start_workspace (a : admin) ~workspace mode =
   let s = a.a_state in
   let ( let* ) = Result.bind in
-  let* m = Option.to_result ~none:("no mode " ^ mode) (Mode.find s.store mode) in
+  let* m =
+    match mode with
+    | `Library id -> Option.to_result ~none:("no mode " ^ id) (Mode.find s.store id)
+    | `Draft ->
+        let* doc = Option.to_result ~none:"the lab has no draft" (Store.lab_draft s.store workspace) in
+        Mode.of_string doc
+  in
   let* () = Mode.start s.store workspace m in
+  (* the lab is done with: what trials left goes *)
+  Store.clear_lab s.store workspace;
   let read (doc_id, w, _, _) =
     w = workspace
     && (match Store.get_doc_by_id s.store doc_id with
@@ -923,6 +995,42 @@ let start_workspace (a : admin) ~workspace mode =
   let queued = List.length (List.filter read (Store.live_docs s.store)) in
   admin_log a "workspace" (Printf.sprintf "started in %s mode: %d documents to read" m.name queued);
   Ok queued
+
+(* The workspace's lab draft tried on [docs]: their first [chunks] chunks
+   each (0: all), read as the draft says, posts written for the points
+   found; nothing reaches the feed.  Only for a workspace in setup, and docs
+   of its own whose text is in.  The last 5 trials are kept.  -> the trial. *)
+let max_trial_docs = 10
+
+let start_trial (a : admin) ~workspace ~by ~docs ~chunks =
+  let s = a.a_state in
+  let ( let* ) = Result.bind in
+  let* () = if Store.workspace_mode s.store workspace = None then Ok () else Error "the workspace has started: its mode is fixed" in
+  let* doc = Option.to_result ~none:"the lab has no draft yet" (Store.lab_draft s.store workspace) in
+  let* _ = Mode.of_string doc in
+  let readable = Store.docs_with_text s.store workspace in
+  let docs = List.sort_uniq compare docs in
+  let* () =
+    if docs = [] then Error "choose the documents to try it on"
+    else if List.length docs > max_trial_docs then Error (Printf.sprintf "at most %d documents a trial" max_trial_docs)
+    else if chunks < 0 then Error "chunks: 0 (all) or more"
+    else
+      match List.find_opt (fun d -> not (List.exists (fun (id, _, _) -> id = d) readable)) docs with
+      | Some d -> Error (Printf.sprintf "document %d isn't this workspace's, or its text isn't in yet" d)
+      | None -> Ok ()
+  in
+  let trial = Store.insert_trial s.store workspace ~by ~mode:doc ~docs ~chunks in
+  let queue (id, _, total) =
+    if List.mem id docs then
+      Store.get_doc_by_id s.store id
+      |> Option.iter (fun d ->
+             let n = if chunks = 0 then total else min chunks total in
+             enqueue_many s.store s.queue d id (List.init n (fun chunk_idx -> Task.TrialCompile { trial_id = trial; chunk_idx })))
+  in
+  List.iter queue readable;
+  Store.delete_trials ~keep:5 s.store workspace;
+  admin_log a "lab" (Printf.sprintf "trial %d: %d documents" trial (List.length docs));
+  Ok trial
 
 let retry_failed (a : admin) doc_id =
   let s = a.a_state in
@@ -948,6 +1056,8 @@ let handle_command ~sw (a : admin) (command : Types.command) =
   | Types.Delete_workspace { workspace; reply } -> Eio.Promise.resolve reply (delete_workspace a workspace)
   | Types.Restore_workspace { workspace; reply } -> Eio.Promise.resolve reply (restore_workspace a workspace)
   | Types.Start_workspace { workspace; mode; reply } -> Eio.Promise.resolve reply (start_workspace a ~workspace mode)
+  | Types.Start_trial { workspace; by; docs; chunks; reply } ->
+      Eio.Promise.resolve reply (start_trial a ~workspace ~by ~docs ~chunks)
 
 let commander ~sw (a : admin) (ctl : Types.pipeline_control) () =
   let handle command =

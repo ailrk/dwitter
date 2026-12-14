@@ -8,6 +8,9 @@ open Types
    [log_fn] (the admin UI's log). *)
 val log : log_fn:(log_entry -> unit) -> string -> string -> string -> unit
 
+(* The most documents one trial in the lab may take. *)
+val max_trial_docs : int
+
 (* Run the pipeline until cancelled: watch [sources], resume the stored
    queue, run tasks, handle admin commands from [ctl]. *)
 val watch :

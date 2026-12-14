@@ -187,6 +187,45 @@ let schema = {|
   );
   CREATE INDEX IF NOT EXISTS poi_values_key ON poi_values (field, key);
   CREATE INDEX IF NOT EXISTS poi_values_poi ON poi_values (poi_id);
+  -- The lab: a workspace in setup tries a mode on some of its documents.
+  -- A trial's output stays in these tables, never reaching the feed, and
+  -- goes when the workspace starts (Lab).  A lab draft is the mode being
+  -- worked on, one per workspace.
+  CREATE TABLE IF NOT EXISTS lab_drafts (
+    workspace_id INTEGER PRIMARY KEY,
+    mode         TEXT NOT NULL,   -- a mode's JSON
+    updated_at   REAL NOT NULL,
+    updated_by   TEXT NOT NULL DEFAULT ''
+  );
+  CREATE TABLE IF NOT EXISTS trials (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_id INTEGER NOT NULL,
+    mode         TEXT    NOT NULL,   -- the mode tried, as it was
+    docs         TEXT    NOT NULL,   -- JSON: the doc ids tried
+    chunks       INTEGER NOT NULL,   -- per doc; 0: all of it
+    created_at   REAL    NOT NULL,
+    created_by   TEXT    NOT NULL DEFAULT ''
+  );
+  CREATE TABLE IF NOT EXISTS trial_points (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    trial_id   INTEGER NOT NULL,
+    doc_id     INTEGER NOT NULL,
+    chunk_idx  INTEGER NOT NULL,
+    fact       TEXT    NOT NULL,
+    tags       TEXT    NOT NULL,
+    fields     TEXT    NOT NULL DEFAULT '{}',
+    created_at REAL    NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS trial_points_trial ON trial_points (trial_id);
+  CREATE TABLE IF NOT EXISTS trial_posts (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    trial_id   INTEGER NOT NULL,
+    point_id   INTEGER NOT NULL UNIQUE,
+    content    TEXT    NOT NULL,
+    tags       TEXT    NOT NULL,
+    diagram    TEXT,
+    created_at REAL    NOT NULL
+  );
   -- Modes saved in this instance (the built-in ones are dwitter's own):
   -- each a mode's JSON document (Mode).
   CREATE TABLE IF NOT EXISTS modes (
@@ -379,6 +418,16 @@ let with_transaction store f =
       raise e
   | result -> commit result
 
+(* A list of ids (points, docs) as JSON, and back. *)
+let pois_to_json ids = Yojson.Basic.to_string (`List (List.map (fun i -> `Int i) ids))
+
+let pois_of_json s =
+  try
+    Yojson.Basic.from_string s
+    |> Yojson.Basic.Util.to_list
+    |> List.map Yojson.Basic.Util.to_int
+  with _ -> []
+
 let tags_to_json tags = Yojson.Basic.to_string (`List (List.map (fun s -> `String s) tags))
 
 let tags_of_json s =
@@ -518,12 +567,16 @@ let next_chunk_idx store doc_id =
 let any_task_exists store doc_id =
   exists store "SELECT 1 FROM tasks WHERE doc_id = ? LIMIT 1" ~args:[Int doc_id]
 
+(* A doc's own work: every task but a trial's, which never decides the
+   doc's state (Task.is_trial). *)
+let doc_work = Printf.sprintf "kind NOT IN ('%s', '%s')" Task.Name.trial_compile Task.Name.trial_post
+
 let failed_task_count store doc_id =
-  count store "SELECT COUNT(*) FROM tasks WHERE doc_id = ? AND status = 'failed'"
+  count store ("SELECT COUNT(*) FROM tasks WHERE doc_id = ? AND status = 'failed' AND " ^ doc_work)
     ~args:[Int doc_id]
 
 let pending_task_count store doc_id =
-  count store "SELECT COUNT(*) FROM tasks WHERE doc_id = ? AND status IN ('pending','running')"
+  count store ("SELECT COUNT(*) FROM tasks WHERE doc_id = ? AND status IN ('pending','running') AND " ^ doc_work)
     ~args:[Int doc_id]
 
 (* Stored tasks matching [where], with their docs, as queue entries.  A row
@@ -698,7 +751,19 @@ let purge_workspace store w =
     delete_unused_texts store "SELECT hash FROM purge";
     List.iter (fun table ->
       exec store (Printf.sprintf "DELETE FROM %s WHERE workspace_id = ?" table) ~args:[ws w])
-      ["source_entries"; "sources"; "memberships"; "invites"];
+      ["source_entries"; "sources"; "memberships"; "invites"; "lab_drafts"];
+    (* its lab: trials, all they made, their tasks *)
+    exec store
+      (Printf.sprintf
+         {|DELETE FROM tasks WHERE kind IN ('%s', '%s')
+             AND CAST(json_extract(payload, '$.trial_id') AS INTEGER) IN (SELECT id FROM trials WHERE workspace_id = ?)|}
+         Task.Name.trial_compile Task.Name.trial_post)
+      ~args:[ws w];
+    List.iter (fun table ->
+      exec store (Printf.sprintf "DELETE FROM %s WHERE trial_id IN (SELECT id FROM trials WHERE workspace_id = ?)" table)
+        ~args:[ws w])
+      ["trial_posts"; "trial_points"];
+    exec store "DELETE FROM trials WHERE workspace_id = ?" ~args:[ws w];
     exec store "DELETE FROM workspaces WHERE id = ?" ~args:[ws w])
 
 (* --- Modes ---
@@ -1225,14 +1290,15 @@ let revive_doc store doc_id =
     exec store "UPDATE tasks SET status = 'pending', updated_at = unixepoch() WHERE doc_id = ? AND status = 'cancelled'"
       ~args:[ Int doc_id ];
     exec store
-      {|UPDATE docs SET status = CASE
-          WHEN EXISTS (SELECT 1 FROM tasks WHERE doc_id = ?1 AND status IN ('pending','running'))
-            THEN 'processing'
-          WHEN EXISTS (SELECT 1 FROM tasks WHERE doc_id = ?1 AND status = 'failed')
-            THEN 'failed'
-          ELSE 'done' END,
-        removed_at = NULL
-        WHERE id = ?1|}
+      (Str.global_replace (Str.regexp_string "@DOC_WORK@") doc_work
+         {|UPDATE docs SET status = CASE
+             WHEN EXISTS (SELECT 1 FROM tasks WHERE doc_id = ?1 AND status IN ('pending','running') AND @DOC_WORK@)
+               THEN 'processing'
+             WHEN EXISTS (SELECT 1 FROM tasks WHERE doc_id = ?1 AND status = 'failed' AND @DOC_WORK@)
+               THEN 'failed'
+             ELSE 'done' END,
+           removed_at = NULL
+           WHERE id = ?1|})
       ~args:[ Int doc_id ];
     tasks
   in
@@ -1417,16 +1483,132 @@ let find_same_doc_companions store poi_id ~limit =
                ABS(p2.chunk_idx - p.chunk_idx) ASC, p2.id ASC
       LIMIT ?|} ~args:[Int poi_id; Int limit] (fun s -> int_col s 0)
 
+(* --- The lab ---
+   Only storage: what a trial does is Lab's and the pipeline's. *)
+
+let lab_draft store w =
+  query_one store "SELECT mode FROM lab_drafts WHERE workspace_id = ?" ~args:[ ws w ] (fun s -> text_col s 0)
+
+let set_lab_draft store w ~by doc =
+  exec store
+    {|INSERT INTO lab_drafts (workspace_id, mode, updated_at, updated_by) VALUES (?,?,?,?)
+      ON CONFLICT (workspace_id) DO UPDATE SET mode = excluded.mode, updated_at = excluded.updated_at,
+                                               updated_by = excluded.updated_by|}
+    ~args:[ ws w; Text doc; Float (Unix.gettimeofday ()); Text by ]
+
+type trial = {
+  trial_id        : int;
+  trial_workspace : workspace_id;
+  trial_mode      : string;   (* the mode's JSON *)
+  trial_docs      : int list;
+  trial_chunks    : int;      (* per doc; 0: all *)
+  trial_at        : float;
+  trial_by        : string;
+}
+
+let trial_cols = "id, workspace_id, mode, docs, chunks, created_at, created_by"
+let trial_of s =
+  { trial_id        = int_col s 0
+  ; trial_workspace = WorkspaceId (int_col s 1)
+  ; trial_mode      = text_col s 2
+  ; trial_docs      = pois_of_json (text_col s 3)
+  ; trial_chunks    = int_col s 4
+  ; trial_at        = float_col s 5
+  ; trial_by        = text_col s 6
+  }
+
+let insert_trial store w ~by ~mode ~docs ~chunks =
+  exec store
+    "INSERT INTO trials (workspace_id, mode, docs, chunks, created_at, created_by) VALUES (?,?,?,?,?,?)"
+    ~args:[ ws w; Text mode; Text (pois_to_json docs); Int chunks; Float (Unix.gettimeofday ()); Text by ];
+  last_id store
+
+let get_trial store id =
+  query_one store ("SELECT " ^ trial_cols ^ " FROM trials WHERE id = ?") ~args:[ Int id ] trial_of
+
+let workspace_trials store w =
+  query store ("SELECT " ^ trial_cols ^ " FROM trials WHERE workspace_id = ? ORDER BY id DESC") ~args:[ ws w ] trial_of
+
+let insert_trial_point store ~trial ~doc_id ~chunk_idx (p : poi) =
+  exec store
+    "INSERT INTO trial_points (trial_id, doc_id, chunk_idx, fact, tags, fields, created_at) VALUES (?,?,?,?,?,?,?)"
+    ~args:
+      [ Int trial
+      ; Int doc_id
+      ; Int chunk_idx
+      ; Text p.fact
+      ; Text (tags_to_json p.tags)
+      ; Text (fields_json p)
+      ; Float (Unix.gettimeofday ())
+      ];
+  last_id store
+
+(* (trial, its point) *)
+let get_trial_point store id =
+  query_one store "SELECT trial_id, fact, tags, fields FROM trial_points WHERE id = ?" ~args:[ Int id ]
+    (fun s -> (int_col s 0, poi_of_cols s 1))
+
+(* (id, doc id, chunk, the point), in the order found *)
+let trial_points store trial =
+  query store "SELECT id, doc_id, chunk_idx, fact, tags, fields FROM trial_points WHERE trial_id = ? ORDER BY doc_id, chunk_idx, id"
+    ~args:[ Int trial ] (fun s -> (int_col s 0, int_col s 1, int_col s 2, poi_of_cols s 3))
+
+let insert_trial_post store ~trial ~point_id (d : dweet) =
+  exec store
+    {|INSERT OR IGNORE INTO trial_posts (trial_id, point_id, content, tags, diagram, created_at)
+      VALUES (?,?,?,?,?,?)|}
+    ~args:[ Int trial; Int point_id; Text d.content; Text (tags_to_json d.tags); text_opt d.diagram; Float d.created_at ]
+
+(* point id -> (content, diagram) *)
+let trial_posts store trial =
+  query store "SELECT point_id, content, diagram FROM trial_posts WHERE trial_id = ?" ~args:[ Int trial ]
+    (fun s -> (int_col s 0, (text_col s 1, text_opt_col s 2)))
+
+(* A trial's tasks by state: (waiting or running, failed). *)
+let trial_progress store trial =
+  query_one store
+    (Printf.sprintf
+       {|SELECT COALESCE(SUM(status IN ('pending', 'running')), 0), COALESCE(SUM(status = 'failed'), 0)
+         FROM tasks WHERE kind IN ('%s', '%s') AND CAST(json_extract(payload, '$.trial_id') AS INTEGER) = ?|}
+       Task.Name.trial_compile Task.Name.trial_post)
+    ~args:[ Int trial ] (fun s -> (int_col s 0, int_col s 1))
+  |> Option.value ~default:(0, 0)
+
+(* A workspace's trials and all they left, but its [keep] newest; their
+   tasks not yet done go too (one already queued finds its trial gone and
+   does nothing). *)
+let delete_trials ?(keep = 0) store w =
+  with_transaction store (fun () ->
+    exec store "CREATE TEMP TABLE IF NOT EXISTS gone_trials (id INTEGER PRIMARY KEY)";
+    exec store "DELETE FROM gone_trials";
+    exec store "INSERT INTO gone_trials SELECT id FROM trials WHERE workspace_id = ? ORDER BY id DESC LIMIT -1 OFFSET ?"
+      ~args:[ ws w; Int keep ];
+    exec store
+      (Printf.sprintf
+         {|DELETE FROM tasks WHERE kind IN ('%s', '%s') AND status <> 'done'
+             AND CAST(json_extract(payload, '$.trial_id') AS INTEGER) IN (SELECT id FROM gone_trials)|}
+         Task.Name.trial_compile Task.Name.trial_post);
+    List.iter (fun table ->
+      exec store (Printf.sprintf "DELETE FROM %s WHERE trial_id IN (SELECT id FROM gone_trials)" table))
+      [ "trial_posts"; "trial_points" ];
+    exec store "DELETE FROM trials WHERE id IN (SELECT id FROM gone_trials)")
+
+(* Its lab cleared: the workspace has started. *)
+let clear_lab store w =
+  delete_trials store w;
+  exec store "DELETE FROM lab_drafts WHERE workspace_id = ?" ~args:[ ws w ]
+
+(* A workspace's docs whose text is in, for a trial: (id, name, how many
+   chunks).  Counted from the text's length, not by reading it. *)
+let docs_with_text store w =
+  query store
+    {|SELECT d.id, d.file_name, length(CAST(x.text AS BLOB)) FROM docs d JOIN doc_texts x ON x.doc_hash = d.hash
+      WHERE d.workspace_id = ? AND d.status <> 'removed' ORDER BY d.file_name COLLATE NOCASE|}
+    ~args:[ ws w ] (fun s -> (int_col s 0, text_col s 1, Generate.chunk_count (int_col s 2)))
+
 (* --- Syntheses --- *)
 
-let pois_to_json ids = Yojson.Basic.to_string (`List (List.map (fun i -> `Int i) ids))
 
-let pois_of_json s =
-  try
-    Yojson.Basic.from_string s
-    |> Yojson.Basic.Util.to_list
-    |> List.map Yojson.Basic.Util.to_int
-  with _ -> []
 
 let insert_item_tags store item_type item_id tags =
   let insert tag =
@@ -2070,7 +2252,7 @@ let get_pipeline_status store =
           SUM(CASE WHEN status='failed'  THEN 1 ELSE 0 END) AS failed,
           MAX(updated_at) AS updated_at,
           MIN(CASE WHEN status='failed' THEN error END) AS error
-        FROM tasks GROUP BY doc_id
+        FROM tasks WHERE @DOC_WORK@ GROUP BY doc_id
       ),
       active_kind AS MATERIALIZED (
         SELECT doc_id, kind FROM (
@@ -2080,20 +2262,20 @@ let get_pipeline_status store =
                 CASE status WHEN 'running' THEN 0 ELSE 1 END,
                 @STAGE_CASE@, id
             ) AS rn
-          FROM tasks WHERE status IN ('pending','running')
+          FROM tasks WHERE status IN ('pending','running') AND @DOC_WORK@
         ) WHERE rn = 1
       ),
       priority_agg AS MATERIALIZED (
         SELECT doc_id,
           MIN(@DISPLAY_CASE@) AS queue_priority
-        FROM tasks WHERE status IN ('pending','running') GROUP BY doc_id
+        FROM tasks WHERE status IN ('pending','running') AND @DOC_WORK@ GROUP BY doc_id
       ),
       pending_kinds AS MATERIALIZED (
         SELECT doc_id,
           '[' || GROUP_CONCAT(json_object('k', kind, 'n', cnt)) || ']' AS pending_kinds
         FROM (
           SELECT doc_id, kind, COUNT(*) AS cnt FROM tasks
-          WHERE status IN ('pending','running') GROUP BY doc_id, kind
+          WHERE status IN ('pending','running') AND @DOC_WORK@ GROUP BY doc_id, kind
         ) GROUP BY doc_id
       ),
       poi_counts AS MATERIALIZED (
@@ -2134,7 +2316,8 @@ let get_pipeline_status store =
     |> Str.global_replace (Str.regexp_string "@STAGE_CASE@")
          (Task.sql_case ~column:"kind" ~default:7 Task.stage_priority)
     |> Str.global_replace (Str.regexp_string "@DISPLAY_CASE@")
-         (Task.sql_case ~column:"kind" ~default:2 Task.display_priority) in
+         (Task.sql_case ~column:"kind" ~default:2 Task.display_priority)
+    |> Str.global_replace (Str.regexp_string "@DOC_WORK@") doc_work in
   let pending_kind json =
     let open Yojson.Basic.Util in
     try Some (json |> member "k" |> to_string, json |> member "n" |> to_int) with _ -> None

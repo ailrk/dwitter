@@ -265,10 +265,12 @@ let of_json json =
 
 (* --- The library and workspaces --- *)
 
-let parse doc =
+let of_string doc =
   match Yojson.Basic.from_string doc with
   | json -> of_json json
   | exception Yojson.Json_error e -> Error e
+
+let parse = of_string
 
 let library store =
   let saved =

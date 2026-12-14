@@ -83,6 +83,10 @@ let chunk_text s =
   let rec from i chunks = if i >= n then List.rev chunks else from (i + step) (chunk_at i :: chunks) in
   if n <= max_chars then [ s ] else from 0 []
 
+(* How many chunks [chunk_text] makes of [n] bytes (give or take the
+   UTF-8 adjustment, which never changes the count). *)
+let chunk_count n = if n <= max_chars then 1 else (n + step - 1) / step
+
 (* The leading chunks of [s] that end before its end.  Any text that starts
    with [s] has these same chunks at the same indices: both ends of chunk i
    depend only on bytes before i * step + max_chars. *)

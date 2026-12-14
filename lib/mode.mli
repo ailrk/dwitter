@@ -37,6 +37,7 @@ val max_chars : int   (* per instruction *)
 val to_json : t -> Yojson.Basic.t
 (* A mode from its JSON, checked: the format, the id, every field. *)
 val of_json : Yojson.Basic.t -> (t, string) result
+val of_string : string -> (t, string) result   (* a mode's JSON text *)
 
 (* The built-in modes: research (dwitter's own), litigation, due diligence,
    contract review, accounting. *)

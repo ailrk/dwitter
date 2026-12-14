@@ -46,8 +46,10 @@ let reads ~has_text : Task.kind -> resource list = function
                            (* renders its page from the PDF; its completion
                               check reads every page text *)
   | Task.CompileChunk _
-  | Task.Synthesize _   -> if has_text then [] else [Page_texts]   (* the text so far *)
-  | Task.GenerateDweet _ -> []                        (* only its POI *)
+  | Task.Synthesize _
+  | Task.TrialCompile _ -> if has_text then [] else [Page_texts]   (* the text so far *)
+  | Task.GenerateDweet _
+  | Task.TrialPost _    -> []                        (* only its POI *)
 
 type strength = Weak | Strong   (* ordered: Weak < Strong *)
 

@@ -798,7 +798,8 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
 .toolbar .src-input[type=search] { flex: 1 1 200px; }
 .toolbar select.src-input { flex: 0 0 auto; }
-.toolbar .check { font: 13px var(--sans); color: var(--muted); display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+/* a checkbox and its words, anywhere */
+.check { font: 13px var(--sans); color: var(--muted); display: inline-flex; align-items: center; gap: 6px; cursor: pointer; white-space: nowrap; }
 
 /* ---- Logs ---- */
 
@@ -1103,6 +1104,62 @@ select.src-input, .pipeline-ctrl-group select {
 .mode-field-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .mode-field-label { font-weight: 600; color: var(--ink); }
 .mode-field-about { margin-top: 2px; color: var(--muted); }
+
+/* ---- The lab ---- */
+.lab-empty { font: 13.5px/1.55 var(--sans); color: var(--ink-2); }
+.lab-draft { display: flex; flex-direction: column; gap: 12px; margin-bottom: 12px; border-color: var(--info); }
+.lab-draft-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px 16px; align-items: flex-start; }
+.lab-draft-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.lab-tab { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.lab-about { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
+.lab-ins { min-height: 260px; }
+.lab-fields { display: flex; flex-direction: column; gap: 10px; }
+.lab-field {
+  display: grid; grid-template-columns: 1fr 1fr 1.2fr auto auto; gap: 6px 8px; align-items: center;
+  padding: 10px; border: 1px solid var(--line-soft); border-radius: var(--radius); background: var(--paper-2);
+}
+.lab-field .lab-field-about { grid-column: 1 / -1; }
+.lab-try { display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
+.lab-try-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.lab-try-head .src-input { flex: 0 1 260px; }
+.lab-docs { max-height: 260px; overflow-y: auto; border: 1px solid var(--line-soft); border-radius: var(--radius); }
+.lab-try-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.lab-try-actions .edit-state { margin-right: auto; }
+.lab-trials-head { margin-top: 6px; }
+.lab-trial { width: 100%; text-align: left; border: none; background: none; cursor: pointer; font: inherit; }
+.lab-trial.chosen { background: var(--info-bg); }
+.lab-results-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; margin: 18px 0 8px; }
+.lab-doc-name { font: 600 13px var(--sans); color: var(--muted); margin: 14px 0 6px; }
+.lab-points { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; }
+.lab-point { display: flex; flex-direction: column; gap: 6px; }
+.lab-fact { font: 15px/1.5 var(--serif); color: var(--ink); }
+.lab-prose { font: 13px/1.5 var(--sans); color: var(--ink-2); }
+.lab-tags { font: 12px var(--sans); color: var(--faint); }
+.lab-post summary { cursor: pointer; font: 12.5px var(--sans); color: var(--muted); }
+.lab-post .dweet-content { margin-top: 8px; font-size: 14.5px; }
+@media (max-width: 720px) {
+  .lab-field { grid-template-columns: 1fr 1fr; }
+  .lab-field select { grid-column: 1 / -1; }
+  .lab-points { grid-template-columns: 1fr; }
+}
+
+/* editing and picking, shared by the lab's parts */
+.edit-text {
+  width: 100%; min-height: 170px; resize: vertical;
+  padding: 10px 12px; border: 1px solid var(--line-ctrl); border-radius: var(--radius);
+  background: var(--field); color: var(--ink); font: 13.5px/1.6 var(--sans);
+}
+.edit-text:focus { outline: none; border-color: var(--info); box-shadow: var(--ring); }
+.edit-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.edit-state { margin-right: auto; font: 12.5px var(--sans); color: var(--muted); }
+.pick-row { cursor: pointer; }
+.pick-row input { flex: 0 0 auto; width: 16px; height: 16px; }
+.mode-by { font-family: var(--sans); }
+@media (max-width: 720px) {
+  .edit-text { font-size: 14px; }
+  .edit-actions .src-btn { flex: 1 1 auto; }
+  .edit-state { flex: 1 1 100%; }
+}
 </style>
 </head>
 <body>
@@ -1358,6 +1415,7 @@ select.src-input, .pipeline-ctrl-group select {
       </div>
     </div>
     <div class="block"><div id="mode-current"></div></div>
+    <div id="mode-lab" class="block" hidden></div>
     <div class="block">
       <div class="block-head"><div id="mode-library-head" class="stats-heading">All modes</div></div>
       <div id="mode-library" class="mode-grid" data-skeleton="cards"></div>
@@ -2535,6 +2593,8 @@ async function loadMode() {
     return;
   }
   renderMode();
+  if (!modeData.mode && accessHere() === 'manager') loadLab();
+  else document.getElementById('mode-lab').hidden = true;
 }
 
 // ---- A mode, read in a panel: who made it, and its three instructions ----
@@ -2641,7 +2701,7 @@ function renderMode() {
     <div class="card mode-setup">
       <div class="mode-setup-title">Not started</div>
       <p>${esc(wsName(workspace))} watches its sources and reads their text, but makes no points and no posts until it has a mode.
-         ${manage ? 'Choose one below. <b>A mode can\'t be changed once the workspace starts</b>, so read its instructions first.'
+         ${manage ? 'Try modes in the lab first: see the points and posts one makes from a few of your documents, change it until it suits you, then start. <b>A mode can\'t be changed once the workspace starts.</b>'
                   : 'Its managers choose one.'}</p>
     </div>`;
   document.getElementById('mode-library-head').textContent = mode ? 'All modes' : 'Choose a mode';
@@ -2656,10 +2716,327 @@ function renderMode() {
       <div class="mode-by">by ${esc(m.author)} · version ${esc(m.version)} · ${m.fields.length ? m.fields.map(f => esc(f.label)).join(', ') : 'no fields'}</div>
       <div class="mode-card-actions">
         <button class="src-btn" onclick="openModePanel('${m.id}', this)">View</button>
-        ${!mode && manage ? `<button class="src-btn primary mode-start" onclick="startWorkspace('${m.id}')">Start with ${esc(m.name)}</button>` : ''}
+        ${!mode && manage ? `<button class="src-btn" onclick="tryInLab('${m.id}')">Try in the lab</button>
+        <button class="src-btn primary mode-start" onclick="startWorkspace('${m.id}')">Start with ${esc(m.name)}</button>` : ''}
       </div>
     </div>`).join('');
 }
+
+// ---- The lab: a mode tried on a few documents, changed, tried again ----
+
+let labData = null;        // /api/lab
+let labTrial = null;       // /api/lab/trial: the trial shown
+let labEdit = null;        // the draft as being edited, not yet saved
+let labTab = 'about';
+let labPoll = null;
+const labPicked = new Set();
+
+async function loadLab() {
+  try {
+    const res = await fetch(withWs('/api/lab'));
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed');
+    labData = data;
+  } catch (e) { toast(e.message || "Couldn't load the lab", 'error'); return; }
+  // a choice of documents no longer there is dropped
+  [...labPicked].forEach(id => { if (!labData.docs.some(d => d.id === id)) labPicked.delete(id); });
+  if (labTrial && !labData.trials.some(t => t.id === labTrial.id)) labTrial = null;
+  if (!labTrial && labData.trials.length) await loadTrial(labData.trials[0].id);
+  renderLab();
+}
+
+const labDirty = () => !!labEdit && JSON.stringify(labEdit) !== JSON.stringify(labData.draft);
+
+function renderLab() {
+  const box = document.getElementById('mode-lab');
+  box.hidden = false;
+  const d = labData.draft;
+  box.innerHTML = `
+    <div class="block-head"><div class="stats-heading">Lab</div></div>
+    ${!d ? `<div class="card lab-empty">
+        <b>Nothing in the lab yet.</b> Pick a mode below and choose <b>Try in the lab</b>: you can change its instructions
+        and fields, try it on a few documents, and see the points and posts it makes. Nothing is published.
+      </div>` : `
+    <div class="card lab-draft">
+      <div class="lab-draft-head">
+        <div>
+          <div class="mode-card-head"><span class="mode-name">${esc(d.name)}</span><span class="badge info">draft</span></div>
+          <div class="mode-by">${esc(d.about)}</div>
+          <div class="mode-by">fields: ${d.fields.length ? d.fields.map(f => esc(f.label)).join(', ') : 'none'}</div>
+        </div>
+        <div class="lab-draft-actions">
+          <button class="src-btn" onclick="toggleLabEditor()">${labEdit ? 'Close the editor' : 'Edit'}</button>
+          <button id="lab-start" class="src-btn primary" onclick="startFromDraft()">Start with this draft</button>
+        </div>
+      </div>
+      <div id="lab-editor"></div>
+    </div>
+    <div class="card lab-try">
+      <div class="lab-try-head">
+        <div class="stats-heading">Try it</div>
+        <input id="lab-doc-filter" class="src-input" type="search" placeholder="Filter documents…" aria-label="Filter documents" oninput="renderLabDocs()">
+      </div>
+      <div id="lab-docs" class="lab-docs"></div>
+      <div class="lab-try-actions">
+        <label class="pipeline-ctrl-group">Of each
+          <select id="lab-chunks">
+            <option value="1">the first part</option><option value="2">the first 2 parts</option>
+            <option value="3">the first 3 parts</option><option value="0">all of it</option>
+          </select>
+        </label>
+        <span id="lab-try-hint" class="edit-state"></span>
+        <button id="lab-run" class="src-btn primary" onclick="runTrial()">Run trial</button>
+      </div>
+    </div>
+    ${labData.trials.length ? `
+    <div class="block-head lab-trials-head"><div class="stats-heading">Trials</div></div>
+    <div class="row-list">${labData.trials.map(trialRow).join('')}</div>
+    <div id="lab-results"></div>` : ''}`}`;
+  if (d) {
+    renderLabEditor();
+    renderLabDocs();
+    renderTrialResults();
+  }
+}
+
+function trialRow(t) {
+  const state = t.pending ? `<span class="badge info">running · ${t.pending} to go</span>`
+              : t.failed ? `<span class="badge warn">${t.failed} failed</span>`
+              : '<span class="badge ok">done</span>';
+  return `
+    <button class="row lab-trial${labTrial && labTrial.id === t.id ? ' chosen' : ''}" onclick="loadTrial(${t.id}).then(renderLab)">
+      <div class="row-main">
+        <div class="row-title">Trial ${t.id} · ${esc(t.mode || '?')}</div>
+        <div class="row-sub">${t.docs.length} document${t.docs.length === 1 ? '' : 's'} · ${t.chunks ? `first ${t.chunks} part${t.chunks === 1 ? '' : 's'} each` : 'all of each'} · ${t.points} points · ${esc(reltime(t.at))}${t.by ? ' by ' + esc(t.by) : ''}</div>
+      </div>
+      ${state}
+    </button>`;
+}
+
+// --- the editor: the draft's every part, changed in place, saved whole ---
+
+function toggleLabEditor() {
+  labEdit = labEdit ? null : JSON.parse(JSON.stringify(labData.draft));
+  renderLab();
+}
+
+const LAB_TABS = [['about', 'About'], ['compile', 'Points'], ['post', 'Posts'], ['synthesis', 'Syntheses'], ['fields', 'Fields'], ['reject', 'Rejects']];
+const FIELD_KINDS = ['text', 'number', 'date', 'amount', 'entities', 'choice', 'yes_no', 'list'];
+
+function renderLabEditor() {
+  const box = document.getElementById('lab-editor');
+  if (!labEdit) { box.innerHTML = ''; return; }
+  const e = labEdit;
+  const body = {
+    about: () => `
+      <div class="form-grid lab-about">
+        ${[['name', 'Name'], ['id', 'Id (a-z, 0-9, -)'], ['author', 'Author'], ['version', 'Version']].map(([k, l]) => `
+          <div class="form-field"><label>${l}</label><input class="src-input" value="${esc(e[k])}" oninput="labEdit['${k}'] = this.value; labEdited()"></div>`).join('')}
+      </div>
+      <div class="form-field"><label>About</label><input class="src-input" value="${esc(e.about)}" oninput="labEdit.about = this.value; labEdited()"></div>`,
+    compile: () => labText('compile', MODE_TABS.compile),
+    post: () => labText('post', MODE_TABS.post),
+    synthesis: () => labText('synthesis', MODE_TABS.synthesis),
+    fields: () => `
+      <div class="mode-tab-hint">${MODE_TABS.fields} Up to 12; a name is lower-case letters, digits and _.</div>
+      <div class="lab-fields">${e.fields.map(fieldRow).join('')}</div>
+      <button class="src-btn" onclick="addLabField()" ${e.fields.length >= 12 ? 'disabled' : ''}>Add a field</button>`,
+    reject: () => `
+      <div class="mode-tab-hint">Phrases a point's claim must not contain, one per line: a point that has one is dropped.</div>
+      <textarea class="edit-text" oninput="labEdit.reject_phrases = this.value.split('\\n').map(s => s.trim()).filter(Boolean); labEdited()">${esc(e.reject_phrases.join('\n'))}</textarea>`,
+  };
+  box.innerHTML = `
+    <div class="mode-tabs" role="tablist">${LAB_TABS.map(([k, l]) =>
+      `<button role="tab" class="${k === labTab ? 'active' : ''}" aria-selected="${k === labTab}" onclick="labTab='${k}'; renderLabEditor()">${l}</button>`).join('')}</div>
+    <div class="lab-tab">${body[labTab]()}</div>
+    <div class="edit-actions">
+      <span id="lab-edit-state" class="edit-state"></span>
+      <button class="src-btn" onclick="labEdit = JSON.parse(JSON.stringify(labData.draft)); renderLabEditor(); labEdited()">Discard changes</button>
+      <button id="lab-save" class="src-btn primary" onclick="saveDraft()">Save the draft</button>
+    </div>`;
+  labEdited();
+}
+
+const labText = (k, hint) => `
+  <div class="mode-tab-hint">${hint}</div>
+  <textarea class="edit-text lab-ins" oninput="labEdit.instructions['${k}'] = this.value; labEdited()">${esc(labEdit.instructions[k])}</textarea>`;
+
+function fieldRow(f, i) {
+  const set = (k, v) => `labEdit.fields[${i}]['${k}'] = ${v}; labEdited()`;
+  return `
+    <div class="lab-field">
+      <input class="src-input" value="${esc(f.name)}" placeholder="name" aria-label="Name" oninput="${set('name', 'this.value')}">
+      <input class="src-input" value="${esc(f.label)}" placeholder="Label" aria-label="Label" oninput="${set('label', 'this.value')}">
+      <select class="src-input" aria-label="Kind" onchange="${set('kind', 'this.value')}; renderLabEditor()">
+        ${FIELD_KINDS.map(k => `<option value="${k}"${k === f.kind ? ' selected' : ''}>${esc(KIND_NAMES[k])}</option>`).join('')}
+      </select>
+      <label class="check"><input type="checkbox"${f.required ? ' checked' : ''} onchange="${set('required', 'this.checked')}"> always</label>
+      <button class="src-btn icon danger" aria-label="Remove the field" title="Remove" onclick="labEdit.fields.splice(${i}, 1); renderLabEditor()">×</button>
+      <input class="src-input lab-field-about" value="${esc(f.description)}" placeholder="What to put in it: the model reads this" aria-label="Description" oninput="${set('description', 'this.value')}">
+      ${f.kind === 'choice' ? `<input class="src-input lab-field-about" value="${esc((f.choices || []).join(', '))}" placeholder="The choices, separated by commas"
+         aria-label="Choices" oninput="${set('choices', "this.value.split(',').map(s => s.trim()).filter(Boolean)")}">` : ''}
+    </div>`;
+}
+
+function addLabField() {
+  labEdit.fields.push({ name: '', label: '', kind: 'text', description: '', required: false });
+  renderLabEditor();
+}
+
+function labEdited() {
+  const dirty = labDirty();
+  const state = document.getElementById('lab-edit-state');
+  if (state) state.textContent = dirty ? 'Unsaved changes' : '';
+  const save = document.getElementById('lab-save');
+  if (save) setOff(save, dirty ? null : 'nothing changed');
+  // a trial, or a start, uses the saved draft: save first
+  ['lab-start', 'lab-run'].forEach(id => {
+    const b = document.getElementById(id);
+    if (b) setOff(b, dirty ? 'save the draft first' : null);
+  });
+  if (!dirty) renderLabDocs();
+}
+
+async function saveDraft() {
+  // a choice's choices go with it; other kinds have none
+  const mode = { ...labEdit };
+  mode.fields = labEdit.fields.map(f => {
+    const { choices, ...rest } = f;
+    return f.kind === 'choice' ? { ...rest, choices: choices || [] } : rest;
+  });
+  try {
+    labData.draft = await postJSON(withWs('/api/lab/draft'), { mode });
+    labEdit = JSON.parse(JSON.stringify(labData.draft));
+    toast('Draft saved', 'ok');
+    renderLab();
+  } catch (e) { toast(e.message || "Couldn't save the draft", 'error'); }
+}
+
+// A library mode into the lab, in place of the draft (asked, if there is one).
+async function tryInLab(id) {
+  const m = modeData.library.find(m => m.id === id);
+  if (labData && labData.draft) {
+    const ok = await openModal({
+      title: `Try ${m.name} instead?`,
+      body: `It takes the place of the draft "${labData.draft.name}" in the lab. Trials already run stay.`,
+      confirmLabel: `Try ${m.name}`,
+    });
+    if (!ok) return;
+  }
+  try {
+    await postJSON(withWs('/api/lab/draft'), { from: id });
+    labEdit = null;
+    await loadLab();
+    document.getElementById('mode-lab').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } catch (e) { toast(e.message || 'Failed', 'error'); }
+}
+
+// --- trying it ---
+
+function renderLabDocs() {
+  const box = document.getElementById('lab-docs');
+  if (!box || !labData) return;
+  const q = (document.getElementById('lab-doc-filter')?.value || '').trim().toLowerCase();
+  const docs = labData.docs.filter(d => !q || d.name.toLowerCase().includes(q));
+  box.innerHTML = labData.docs.length ? (docs.map(d => `
+    <label class="row pick-row">
+      <input type="checkbox" ${labPicked.has(d.id) ? 'checked' : ''} onchange="pickLabDoc(${d.id}, this.checked)">
+      <div class="row-main">
+        <div class="row-title" title="${esc(d.name)}">${esc(d.name.replace(/\.[^.]+$/, ''))}</div>
+        <div class="row-sub">${d.chunks} part${d.chunks === 1 ? '' : 's'}</div>
+      </div>
+    </label>`).join('') || '<div class="row-empty">Nothing matches.</div>')
+    : '<div class="row-empty">No document has its text in yet: add some in Sources, and they show up here once read.</div>';
+  const n = labPicked.size, max = labData.max_docs;
+  const run = document.getElementById('lab-run');
+  const why = labDirty() ? 'save the draft first' : !n ? 'choose a document or two' : n > max ? `at most ${max} documents` : null;
+  setOff(run, why);
+  // a paused workspace's trials wait like the rest of its work
+  document.getElementById('lab-try-hint').textContent = why
+    || `${n} document${n === 1 ? '' : 's'} chosen${labData.paused ? ' · the workspace is paused: a trial waits until it resumes' : ''}`;
+}
+
+function pickLabDoc(id, on) {
+  if (on) labPicked.add(id); else labPicked.delete(id);
+  renderLabDocs();
+}
+
+async function runTrial() {
+  try {
+    const { id } = await postJSON(withWs('/api/lab/trial'), {
+      docs: [...labPicked], chunks: Number(document.getElementById('lab-chunks').value),
+    });
+    toast(`Trial ${id} running: its points and posts show below as they come`, 'ok');
+    await loadTrial(id);
+    await loadLab();
+  } catch (e) { toast(e.message || "Couldn't run the trial", 'error'); }
+}
+
+async function loadTrial(id) {
+  clearTimeout(labPoll);
+  try {
+    const res = await fetch(withWs('/api/lab/trial') + '&id=' + id);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed');
+    labTrial = data;
+  } catch (e) { toast(e.message || "Couldn't load the trial", 'error'); return; }
+  // while it runs, look again in a moment (only while the lab is in view)
+  if (labTrial.pending) labPoll = setTimeout(() => {
+    if (currentView === 'mode' && labTrial && labTrial.id === id) loadTrial(id).then(loadLab);
+  }, 3000);
+}
+
+function renderTrialResults() {
+  const box = document.getElementById('lab-results');
+  if (!box || !labTrial) return;
+  const t = labTrial, byDoc = {};
+  t.points_list.forEach(p => (byDoc[p.doc] = byDoc[p.doc] || []).push(p));
+  const fieldBits = p => {
+    const typed = p.fields.filter(f => f.kind !== 'text'), prose = p.fields.filter(f => f.kind === 'text');
+    return `${typed.length ? `<dl class="point-fields">${typed.map(f =>
+              `<div class="point-field"><dt>${esc(f.label)}</dt><dd>${esc(f.value)}</dd></div>`).join('')}</dl>` : ''}
+            ${prose.map(f => `<div class="lab-prose"><b>${esc(f.label)}:</b> ${esc(f.value)}</div>`).join('')}`;
+  };
+  box.innerHTML = `
+    <div class="lab-results-head">
+      <div class="stats-heading">Trial ${t.id} · ${esc(t.mode || '')}</div>
+      <span class="edit-state">${t.pending ? `running: ${t.pending} task${t.pending === 1 ? '' : 's'} to go` : `${t.points} points`}${t.failed ? ` · ${t.failed} failed` : ''}</span>
+    </div>
+    ${Object.keys(byDoc).length ? Object.entries(byDoc).map(([doc, points]) => `
+      <div class="lab-doc-name">${esc(doc.replace(/\.[^.]+$/, ''))}</div>
+      <div class="lab-points">${points.map(p => `
+        <div class="card lab-point">
+          <div class="lab-fact">${esc(p.fact)}</div>
+          ${fieldBits(p)}
+          ${p.tags.length ? `<div class="lab-tags">${p.tags.map(x => '#' + esc(x)).join(' ')}</div>` : ''}
+          ${p.post ? `<details class="lab-post"><summary>Its post</summary>
+              <div class="dweet-content">${buildContentHtml(p.post.content)}</div>
+              ${p.post.diagram ? `<div class="dweet-diagram"><div class="mermaid">${esc(p.post.diagram)}</div></div>` : ''}
+            </details>` : `<div class="lab-tags">${t.pending ? 'its post is being written…' : 'no post'}</div>`}
+        </div>`).join('')}</div>`).join('')
+      : `<div class="row-empty">${t.pending ? 'Reading… points show here as they are found.' : 'This trial found no points.'}</div>`}`;
+  box.querySelectorAll('.lab-post').forEach(d => d.addEventListener('toggle', () => { if (d.open) applyRendering(d); }, { once: true }));
+}
+
+async function startFromDraft() {
+  const d = labData.draft;
+  const ok = await openModal({
+    title: `Start ${wsName(workspace)} with the draft "${d.name}"?`,
+    body: `Its documents are read as the draft says, and the feed fills from them. Once started, the mode can't be changed; the lab and its trials are cleared.`,
+    confirmLabel: 'Start with the draft',
+  });
+  if (!ok) return;
+  try {
+    const { queued } = await postJSON('/api/workspaces/start', { id: workspace, draft: true });
+    toast(queued ? `Started: reading ${queued} document${queued === 1 ? '' : 's'}` : 'Started', 'ok');
+    labData = labTrial = labEdit = null;
+    labPicked.clear();
+    loadMode();
+  } catch (e) { toast(e.message || 'Failed to start', 'error'); }
+}
+
+// Unsaved edits to the draft: leaving the page asks first.
+window.addEventListener('beforeunload', e => { if (labData && labDirty()) e.preventDefault(); });
 
 async function startWorkspace(id) {
   const m = modeData.library.find(m => m.id === id);

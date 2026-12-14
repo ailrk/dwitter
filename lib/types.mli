@@ -151,9 +151,17 @@ type command =
       (* its sources stop and its docs are removed; purged after the undo window *)
   | Restore_workspace of { workspace : workspace_id; reply : (unit, string) result Eio.Promise.u }
       (* within the undo window: its sources are watched again *)
-  | Start_workspace of { workspace : workspace_id; mode : string; reply : (int, string) result Eio.Promise.u }
-      (* the library mode [mode] fixed on it for good, and its documents
-         read; -> how many were queued *)
+  | Start_workspace of { workspace : workspace_id; mode : [ `Library of string | `Draft ]; reply : (int, string) result Eio.Promise.u }
+      (* a library mode, or its lab draft, fixed on it for good, its lab
+         cleared and its documents read; -> how many were queued *)
+  | Start_trial of {
+      workspace : workspace_id;
+      by        : string;
+      docs      : int list;
+      chunks    : int;   (* per doc; 0: all *)
+      reply     : (int, string) result Eio.Promise.u;
+    }
+      (* its lab draft tried on [docs], output kept apart; -> the trial *)
 
 (* One pipeline log line, as fields: the terminal pads them into columns,
    the admin UI lays them out itself (a browser's CJK glyphs are not exactly

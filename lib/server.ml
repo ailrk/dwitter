@@ -640,6 +640,121 @@ let handle_mode ~workspace (c : ctx) flow =
   let body = `Assoc [ ("mode", mode); ("library", `List (List.map entry (Mode.library c.store))) ] in
   Http_server.write_json flow 200 (Yojson.Basic.to_string body)
 
+(* --- The lab: a workspace in setup tries modes --- *)
+
+(* [k], for a workspace still in setup; a started one's mode is fixed. *)
+let in_setup (c : ctx) flow workspace k =
+  if Store.workspace_mode c.store workspace = None then k ()
+  else json_error flow 409 "the workspace has started: its mode is fixed"
+
+(* A trial in brief: what was tried on what, and how far it got. *)
+let trial_summary (c : ctx) (t : Store.trial) =
+  let pending, failed = Store.trial_progress c.store t.trial_id in
+  let mode = match Mode.of_string t.trial_mode with Ok m -> `String m.name | Error _ -> `Null in
+  `Assoc
+    [ ("id", `Int t.trial_id)
+    ; ("at", `Float t.trial_at)
+    ; ("by", `String t.trial_by)
+    ; ("mode", mode)
+    ; ("docs", `List (List.map (fun d -> `Int d) t.trial_docs))
+    ; ("chunks", `Int t.trial_chunks)
+    ; ("pending", `Int pending)
+    ; ("failed", `Int failed)
+    ; ("points", `Int (List.length (Store.trial_points c.store t.trial_id)))
+    ]
+
+(* GET /api/lab: the draft being worked on, the docs to try it on, the
+   recent trials. *)
+let handle_lab ~workspace (c : ctx) flow =
+  let draft =
+    Option.bind (Store.lab_draft c.store workspace) (fun doc -> Result.to_option (Mode.of_string doc))
+    |> Option.fold ~none:`Null ~some:Mode.to_json
+  in
+  let doc (id, name, chunks) = `Assoc [ ("id", `Int id); ("name", `String name); ("chunks", `Int chunks) ] in
+  let body =
+    `Assoc
+      [ ("draft", draft)
+      ; ("docs", `List (List.map doc (Store.docs_with_text c.store workspace)))
+      ; ("trials", `List (List.map (trial_summary c) (Store.workspace_trials c.store workspace)))
+      ; ("max_docs", `Int Pipeline.max_trial_docs)
+      ; ("paused", `Bool (Option.fold ~none:false ~some:(fun (w : Store.workspace) -> w.ws_paused) (Store.get_workspace c.store workspace)))
+      ]
+  in
+  Http_server.write_json flow 200 (Yojson.Basic.to_string body)
+
+(* POST /api/lab/draft {from: <library mode id>} | {mode: <a mode>}: the
+   draft started from a library mode, or saved as edited (checked whole). *)
+let handle_save_draft ~workspace (c : ctx) flow (req : Http_server.request) (w : who) =
+  let body = try Yojson.Basic.from_string (req.body ()) with Yojson.Json_error _ -> `Null in
+  let member k = match body with `Assoc kv -> List.assoc_opt k kv | _ -> None in
+  let draft =
+    match member "from", member "mode" with
+    | Some (`String id), _ -> Option.to_result ~none:("no mode " ^ id) (Mode.find c.store id)
+    | _, Some json -> Mode.of_json json
+    | _ -> Error "send a mode, or the mode to start from"
+  in
+  match draft with
+  | Error e -> json_error flow 400 e
+  | Ok m ->
+      let json = Mode.to_json m in
+      Store.set_lab_draft c.store workspace ~by:w.name (Yojson.Basic.to_string json);
+      Http_server.write_json flow 200 (Yojson.Basic.to_string json)
+
+(* POST /api/lab/trial {docs: [id...], chunks: n}: the draft tried. *)
+let handle_trial ~workspace (c : ctx) flow (req : Http_server.request) (w : who) =
+  let body = try Yojson.Basic.from_string (req.body ()) with Yojson.Json_error _ -> `Null in
+  let member k = match body with `Assoc kv -> List.assoc_opt k kv | _ -> None in
+  let docs = match member "docs" with Some (`List l) -> List.filter_map (function `Int n -> Some n | _ -> None) l | _ -> [] in
+  let chunks = match member "chunks" with Some (`Int n) -> n | _ -> 1 in
+  let started = function
+    | Ok id -> Http_server.write_json flow 200 (Printf.sprintf {|{"id":%d}|} id)
+    | Error e -> json_error flow 400 e
+  in
+  ask c flow (fun reply -> Types.Start_trial { workspace; by = w.name; docs; chunks; reply }) started
+
+(* GET /api/lab/trial?id=: a trial's points, each with its fields (by the
+   trial's mode's labels) and its post when written. *)
+let handle_trial_results ~workspace (c : ctx) flow (req : Http_server.request) =
+  let trial = Option.bind (List.assoc_opt "id" req.query) int_of_string_opt |> Option.map (Store.get_trial c.store) |> Option.join in
+  match trial with
+  | Some t when t.trial_workspace = workspace ->
+      let fields = match Mode.of_string t.trial_mode with Ok m -> m.fields | Error _ -> [] in
+      let posts = Store.trial_posts c.store t.trial_id in
+      let names = List.map (fun (id, name, _) -> (id, name)) (Store.docs_with_text c.store workspace) in
+      let field_json (p : poi) (spec : Field.spec) =
+        List.assoc_opt spec.name p.fields
+        |> Option.map (fun v ->
+               `Assoc
+                 [ ("name", `String spec.name)
+                 ; ("label", `String spec.label)
+                 ; ("kind", `String (Field.kind_name spec.kind))
+                 ; ("value", `String (Field.show v))
+                 ])
+      in
+      let point (id, doc_id, chunk_idx, (p : poi)) =
+        let post =
+          List.assoc_opt id posts
+          |> Option.fold ~none:`Null ~some:(fun (content, diagram) ->
+                 `Assoc ([ ("content", `String content) ] @ Option.to_list (Option.map (fun d -> ("diagram", `String d)) diagram)))
+        in
+        `Assoc
+          [ ("id", `Int id)
+          ; ("doc", `String (Option.value ~default:"" (List.assoc_opt doc_id names)))
+          ; ("chunk", `Int chunk_idx)
+          ; ("fact", `String p.fact)
+          ; ("tags", `List (List.map (fun t -> `String t) p.tags))
+          ; ("fields", `List (List.filter_map (field_json p) fields))
+          ; ("post", post)
+          ]
+      in
+      let body =
+        match trial_summary c t with
+        | `Assoc kv -> `Assoc (kv @ [ ("points_list", `List (List.map point (Store.trial_points c.store t.trial_id))) ])
+        | json -> json
+      in
+      Http_server.write_json flow 200 (Yojson.Basic.to_string body)
+  | _ -> json_error flow 404 "no such trial"
+
 (* A body field, parsed: Error says what was expected. *)
 let parsed_field f key parse expected =
   match parse (field f key) with
@@ -891,7 +1006,9 @@ let handle_workspace_action (c : ctx) flow req (actor : who) action =
         | Error e -> json_error flow 400 e
       in
       on_workspace run (fun workspace ->
-        ask c flow (fun reply -> Types.Start_workspace { workspace; mode = field f "mode"; reply }) started)
+        (* a library mode by its id; "draft": the workspace's lab draft *)
+        let mode = if field f "draft" = "true" then `Draft else `Library (field f "mode") in
+        ask c flow (fun reply -> Types.Start_workspace { workspace; mode; reply }) started)
   | `Visibility ->
       set_setting "visibility" Visibility.of_string "visibility must be private, internal or public"
         Workspace.set_visibility
@@ -1329,6 +1446,11 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "POST", "/api/sources/remove" -> in_workspace Manager (fun () -> handle_remove_source ~workspace c flow req)
   (* Its mode: seen by its editors; started, once, by its managers *)
   | "GET",  "/api/mode"           -> in_workspace Editor (fun () -> handle_mode ~workspace c flow)
+  (* Its lab: its managers', while it is in setup *)
+  | "GET",  "/api/lab"            -> in_workspace Manager (fun () -> handle_lab ~workspace c flow)
+  | "POST", "/api/lab/draft"      -> signed_in_api (fun w -> in_workspace Manager (fun () -> in_setup c flow workspace (fun () -> handle_save_draft ~workspace c flow req w)))
+  | "POST", "/api/lab/trial"      -> signed_in_api (fun w -> in_workspace Manager (fun () -> in_setup c flow workspace (fun () -> handle_trial ~workspace c flow req w)))
+  | "GET",  "/api/lab/trial"      -> in_workspace Manager (fun () -> handle_trial_results ~workspace c flow req)
   (* Its posts: flagged by editors *)
   | "POST", "/api/flag"         -> on_item Editor (fun _ -> handle_flag c ~store:c.store flow req)
   (* Anything else under /api is a JSON error, never a static file *)
