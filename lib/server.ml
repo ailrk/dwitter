@@ -630,10 +630,16 @@ let reply flow = function
 (* GET /api/mode: the workspace's mode (null: in setup) and the library to
    start it with. *)
 let handle_mode ~workspace (c : ctx) flow =
-  let built_in (m : Mode.t) = List.exists (fun (b : Mode.t) -> b.id = m.id) Mode.built_in in
+  let savers = Store.mode_savers c.store in
+  (* where a library mode comes from: dwitter, or who saved it *)
   let entry (m : Mode.t) =
+    let origin =
+      match List.assoc_opt m.id savers with
+      | Some (by, at) when not (Mode.is_built_in m.id) -> [ ("saved_by", `String by); ("saved_at", `Float at) ]
+      | _ -> []
+    in
     match Mode.to_json m with
-    | `Assoc kv -> `Assoc (kv @ [ ("built_in", `Bool (built_in m)) ])
+    | `Assoc kv -> `Assoc (kv @ [ ("built_in", `Bool (Mode.is_built_in m.id)) ] @ origin)
     | json -> json
   in
   let mode = Option.fold ~none:`Null ~some:entry (Mode.of_workspace c.store workspace) in
@@ -681,6 +687,27 @@ let handle_lab ~workspace (c : ctx) flow =
       ]
   in
   Http_server.write_json flow 200 (Yojson.Basic.to_string body)
+
+(* POST /api/modes {mode}: a mode into the library (from the lab, or
+   imported), for those who may start workspaces; the owner may replace
+   anyone's. *)
+let handle_save_mode (c : ctx) flow (req : Http_server.request) (w : who) =
+  let body = try Yojson.Basic.from_string (req.body ()) with Yojson.Json_error _ -> `Null in
+  let json = match body with `Assoc kv -> List.assoc_opt "mode" kv | _ -> None in
+  let saved =
+    let ( let* ) = Result.bind in
+    let* m = Option.fold ~none:(Error "send the mode") ~some:Mode.of_json json in
+    let* () = Mode.save c.store ~by:w.name ~any:(w.role = Role.Owner) m in
+    Ok m
+  in
+  match saved with
+  | Ok m -> Http_server.write_json flow 200 (Yojson.Basic.to_string (Mode.to_json m))
+  | Error e -> json_error flow 400 e
+
+(* POST /api/modes/delete {id}: a saved mode out of the library. *)
+let handle_delete_mode (c : ctx) flow (req : Http_server.request) (w : who) =
+  let id = Option.value ~default:"" (List.assoc_opt "id" (json_fields req)) in
+  reply flow (Mode.delete c.store ~by:w.name ~any:(w.role = Role.Owner) id)
 
 (* POST /api/lab/draft {from: <library mode id>} | {mode: <a mode>}: the
    draft started from a library mode, or saved as edited (checked whole). *)
@@ -1000,6 +1027,20 @@ let handle_workspace_action (c : ctx) flow req (actor : who) action =
       on_workspace run (pipeline (fun workspace reply -> Types.Delete_workspace { workspace; reply }))
   | `Restore ->
       on_workspace run (pipeline (fun workspace reply -> Types.Restore_workspace { workspace; reply }))
+  | `Clone ->
+      (* a new workspace from one its creator runs; they run the new one *)
+      let cloned = function
+        | Ok ((WorkspaceId id as w), failed) ->
+            about w;
+            Policy.creator_member actor
+            |> Option.iter (fun user -> ignore (Workspace.set_member c.store w ~user Access.Manager));
+            Http_server.write_json flow 200
+              (Yojson.Basic.to_string (`Assoc [ ("id", `Int id); ("not_carried", `List (List.map (fun e -> `String e) failed)) ]))
+        | Error e -> json_error flow 400 e
+      in
+      on_workspace run (fun from ->
+        if_allowed c flow actor Policy.Create_workspace (fun () ->
+          ask c flow (fun reply -> Types.Clone_workspace { from; name = field f "name"; reply }) cloned))
   | `Start ->
       let started = function
         | Ok n -> Http_server.write_json flow 200 (Printf.sprintf {|{"queued":%d}|} n)
@@ -1410,6 +1451,10 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "POST", "/api/workspaces/strategy" -> panel_api (fun w -> handle_workspace_action c flow req w `Strategy)
   | "POST", "/api/workspaces/delivery" -> panel_api (fun w -> handle_workspace_action c flow req w `Delivery)
   | "POST", "/api/workspaces/start"    -> panel_api (fun w -> handle_workspace_action c flow req w `Start)
+  | "POST", "/api/workspaces/clone"    -> panel_api (fun w -> handle_workspace_action c flow req w `Clone)
+  (* The library: shaped by those who may start workspaces *)
+  | "POST", "/api/modes"        -> panel_api (fun w -> if_allowed c flow w Policy.Create_workspace (fun () -> handle_save_mode c flow req w))
+  | "POST", "/api/modes/delete" -> panel_api (fun w -> if_allowed c flow w Policy.Create_workspace (fun () -> handle_delete_mode c flow req w))
   | "GET",  "/api/workspaces/members" -> panel_api (handle_members c flow req)
   | "POST", "/api/workspaces/members/set"    -> panel_api (fun w -> handle_member_action c flow req w `Set)
   | "POST", "/api/workspaces/members/remove" -> panel_api (fun w -> handle_member_action c flow req w `Remove)

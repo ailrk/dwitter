@@ -771,6 +771,22 @@ let mode_tests = [
       check Alcotest.bool (m.id ^ " leaves the format to dwitter") false (Util.contains m.instructions.compile {|{"pois":|}))
       Mode.built_in);
 
+  case "the library: built-in ids taken; a saved mode replaced or deleted by its saver, or the owner" (fun () ->
+    with_store (fun st ->
+      let mine = { (Option.get (Mode.find st "litigation")) with id = "my-lit"; name = "My litigation" } in
+      check Alcotest.bool "a built-in's id" true
+        (Result.is_error (Mode.save st ~by:"cy" ~any:false { mine with id = "litigation" }));
+      check Alcotest.bool "saved" true (Mode.save st ~by:"cy" ~any:false mine = Ok ());
+      check Alcotest.(option string) "in the library" (Some "My litigation")
+        (Option.map (fun (m : Mode.t) -> m.name) (Mode.find st "my-lit"));
+      check Alcotest.bool "replaced by its saver" true (Mode.save st ~by:"cy" ~any:false { mine with about = "v2" } = Ok ());
+      check Alcotest.bool "not by another" true (Result.is_error (Mode.save st ~by:"bob" ~any:false mine));
+      check Alcotest.bool "nor deleted by another" true (Result.is_error (Mode.delete st ~by:"bob" ~any:false "my-lit"));
+      check Alcotest.bool "the owner may" true (Mode.save st ~by:"ann" ~any:true mine = Ok ());
+      check Alcotest.bool "a built-in stays" true (Result.is_error (Mode.delete st ~by:"ann" ~any:true "research"));
+      check Alcotest.bool "deleted" true (Mode.delete st ~by:"ann" ~any:false "my-lit" = Ok ());
+      check Alcotest.bool "gone" true (Mode.find st "my-lit" = None)));
+
   case "a workspace starts once, with a library mode; its mode is fixed from then on" (fun () ->
     with_store (fun st ->
       let two = WorkspaceId 2 in
@@ -1268,6 +1284,48 @@ let pipeline env ~port = [
     check Alcotest.(option string) "its mode: the draft" (Some "litigation")
       (Option.map (fun (m : Mode.t) -> m.id) (Mode.of_workspace store default_workspace)));
 
+  case "a new workspace from another: its sources again, inbox files linked, in setup" (fun () ->
+    let data_dir = temp_dir "dwitter-e2e" in
+    let folder = Filename.concat data_dir "papers" in
+    Util.mkdir_p folder;
+    Out_channel.with_open_text (Filename.concat folder "fox.txt") (fun oc ->
+      output_string oc (repeat 40 "The quick brown fox jumps over the lazy dog. "));
+    let cfg = test_cfg ~port ~data_dir in
+    let store = Store.open_db cfg.db_path in
+    let ctl = { paused = ref false; commands = Eio.Stream.create 16;
+                llm_active_docs = ref []; llm_status = ref []; source_status = ref [] } in
+    let clock = Eio.Stdenv.clock env in
+    let rec wait n what f = if not (f ()) then
+        if n = 0 then Alcotest.fail ("timed out: " ^ what) else (Eio.Time.sleep clock 0.2; wait (n - 1) what f) in
+    let ask make =
+      let reply, r = Eio.Promise.create () in
+      Eio.Stream.add ctl.commands (make r);
+      Eio.Promise.await reply in
+    let ok = function Ok v -> v | Error e -> Alcotest.fail e in
+    Eio.Switch.run (fun sw ->
+      Eio.Fiber.first
+        (fun () -> Pipeline.watch ~env ~sw ~cfg ~store ~on_dweet:ignore ~on_synthesis:ignore
+                     ~sources:[] ~log_fn:ignore ctl)
+        (fun () ->
+          let case = ok (ask (fun reply -> Create_workspace { name = "Case"; reply })) in
+          let inbox = Source.inbox_dir ~data_dir case in
+          Out_channel.with_open_text (Filename.concat inbox "letter.txt") (fun oc ->
+            output_string oc (repeat 40 "Ann Roe wrote to Acme about the leak in March. "));
+          ignore (ok (ask (fun reply -> Add_source { workspace = case; spec = "dir:" ^ folder ^ "?interval=1"; reply })));
+          (* the folder is listed every second; the inboxes only every 5 s *)
+          wait 150 "the case's text" (fun () -> Store.docs_with_text store case <> []);
+          let copy, not_carried = ok (ask (fun reply -> Clone_workspace { from = case; name = "Case, again"; reply })) in
+          check Alcotest.(list string) "every source carried over" [] not_carried;
+          let copied = Filename.concat (Source.inbox_dir ~data_dir copy) "letter.txt" in
+          check Alcotest.bool "the inbox file, linked: one file, two names" true
+            ((Unix.stat copied).st_ino = (Unix.stat (Filename.concat inbox "letter.txt")).st_ino);
+          check Alcotest.bool "in setup" true (Mode.of_workspace store copy = None);
+          wait 150 "the copy's document, its text in" (fun () -> Store.docs_with_text store copy <> []);
+          (* the same content: one text, shared, not extracted again *)
+          let hash w = Store.live_docs store |> List.filter_map (fun (_, w', h, _) -> if w' = w then Some h else None) in
+          check Alcotest.bool "the copy's document is the original's content" true
+            (List.exists (fun h -> List.mem h (hash case)) (hash copy)))));
+
   case "a text too short to use fails, saying so" (fun () ->
     let data_dir = temp_dir "dwitter-e2e" in
     let docs = Filename.concat data_dir "docs" in
@@ -1652,6 +1710,19 @@ let access_tests env ~port = [
         (Util.contains (get as_cy "/api/mode?workspace=2") {|"mode":{"format":1,"id":"litigation"|});
       check Alcotest.bool "the workspace list names it" true
         (Util.contains (get as_cy "/api/workspaces") {|"mode":{"id":"litigation","name":"Litigation"}|})));
+
+  case "the library: saved by those who may start workspaces" (fun () ->
+    with_router env ~port (fun { as_owner; as_amy; as_bob; as_cy; status; _ } ->
+      let lit = Option.get (List.find_opt (fun (m : Mode.t) -> m.id = "litigation") Mode.built_in) in
+      let body id = Yojson.Basic.to_string (`Assoc [ ("mode", Mode.to_json { lit with id }) ]) in
+      let save who id = status ~meth:"POST" ~body:(body id) who "/api/modes" in
+      check Alcotest.int "cy, a manager" 200 (save as_cy "cy-lit");
+      check Alcotest.int "bob, a reader: no" 403 (save as_bob "bob-lit");
+      check Alcotest.int "amy, accounts only: no" 403 (save as_amy "amy-lit");
+      check Alcotest.int "a built-in's id: refused" 400 (save as_cy "litigation");
+      check Alcotest.int "the owner replaces cy's" 200 (save as_owner "cy-lit");
+      check Alcotest.int "cy can't delete the owner's now" 400
+        (status ~meth:"POST" ~body:{|{"id":"cy-lit"}|} as_cy "/api/modes/delete")));
 
   case "the audit log: every change and sign-in (not routine work), how it went, no passwords; who reads it" (fun () ->
     with_router env ~port (fun { st; item2; as_owner; as_amy; as_bob; as_cy; anyone; status; get; _ } ->

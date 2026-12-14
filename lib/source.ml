@@ -16,6 +16,7 @@ type on_disappear = Mirror | Keep
 
 type t = {
   name          : string;                (* unique among its workspace's sources *)
+  spec          : string;                (* what it was made from, options and all *)
   workspace     : Types.workspace_id;    (* the workspace its documents belong to *)
   poll_interval : float;                 (* seconds between listings *)
   on_disappear  : on_disappear;
@@ -110,6 +111,7 @@ let local_upload watch_dir ~name body =
 
 let local ~watch_dir ~poll_interval =
   { name          = "dir:" ^ watch_dir
+  ; spec          = "dir:" ^ watch_dir
   ; workspace     = Types.default_workspace
   ; poll_interval
   ; on_disappear  = Mirror
@@ -183,6 +185,7 @@ let s3 ~env ~s3_url ~bucket ~prefix ~region ~cache_dir ~poll_interval =
       else with_spooled ~dir:cache_dir body (put (key_of name)))
   in
   { name          = (if prefix = "" then "s3:" ^ bucket else Printf.sprintf "s3:%s/%s" bucket prefix)
+  ; spec          = (if prefix = "" then "s3:" ^ bucket else Printf.sprintf "s3:%s/%s" bucket prefix)
   ; workspace     = Types.default_workspace
   ; poll_interval
   ; on_disappear  = Mirror
@@ -283,6 +286,7 @@ let rss ~env ~url ~poll_interval ~cache_dir =
         path
   in
   { name          = "rss:" ^ url
+  ; spec          = "rss:" ^ url
   ; workspace     = Types.default_workspace
   ; poll_interval
   ; on_disappear  = Keep
@@ -481,4 +485,4 @@ let of_spec ~env ~data_dir spec =
       let scheme = String.lowercase_ascii (String.sub spec 0 i) in
       (match List.find_opt (fun k -> k.scheme = scheme) kinds with
        | None -> Error (Printf.sprintf "unknown source kind %S (known: %s)" scheme (known ()))
-       | Some kind -> kind.make ~env ~data_dir (after spec i))
+       | Some kind -> kind.make ~env ~data_dir (after spec i) |> Result.map (fun (src : t) -> { src with spec }))

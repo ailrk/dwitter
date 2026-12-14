@@ -18,6 +18,7 @@ type on_disappear = Mirror | Keep
 
 type t = {
   name          : string;          (* unique among its workspace's sources *)
+  spec          : string;          (* what it was made from (of_spec), options and all *)
   workspace     : Types.workspace_id;   (* the workspace its documents belong to *)
   poll_interval : float;           (* seconds between listings *)
   on_disappear  : on_disappear;

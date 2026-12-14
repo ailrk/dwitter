@@ -48,6 +48,15 @@ val research : t
 val library : Store.t -> t list
 val find : Store.t -> string -> t option
 
+val is_built_in : string -> bool
+
+(* [mode] into the library: a built-in's id is taken; a saved one is
+   replaced only by whoever saved it, or with [any] (the owner). *)
+val save   : Store.t -> by:string -> any:bool -> t -> (unit, string) result
+(* A saved mode out of it, by whoever saved it or [any]; workspaces started
+   with it keep their copy. *)
+val delete : Store.t -> by:string -> any:bool -> string -> (unit, string) result
+
 (* The mode a workspace was started with; None: still in setup. *)
 val of_workspace : Store.t -> workspace_id -> t option
 

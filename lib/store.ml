@@ -773,6 +773,18 @@ let purge_workspace store w =
 let saved_modes store =
   query store "SELECT doc FROM modes ORDER BY id" (fun s -> text_col s 0)
 
+(* A saved mode's id -> (who saved it, when). *)
+let mode_savers store =
+  query store "SELECT id, saved_by, saved_at FROM modes" (fun s -> (text_col s 0, (text_col s 1, float_col s 2)))
+
+let save_mode store ~id ~by doc =
+  exec store
+    {|INSERT INTO modes (id, doc, saved_at, saved_by) VALUES (?,?,?,?)
+      ON CONFLICT (id) DO UPDATE SET doc = excluded.doc, saved_at = excluded.saved_at, saved_by = excluded.saved_by|}
+    ~args:[ Text id; Text doc; Float (Unix.gettimeofday ()); Text by ]
+
+let delete_mode store id = exec store "DELETE FROM modes WHERE id = ?" ~args:[ Text id ]
+
 (* A workspace's mode document; None: in setup. *)
 let workspace_mode store w =
   query_one store "SELECT mode FROM workspaces WHERE id = ?" ~args:[ ws w ] (fun s -> text_opt_col s 0)

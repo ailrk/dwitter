@@ -46,6 +46,10 @@ let requests =
   ; logged "POST /api/workspaces/strategy" "Changed strategy"
   ; logged "POST /api/workspaces/delivery" "Changed delivery"
   ; logged "POST /api/workspaces/start" "Started the workspace"
+  ; logged "POST /api/workspaces/clone" "Made a workspace from another"
+    (* the library of modes *)
+  ; logged "POST /api/modes" "Saved a mode to the library"
+  ; logged "POST /api/modes/delete" "Deleted a mode from the library"
   ; logged "POST /api/workspaces/members/set" "Set member access"
   ; logged "POST /api/workspaces/members/remove" "Removed a member"
     (* the instance's pipeline *)

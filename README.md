@@ -260,7 +260,21 @@ and the post written for each; nothing reaches the feed. Change the
 draft, try again, and start the workspace with it when it suits you. The
 lab is cleared when the workspace starts.
 
-A mode is plain JSON: `dwitter --export-mode research` prints one. It holds
+The Mode tab's **library** holds the built-in modes and those saved in
+this instance: save a lab draft to it, **export** any mode as a
+`.dwitter-mode.json` file, or **import** one (you read all of it before
+it is added: its instructions decide what gets written). A saved mode is
+replaced or deleted by whoever saved it, or the owner; a workspace
+started with it keeps its own copy. Who may create workspaces may save
+modes.
+
+A started workspace's mode can't change, but **a new workspace from this
+one** (Mode tab, or the workspace's "⋯" menu) gets the same sources, and
+its inbox files as hard links, in setup: try modes in its lab and start
+it with another. Text already extracted is shared by content, so nothing
+is read twice; members aren't carried over.
+
+A mode is plain JSON; `dwitter --export-mode research` prints a built-in one. It holds
 instructions only. dwitter adds what it depends on after them, so a mode
 can't break the pipeline: points come only from the document's text, the
 model's reply has a fixed format, and diagrams and math follow fixed rules.

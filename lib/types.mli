@@ -162,6 +162,9 @@ type command =
       reply     : (int, string) result Eio.Promise.u;
     }
       (* its lab draft tried on [docs], output kept apart; -> the trial *)
+  | Clone_workspace of { from : workspace_id; name : string; reply : (workspace_id * string list, string) result Eio.Promise.u }
+      (* a new workspace, in setup, with [from]'s sources and inbox files
+         (linked, not copied); -> it, and what couldn't be carried over *)
 
 (* One pipeline log line, as fields: the terminal pads them into columns,
    the admin UI lays them out itself (a browser's CJK glyphs are not exactly

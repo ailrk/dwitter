@@ -1417,7 +1417,10 @@ select.src-input, .pipeline-ctrl-group select {
     <div class="block"><div id="mode-current"></div></div>
     <div id="mode-lab" class="block" hidden></div>
     <div class="block">
-      <div class="block-head"><div id="mode-library-head" class="stats-heading">All modes</div></div>
+      <div class="block-head">
+        <div id="mode-library-head" class="stats-heading">All modes</div>
+        <button class="src-btn creator-only" onclick="importMode()">Import a mode</button>
+      </div>
       <div id="mode-library" class="mode-grid" data-skeleton="cards"></div>
     </div>
   </div>
@@ -2400,11 +2403,14 @@ async function loadWorkspaces() {
     const deleteItem = !w.manageable || w.deleted_at || w.default ? '' : w.legal_hold
       ? `<button class="menu-item" role="menuitem" disabled title="Release the legal hold first">Delete workspace</button>`
       : `<button class="menu-item danger" role="menuitem" onclick="deleteWorkspace(${w.id}, ${esc(JSON.stringify(w.name))})">Delete workspace…</button>`;
-    const moreMenu = holdItem || deleteItem ? `
+    const cloneItem = live && me.granted.length
+      ? `<button class="menu-item" role="menuitem" onclick="cloneWorkspace(${w.id})">New workspace from this one…
+           <span class="menu-hint">same sources, a mode chosen afresh</span></button>` : '';
+    const moreMenu = holdItem || deleteItem || cloneItem ? `
       <div class="menu-wrap">
         <button class="src-btn icon" aria-haspopup="menu" aria-expanded="false"
                 title="More for ${esc(w.name)}" aria-label="More for ${esc(w.name)}" onclick="toggleMenu(this)">⋯</button>
-        <div class="menu-pop" role="menu" hidden>${holdItem}${deleteItem}</div>
+        <div class="menu-pop" role="menu" hidden>${cloneItem}${holdItem}${deleteItem}</div>
       </div>` : '';
 
     const settingsGrid = live ? `
@@ -2623,21 +2629,34 @@ const fieldList = m => m.fields.length ? m.fields.map(f => `
   </div>`).join('') : '<div class="row-empty">No fields: a point is its claim and its tags.</div>';
 let panelMode = null, panelOpener = null;
 
+// A library mode (or the workspace's) in the panel; managers of a workspace
+// in setup can start with it from there.
 function openModePanel(id, opener) {
   const { mode, library } = modeData;
   const m = (mode && mode.id === id) ? mode : library.find(m => m.id === id);
+  const canStart = !mode && accessHere() === 'manager';
+  showModePanel(m, {
+    opener,
+    badges: (mode && mode.id === m.id ? '<span class="badge ok">in use</span> ' : '') + (m.built_in ? '<span class="badge">built in</span>' : ''),
+    action: canStart ? { label: `Start with ${m.name}`, run: () => startWorkspace(m.id) } : null,
+  });
+}
+
+// Any mode in the panel, with one action (or none).
+function showModePanel(m, { opener, badges = '', action = null } = {}) {
   panelMode = m;
   panelOpener = opener || document.activeElement;
   document.getElementById('mode-panel-name').textContent = m.name;
-  document.getElementById('mode-panel-badges').innerHTML =
-    (mode && mode.id === m.id ? '<span class="badge ok">in use</span> ' : '') + (m.built_in ? '<span class="badge">built in</span>' : '');
-  document.getElementById('mode-panel-by').textContent = `by ${m.author} · version ${m.version}`;
+  document.getElementById('mode-panel-badges').innerHTML = badges;
+  document.getElementById('mode-panel-by').textContent =
+    `by ${m.author} · version ${m.version}${m.saved_by ? ` · saved by ${m.saved_by}` : ''}`;
   document.getElementById('mode-panel-about').textContent = m.about;
-  const start = document.getElementById('mode-panel-start');
-  const canStart = !mode && accessHere() === 'manager';
-  start.style.display = canStart ? '' : 'none';
-  start.textContent = `Start with ${m.name}`;
-  start.onclick = () => { closeModePanel(); startWorkspace(m.id); };
+  const act = document.getElementById('mode-panel-start');
+  act.style.display = action ? '' : 'none';
+  if (action) {
+    act.textContent = action.label;
+    act.onclick = () => { closeModePanel(); action.run(); };
+  }
   showModeTab('compile');
   document.getElementById('mode-panel').classList.add('open');
   document.addEventListener('keydown', modePanelKey);
@@ -2696,7 +2715,11 @@ function renderMode() {
       </div>
       <p class="mode-about">${esc(mode.about)}</p>
       <p class="mode-fixed">A workspace's mode is chosen once, when it starts, and stays: every point and post here was made the same way.</p>
-      <button class="src-btn mode-view" onclick="openModePanel('${mode.id}', this)">Read its instructions</button>
+      <div class="mode-card-actions">
+        <button class="src-btn" onclick="openModePanel('${mode.id}', this)">Read its instructions</button>
+        <button class="src-btn creator-only manager-only" onclick="cloneWorkspace(${workspace})"
+                title="Same sources, a mode chosen afresh">Want a different mode? A new workspace from this one</button>
+      </div>
     </div>` : `
     <div class="card mode-setup">
       <div class="mode-setup-title">Not started</div>
@@ -2713,9 +2736,11 @@ function renderMode() {
         ${m.built_in ? '<span class="badge">built in</span>' : ''}
       </div>
       <p class="mode-about">${esc(m.about)}</p>
-      <div class="mode-by">by ${esc(m.author)} · version ${esc(m.version)} · ${m.fields.length ? m.fields.map(f => esc(f.label)).join(', ') : 'no fields'}</div>
+      <div class="mode-by">by ${esc(m.author)} · version ${esc(m.version)}${m.saved_by ? ` · saved by ${esc(m.saved_by)}` : ''} · ${m.fields.length ? m.fields.map(f => esc(f.label)).join(', ') : 'no fields'}</div>
       <div class="mode-card-actions">
         <button class="src-btn" onclick="openModePanel('${m.id}', this)">View</button>
+        <button class="src-btn" onclick="exportMode('${m.id}')" title="Download it as JSON, to keep or share">Export</button>
+        ${m.saved_by && (me.role === 'owner' || m.saved_by === me.name) ? `<button class="src-btn danger" onclick="deleteMode('${m.id}')">Delete</button>` : ''}
         ${!mode && manage ? `<button class="src-btn" onclick="tryInLab('${m.id}')">Try in the lab</button>
         <button class="src-btn primary mode-start" onclick="startWorkspace('${m.id}')">Start with ${esc(m.name)}</button>` : ''}
       </div>
@@ -2766,6 +2791,7 @@ function renderLab() {
         </div>
         <div class="lab-draft-actions">
           <button class="src-btn" onclick="toggleLabEditor()">${labEdit ? 'Close the editor' : 'Edit'}</button>
+          <button id="lab-to-library" class="src-btn" onclick="saveDraftToLibrary()" title="Keep it for other workspaces, or to share">Save to library</button>
           <button id="lab-start" class="src-btn primary" onclick="startFromDraft()">Start with this draft</button>
         </div>
       </div>
@@ -2890,7 +2916,7 @@ function labEdited() {
   const save = document.getElementById('lab-save');
   if (save) setOff(save, dirty ? null : 'nothing changed');
   // a trial, or a start, uses the saved draft: save first
-  ['lab-start', 'lab-run'].forEach(id => {
+  ['lab-start', 'lab-run', 'lab-to-library'].forEach(id => {
     const b = document.getElementById(id);
     if (b) setOff(b, dirty ? 'save the draft first' : null);
   });
@@ -3037,6 +3063,91 @@ async function startFromDraft() {
 
 // Unsaved edits to the draft: leaving the page asks first.
 window.addEventListener('beforeunload', e => { if (labData && labDirty()) e.preventDefault(); });
+
+// ---- The library: kept, shared, brought in ----
+
+// A mode as its JSON, without what the library adds (origin, built in).
+function modeDocument(m) {
+  const { built_in, saved_by, saved_at, ...doc } = m;
+  return doc;
+}
+
+function exportMode(id) {
+  const m = modeData.library.find(m => m.id === id) || (modeData.mode && modeData.mode.id === id ? modeData.mode : null);
+  const blob = new Blob([JSON.stringify(modeDocument(m), null, 2) + '\n'], { type: 'application/json' });
+  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `${m.id}.dwitter-mode.json` });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+async function saveToLibrary(mode, what) {
+  try {
+    await postJSON('/api/modes', { mode });
+    toast(`${what} is in the library as "${mode.name}"`, 'ok');
+    loadMode();
+    return true;
+  } catch (e) { toast(e.message || "Couldn't save it", 'error'); return false; }
+}
+
+const saveDraftToLibrary = () => saveToLibrary(modeDocument(labData.draft), 'The draft');
+
+async function deleteMode(id) {
+  const m = modeData.library.find(m => m.id === id);
+  const ok = await openModal({
+    title: `Delete "${m.name}" from the library?`,
+    body: 'Workspaces started with it keep their own copy; it is only no longer offered.',
+    confirmLabel: 'Delete it', danger: true,
+  });
+  if (!ok) return;
+  try {
+    await postJSON('/api/modes/delete', { id });
+    toast(`"${m.name}" deleted from the library`, 'ok');
+    loadMode();
+  } catch (e) { toast(e.message || "Couldn't delete it", 'error'); }
+}
+
+// A mode from elsewhere: pasted or a file, read whole in the panel before
+// it is added (its instructions decide what gets written).
+async function importMode() {
+  const text = await openModal({
+    title: 'Import a mode',
+    body: 'Paste a mode\'s JSON (an exported .dwitter-mode.json). You read all of it before it is added.',
+    mode: 'textarea', placeholder: '{ "format": 1, "id": ..., "instructions": ..., "fields": ... }', confirmLabel: 'Read it',
+  });
+  if (!text) return;
+  let m;
+  try { m = JSON.parse(text); } catch { toast("That isn't JSON", 'error'); return; }
+  if (!m || typeof m !== 'object' || !m.instructions || !Array.isArray(m.fields)) {
+    toast("That isn't a mode: it has no instructions or fields", 'error');
+    return;
+  }
+  m.reject_phrases = m.reject_phrases || [];
+  showModePanel(m, {
+    badges: '<span class="badge warn">not in the library yet</span>',
+    action: { label: 'Add to library', run: () => saveToLibrary(m, 'The mode') },
+  });
+}
+
+// ---- A new workspace from one: same sources, a mode chosen afresh ----
+
+async function cloneWorkspace(id) {
+  const from = wsName(id);
+  const name = await openModal({
+    title: `A new workspace from ${from}`,
+    body: `It watches ${from}'s sources and gets its inbox files (linked, not copied), and starts in setup: try modes in its lab and choose one. ${from} stays as it is.`,
+    mode: 'input', placeholder: `${from}, again`, confirmLabel: 'Make it',
+  });
+  if (!name || !name.trim()) return;
+  try {
+    const { id: made, not_carried } = await postJSON('/api/workspaces/clone', { id, name: name.trim() });
+    toast(not_carried.length ? `Made; not carried over: ${not_carried.join('; ')}` : `Made "${name.trim()}": choose its mode`, not_carried.length ? 'error' : 'ok');
+    await loadWorkspaces();
+    switchWorkspace(made);
+    showView('mode');
+  } catch (e) { toast(e.message || "Couldn't make it", 'error'); }
+}
 
 async function startWorkspace(id) {
   const m = modeData.library.find(m => m.id === id);

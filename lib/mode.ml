@@ -290,6 +290,29 @@ let of_workspace store w =
          | Ok m -> m
          | Error e -> failwith ("the workspace's mode doesn't read: " ^ e))
 
+(* --- The library: the built-in modes and those saved here --- *)
+
+let is_built_in id = List.exists (fun m -> m.id = id) built_in
+
+(* [m] into the library.  A built-in mode's id is taken; a saved one is
+   replaced only by whoever saved it, or with [any] (the owner). *)
+let save store ~by ~any m =
+  match List.assoc_opt m.id (Store.mode_savers store) with
+  | _ when is_built_in m.id -> Error (Printf.sprintf "%S is a built-in mode's id: give it another (About)" m.id)
+  | Some (saver, _) when saver <> by && not any ->
+      Error (Printf.sprintf "%S is saved by %s already: give it another id (About)" m.id saver)
+  | _ ->
+      Ok (Store.save_mode store ~id:m.id ~by (Yojson.Basic.to_string (to_json m)))
+
+(* A saved mode out of the library, by whoever saved it or [any]: a
+   workspace started with it keeps its own copy. *)
+let delete store ~by ~any id =
+  match List.assoc_opt id (Store.mode_savers store) with
+  | _ when is_built_in id -> Error "a built-in mode stays"
+  | None -> Error ("no saved mode " ^ id)
+  | Some (saver, _) when saver <> by && not any -> Error (Printf.sprintf "saved by %s: theirs to delete" saver)
+  | Some _ -> Ok (Store.delete_mode store id)
+
 (* A started workspace's fields, kept once read: its mode never changes. *)
 let fields_cache : (workspace_id, Field.spec list) Hashtbl.t = Hashtbl.create 8
 

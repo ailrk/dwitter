@@ -104,6 +104,9 @@ val docs_with_text    : t -> workspace_id -> (int * string * int) list
 
 (* --- Modes (storage only; what a mode is, and the built-in ones, are Mode's) --- *)
 val saved_modes        : t -> string list              (* the saved modes' JSON documents *)
+val mode_savers        : t -> (string * (string * float)) list   (* id -> (saved by, when) *)
+val save_mode          : t -> id:string -> by:string -> string -> unit   (* added, or replacing the same id *)
+val delete_mode        : t -> string -> unit
 val workspace_mode     : t -> workspace_id -> string option   (* its mode's JSON; None: in setup *)
 (* Fixes [doc] as the workspace's mode, if it has none yet. *)
 val set_workspace_mode : t -> workspace_id -> string -> unit

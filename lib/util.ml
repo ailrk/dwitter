@@ -110,6 +110,42 @@ let rec remove_tree path =
          st_size
        with Sys_error _ -> 0)
 
+(* [src] copied to [dst] in blocks, never whole in memory (a file may be
+   gigabytes). *)
+let copy_file src dst =
+  let buf = Bytes.create 65536 in
+  In_channel.with_open_bin src (fun ic ->
+    Out_channel.with_open_bin dst (fun oc ->
+      let rec go () =
+        match In_channel.input ic buf 0 (Bytes.length buf) with
+        | 0 -> ()
+        | n ->
+            Out_channel.output oc buf 0 n;
+            go ()
+      in
+      go ()))
+
+(* [dst] made to hold what [src] holds, sub-folders too, each file a hard
+   link to its original (a copy when they are on different filesystems), so
+   nothing is stored twice.  Files already at [dst] are left alone.
+   -> how many files it now holds from [src]. *)
+let rec link_tree src dst =
+  mkdir_p dst;
+  let entries = try Sys.readdir src with Sys_error _ -> [||] in
+  let one name =
+    let from = Filename.concat src name and target = Filename.concat dst name in
+    match Unix.lstat from with
+    | { Unix.st_kind = Unix.S_DIR; _ } -> link_tree from target
+    | { Unix.st_kind = Unix.S_REG; _ } when Sys.file_exists target -> 1
+    | { Unix.st_kind = Unix.S_REG; _ } ->
+        (try Unix.link from target with
+         | Unix.Unix_error (Unix.EXDEV, _, _) -> copy_file from target);
+        1
+    | _ -> 0
+    | exception Unix.Unix_error _ -> 0
+  in
+  Array.fold_left (fun n name -> n + one name) 0 entries
+
 (* Does [prefix] start at index [i] of [s]? *)
 let starts_at s i prefix =
   let n = String.length prefix in

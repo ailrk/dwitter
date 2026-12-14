@@ -1032,6 +1032,28 @@ let start_trial (a : admin) ~workspace ~by ~docs ~chunks =
   admin_log a "lab" (Printf.sprintf "trial %d: %d documents" trial (List.length docs));
   Ok trial
 
+(* A new workspace [name] from [from]: in setup (its mode chosen afresh),
+   with [from]'s inbox files linked into its own inbox and its other
+   sources watched again; their text, already extracted, is shared by
+   content.  Members are not carried over: its creator runs it.
+   -> it, and the sources that couldn't be added (why). *)
+let clone_workspace (a : admin) ~from name =
+  let data_dir = a.a_cfg.data_dir in
+  let* workspace = create_workspace a name in
+  let files = Util.link_tree (Source.inbox_dir ~data_dir from) (Source.inbox_dir ~data_dir workspace) in
+  let inbox = Source.inbox_dir ~data_dir from in
+  let carried (src : Source.t) =
+    let own_inbox = src.spec = "dir:" ^ inbox || src.name = "dir:" ^ inbox in
+    if src.workspace <> from || own_inbox then None
+    else
+      match add_source a ~workspace src.spec with
+      | Ok _ -> None
+      | Error e -> Some (Printf.sprintf "%s: %s" src.name e)
+  in
+  let failed = List.filter_map carried (Watcher.sources a.a_watcher) in
+  admin_log a "workspace" (Printf.sprintf "%s from workspace %d: %d inbox files" name (let (WorkspaceId n) = from in n) files);
+  Ok (workspace, failed)
+
 let retry_failed (a : admin) doc_id =
   let s = a.a_state in
   let tasks = Store.requeue_failed s.store ~doc_id in
@@ -1058,6 +1080,9 @@ let handle_command ~sw (a : admin) (command : Types.command) =
   | Types.Start_workspace { workspace; mode; reply } -> Eio.Promise.resolve reply (start_workspace a ~workspace mode)
   | Types.Start_trial { workspace; by; docs; chunks; reply } ->
       Eio.Promise.resolve reply (start_trial a ~workspace ~by ~docs ~chunks)
+  | Types.Clone_workspace { from; name; reply } ->
+      (* adding its sources lists each once, over the network: not in line *)
+      Eio.Fiber.fork ~sw (fun () -> Eio.Promise.resolve reply (clone_workspace a ~from name))
 
 let commander ~sw (a : admin) (ctl : Types.pipeline_control) () =
   let handle command =
