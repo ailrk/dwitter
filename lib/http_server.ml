@@ -95,6 +95,24 @@ let write_response ?(headers = []) flow status body =
   let response = Printf.sprintf "HTTP/1.1 %d %s\r\n%s\r\n\r\n%s" status (reason_phrase status) header_lines body in
   Eio.Buf_write.with_flow flow (fun bw -> Eio.Buf_write.string bw response)
 
+(* A file as the answer, read from disk as it is sent: a document may be
+   gigabytes, never held whole in memory.  [answered] reports it as (200,
+   ""). *)
+let write_file ?(headers = []) flow path =
+  (match Eio.Fiber.get answer_key with
+   | Some answer when !answer = None -> answer := Some (200, "")
+   | _ -> ());
+  Eio.Path.with_open_in path (fun src ->
+    let size = Optint.Int63.to_string (Eio.File.stat src).size in
+    let all_headers = [ ("Content-Length", size); ("Connection", "close") ] @ headers in
+    let head =
+      all_headers
+      |> List.map (fun (k, v) -> k ^ ": " ^ v)
+      |> String.concat "\r\n"
+    in
+    Eio.Flow.copy_string (Printf.sprintf "HTTP/1.1 200 OK\r\n%s\r\n\r\n" head) flow;
+    Eio.Flow.copy src flow)
+
 let write_json flow status json =
   write_response flow status json ~headers:[ ("Content-Type", "application/json") ]
 

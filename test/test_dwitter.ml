@@ -577,8 +577,8 @@ let model_reply system =
   let has s = Util.contains system s in
   (* the fixed part of every compile prompt: whatever its template says *)
   if has {|{"pois":|} then
-    {|{"pois":[{"fact":"Foxes are quick and jump over dogs.","why":"Speed matters.","hook":"How fast?","tags":["foxes"]},
-               {"fact":"Dogs are often lazy in the afternoon.","why":"Rest matters.","hook":"Why rest?","tags":["dogs"]}]}|}
+    {|{"pois":[{"fact":"Foxes are quick and jump over dogs.","quote":"The quick brown fox jumps over the lazy dog.","why":"Speed matters.","hook":"How fast?","tags":["foxes"]},
+               {"fact":"Dogs are often lazy in the afternoon.","quote":"Dogs nap in the afternoon sun.","why":"Rest matters.","hook":"Why rest?","tags":["dogs"]}]}|}
   else
     {|{"content":"Foxes jump over **dogs**. That is the whole story, told plainly and briefly for the test.","tags":["animals"]}|}
 
@@ -706,6 +706,27 @@ let doc_with_queued st (WorkspaceId k as w) name n =
                 created_at = float_of_int i; diagram = None; doc_position = None })
   done;
   doc_id
+
+let cite_tests = [
+  case "a quote found as people read: case, spacing, curly quotes, a word broken across lines" (fun () ->
+    let text = "Page one ends here.\x0cOn page two the Court held that the\nlease was\n  void ab initio, and that the land-\nlord\u{2019}s notice was late.\x0cPage three." in
+    let at quote = Cite.find text ~quote in
+    check Alcotest.bool "found" true (at "the court held that the lease was void" <> None);
+    check Alcotest.bool "hyphenated at a line end, curly quote" true (at "the landlord's notice was late" <> None);
+    check Alcotest.bool "not there" true (at "the lease was valid from the start" = None);
+    check Alcotest.bool "too short to place" true (at "the" = None);
+    let page quote = Option.bind (at quote) (Cite.page_at text) in
+    check Alcotest.(option int) "its page" (Some 2) (page "the court held that the lease was void");
+    check Alcotest.(option int) "the first page" (Some 1) (page "page one ends here");
+    check Alcotest.(option int) "no page breaks, no pages" None (Cite.page_at "plain text" 3);
+    (* only within the chunk it came from *)
+    let page_two = String.index text '\x0c' + 1 in
+    check Alcotest.bool "outside its chunk: not found" true
+      (Cite.locate ~text ~start:0 ~stop:page_two "the court held that the lease was void" = None);
+    check Alcotest.(option int) "within it: cited, with its page" (Some 2)
+      (Option.bind (Cite.locate ~text ~start:page_two ~stop:(String.length text) "the court held that the lease was void")
+         (fun (c : Cite.t) -> c.page)));
+]
 
 let field_tests = [
   case "a field's value: shown for people, indexed for grouping, merged when a point is found again" (fun () ->
@@ -1184,6 +1205,9 @@ let pipeline env ~port = [
                      ~sources:[source] ~log_fn:ignore ctl)
         (fun () -> wait_for_posts (Eio.Time.now clock +. 30.)));
     check Alcotest.int "POIs" 2 (count "SELECT COUNT(*) FROM pois");
+    check Alcotest.int "the quote in the text: cited" 1 (count "SELECT COUNT(*) FROM pois WHERE quote LIKE 'The quick brown fox%'");
+    check Alcotest.int "the quote not in it: dropped, never invented" 0 (count "SELECT COUNT(*) FROM pois WHERE quote LIKE 'Dogs nap%'");
+    check Alcotest.int "a plain text has no pages" 0 (count "SELECT COUNT(*) FROM pois WHERE page IS NOT NULL");
     check Alcotest.int "text stored" 1 (count "SELECT COUNT(*) FROM doc_texts");
     check Alcotest.int "nothing failed" 0 (count "SELECT COUNT(*) FROM tasks WHERE status = 'failed'"));
 
@@ -1711,6 +1735,29 @@ let access_tests env ~port = [
       check Alcotest.bool "the workspace list names it" true
         (Util.contains (get as_cy "/api/workspaces") {|"mode":{"id":"litigation","name":"Litigation"}|})));
 
+  case "a source document: opened by its workspace's members, recorded" (fun () ->
+    with_router env ~port (fun { st; as_owner; as_amy; as_bob; as_cy; anyone; status; get; _ } ->
+      let dir = temp_dir "dwitter-docs" in
+      let path = Filename.concat dir "memo.txt" in
+      Out_channel.with_open_text path (fun oc -> output_string oc "the memo itself");
+      Store.insert_doc st ~workspace:(WorkspaceId 2) ~source:("dir:" ^ dir) { file_name = "memo.txt"; file_path = path; hash = DocHash "memo" };
+      let id = Option.get (Store.get_doc_id st ~workspace:(WorkspaceId 2) (DocHash "memo")) in
+      let url = Printf.sprintf "/api/doc?id=%d" id in
+      check Alcotest.string "cy, its manager: the file" "the memo itself" (get as_cy url);
+      check Alcotest.int "bob, a reader, a member too" 200 (status as_bob url);
+      check Alcotest.int "the owner" 200 (status as_owner url);
+      check Alcotest.int "amy, no access to it: no" 403 (status as_amy url);
+      check Alcotest.int "not signed in: no" 401 (status anyone url);
+      check Alcotest.int "no such document" 404 (status as_cy "/api/doc?id=99999");
+      Sys.remove path;
+      check Alcotest.int "its file gone: said so" 404 (status as_cy url);
+      ignore (status anyone "/api/me");
+      let opened = List.filter (fun (e : Store.audit_entry) -> e.au_action = "GET /api/doc")
+          (Store.audit_entries st ~scope:`All ~limit:50 ()) in
+      check Alcotest.bool "each opening recorded, refusals too" true
+        (List.exists (fun (e : Store.audit_entry) -> e.au_outcome = "ok") opened
+         && List.exists (fun (e : Store.audit_entry) -> e.au_outcome = "refused") opened)));
+
   case "the library: saved by those who may start workspaces" (fun () ->
     with_router env ~port (fun { as_owner; as_amy; as_bob; as_cy; status; _ } ->
       let lit = Option.get (List.find_opt (fun (m : Mode.t) -> m.id = "litigation") Mode.built_in) in
@@ -1952,6 +1999,7 @@ let () =
         "audit",    audit_tests;
         "mode",     mode_tests;
         "field",    field_tests;
+        "cite",     cite_tests;
         "watcher",  watcher env;
         "store",    store;
         "liveness", liveness;

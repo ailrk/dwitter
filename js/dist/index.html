@@ -51,21 +51,20 @@
 <script src="/menu.js"></script>
 <script>
 const workspace = Number(new URLSearchParams(location.search).get('workspace')) || 1;
+let viewer = null;   // /api/me: who is reading (null: no one signed in)
 
 initFeed({
   getWorkspace: () => workspace,
   canRead: () => true,
   isFeedActive: () => true,
   emptyHint: 'Content is on its way.',
+  // a citation links to its document for the workspace's members only
+  canOpenDocs: () => !!(viewer && viewer.workspaces.some(w => w.id === workspace && w.member)),
 });
-
-loadMore();
-loadSharedItem();
-connectStream();
 
 // Who is reading: the account menu, and the workspaces they may switch
 // between (one: its name; several: a picker).
-fetch('/api/me').then(r => r.ok ? r.json() : null).catch(() => null).then(me => {
+function showViewer(me) {
   renderAccountMenu(document.getElementById('account'), me, { here: 'feed' });
   if (!me) return;
   const here = me.workspaces.find(w => w.id === workspace);
@@ -78,6 +77,16 @@ fetch('/api/me').then(r => r.ok ? r.json() : null).catch(() => null).then(me => 
     pick.replaceChildren(...me.workspaces.map(w => new Option(w.name, w.id, false, w.id === workspace)));
     pick.style.display = '';
   }
+}
+
+// who is reading first: posts are drawn knowing whether they may open
+// their documents
+fetch('/api/me').then(r => r.ok ? r.json() : null).catch(() => null).then(me => {
+  viewer = me;
+  showViewer(me);
+  loadMore();
+  loadSharedItem();
+  connectStream();
 });
 </script>
 </body>

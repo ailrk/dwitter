@@ -28,6 +28,7 @@ type action =
   | Run_workspace of workspace_id (* members, visibility, deleting, restoring, its audit log *)
   | Hold_workspace                (* a legal hold: the owner *)
   | Run_instance                  (* stats, logs, pausing, strategy, workspaces' weights, the whole audit log: the owner *)
+  | Open_document of workspace_id (* a source document itself: its members and the owner, never visitors of a public feed *)
 
 val check  : Store.t -> who -> action -> (unit, string) result
 val allows : Store.t -> who -> action -> bool

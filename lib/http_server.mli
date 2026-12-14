@@ -24,6 +24,8 @@ val content_type   : string -> string
 val answered       : (unit -> unit) -> (int * string) option
 val write_response : ?headers:(string * string) list -> [> Eio.Flow.sink_ty ] Eio.Resource.t -> int -> string -> unit
 val write_json     : [> Eio.Flow.sink_ty ] Eio.Resource.t -> int -> string -> unit
+(* A file as a 200 answer, streamed from disk, never held whole. *)
+val write_file     : ?headers:(string * string) list -> [> Eio.Flow.sink_ty ] Eio.Resource.t -> _ Eio.Path.t -> unit
 val write_redirect : [> Eio.Flow.sink_ty ] Eio.Resource.t -> string -> unit
 
 (* Serve [port] until cancelled. *)

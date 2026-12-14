@@ -279,6 +279,18 @@ instructions only. dwitter adds what it depends on after them, so a mode
 can't break the pipeline: points come only from the document's text, the
 model's reply has a fixed format, and diagrams and math follow fixed rules.
 
+### Citations
+
+Every point cites its document: the model is asked for the words it rests
+on, and dwitter finds them in the document's text itself, so a citation is
+never invented. A quote that isn't there is dropped (the point stays,
+uncited); one that is gets the page it is on, from the page breaks kept
+when the text was extracted or OCR'd. Under each post you see the quote
+and its page; the workspace's members also get a link that opens the
+document at that page (members only: a public feed's readers see the
+quote, not the document). Opening a document is recorded in the audit
+log. Texts extracted before pages were kept have quotes, but no pages.
+
 ## Access
 
 Each account has a role across the instance:

@@ -1625,6 +1625,7 @@ initFeed({
   canRead: () => canRead(),
   isFeedActive: () => currentView === 'feed',
   emptyHint: 'Drop a PDF into the watch folder<br>and the pipeline will process it.',
+  canOpenDocs: () => !!(me && me.workspaces.some(w => w.id === workspace && w.member)),
   extraDweetActions: d => `<button class="flag-btn editor-only" title="Flag this dweet" onclick="flagDweet(this, ${d.id})">⚑</button>`,
   onStatus: () => {
     cacheReady = true;
@@ -3034,6 +3035,7 @@ function renderTrialResults() {
         <div class="card lab-point">
           <div class="lab-fact">${esc(p.fact)}</div>
           ${fieldBits(p)}
+          ${pointCite(p)}
           ${p.tags.length ? `<div class="lab-tags">${p.tags.map(x => '#' + esc(x)).join(' ')}</div>` : ''}
           ${p.post ? `<details class="lab-post"><summary>Its post</summary>
               <div class="dweet-content">${buildContentHtml(p.post.content)}</div>

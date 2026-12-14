@@ -677,3 +677,14 @@ input[type=checkbox], input[type=radio] { accent-color: var(--ink); }
 }
 .point-field dt { color: var(--faint); font-weight: 600; }
 .point-field dd { margin: 0; color: var(--ink-2); overflow-wrap: anywhere; }
+
+/* where a post's point comes from: its quote, and the page */
+.point-cite {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 10px 0 2px;
+  padding-left: 10px; border-left: 2px solid var(--line-ctrl);
+  font: 13px/1.5 var(--serif); color: var(--muted);
+}
+.point-cite q { font-style: italic; }
+.cite-open, .cite-page { font: 12px var(--sans); color: var(--faint); white-space: nowrap; }
+.cite-open { color: var(--info); text-decoration: none; }
+.cite-open:hover { text-decoration: underline; }

@@ -45,6 +45,7 @@ let feedOpts = {
   extraDweetActions: () => '',
   onStatus: null,
   onAuthRequired: () => { location.href = '/login'; },
+  canOpenDocs: () => false,   // its workspace's members may open source documents
 };
 
 function withWs(url) {
@@ -255,6 +256,19 @@ function sourceLinks(labels) {
     ` <span class="from" onclick="addSourceFilter(${arg(l)})">· ${esc(l)}</span>`).join('');
 }
 
+// Where a post's point comes from: its quote, its page, and for those who
+// may open the document (its workspace's members), a link to that page.
+function pointCite(d) {
+  const c = d.cite;
+  if (!c) return '';
+  const where = c.page ? `p. ${c.page}` : '';
+  const open = feedOpts.canOpenDocs() && d.doc_id
+    ? `<a class="cite-open" href="/api/doc?id=${d.doc_id}${c.page ? '#page=' + c.page : ''}" target="_blank" rel="noopener"
+          title="Open the document${c.page ? ' at this page' : ''}">open${c.page ? ' at ' + where : ''} ↗</a>`
+    : (where ? `<span class="cite-page">${where}</span>` : '');
+  return `<div class="point-cite"><q>${esc(c.quote)}</q>${open}</div>`;
+}
+
 // The point's fields its mode declares, beyond prose: "Date March 2021",
 // "People Ann Roe, Acme"...
 function pointFields(fields) {
@@ -279,6 +293,7 @@ function renderDweet(d, prepend) {
     <div class="dweet-content">${buildContentHtml(d.content)}</div>
     ${d.diagram ? `<div class="dweet-diagram"><div class="mermaid">${esc(d.diagram)}</div></div>` : ''}
     ${pointFields(d.fields)}
+    ${pointCite(d)}
     ${docPositionBar(d.doc_position)}
     <div class="dweet-footer">
       <div class="tags">${tags}</div>

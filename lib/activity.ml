@@ -61,6 +61,8 @@ let requests =
   ; logged "POST /api/sources/feed" "Added a feed"
   ; logged "POST /api/sources/remove" "Removed a source"
   ; logged "PUT /api/sources/upload" "Uploaded a file"
+    (* a source document itself, opened from a citation *)
+  ; logged "GET /api/doc" "Opened a document"
 
     (* routine work on the pipeline *)
   ; routine "POST /api/bump" "Bumped a document"

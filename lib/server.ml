@@ -177,6 +177,13 @@ let shown_fields store (fi : Store.feed_item) =
     | [] -> []
     | fields -> [ ("fields", `List fields) ]
 
+(* Where a point comes from: its quote, and page when known. *)
+let cite_json = function
+  | None -> []
+  | Some (c : Cite.t) ->
+      [ ( "cite",
+          `Assoc ([ ("quote", `String c.quote) ] @ Option.to_list (Option.map (fun p -> ("page", `Int p)) c.page)) ) ]
+
 let feed_item_to_json store (fi : Store.feed_item) =
   let strings l = `List (List.map (fun x -> `String x) l) in
   (* sources as the public sees them: labels, never server paths *)
@@ -210,7 +217,7 @@ let feed_item_to_json store (fi : Store.feed_item) =
     Option.to_list (Option.map (fun d -> ("diagram", `String d)) fi.fi_diagram)
     @ Option.to_list (Option.map (fun p -> ("doc_position", `Float p)) fi.fi_doc_position)
   in
-  Yojson.Basic.to_string (`Assoc (common @ origin @ optional @ shown_fields store fi))
+  Yojson.Basic.to_string (`Assoc (common @ origin @ optional @ shown_fields store fi @ cite_json fi.fi_cite))
 
 (* Announce a newly published item (a dweet just posted, a synthesis just
    saved).  Read back from the DB so the event carries the same fields — and
@@ -765,14 +772,16 @@ let handle_trial_results ~workspace (c : ctx) flow (req : Http_server.request) =
                  `Assoc ([ ("content", `String content) ] @ Option.to_list (Option.map (fun d -> ("diagram", `String d)) diagram)))
         in
         `Assoc
-          [ ("id", `Int id)
+          ([ ("id", `Int id)
           ; ("doc", `String (Option.value ~default:"" (List.assoc_opt doc_id names)))
           ; ("chunk", `Int chunk_idx)
           ; ("fact", `String p.fact)
           ; ("tags", `List (List.map (fun t -> `String t) p.tags))
           ; ("fields", `List (List.filter_map (field_json p) fields))
           ; ("post", post)
+          ; ("doc_id", `Int doc_id)
           ]
+          @ cite_json p.cite)
       in
       let body =
         match trial_summary c t with
@@ -805,6 +814,8 @@ let handle_me (c : ctx) flow (w : who) =
              [ ("id", `Int n)
              ; ("name", `String name)
              ; ("access", `String (Access.to_string access))
+             (* a member (not a visitor by its visibility): may open its documents *)
+             ; ("member", `Bool (Policy.allows c.store w (Policy.Open_document id)))
              ])
   in
   let workspaces =
@@ -939,6 +950,41 @@ let if_allowed (c : ctx) flow actor action k =
   match Policy.check c.store actor action with
   | Ok () -> k ()
   | Error e -> json_error flow 403 e
+
+(* --- A source document, opened --- *)
+
+(* GET /api/doc?id=: the document's own file, for its workspace's members
+   (Policy.Open_document), recorded in the audit log.  Shown in the browser
+   only when that is safe — a PDF (opened at #page=N), plain text; anything
+   else (an article's HTML could run script as dwitter) is downloaded. *)
+let handle_open_doc ~env (c : ctx) flow (req : Http_server.request) (w : who) =
+  let doc = Option.bind (doc_id_param req) (fun id -> Option.map (fun d -> (id, d)) (Store.get_doc_by_id c.store id)) in
+  match doc with
+  | None -> json_error flow 404 "no such document"
+  | Some (id, d) ->
+      let workspace = Option.value ~default:default_workspace (Store.doc_workspace c.store id) in
+      about workspace;
+      if_allowed c flow w (Policy.Open_document workspace) (fun () ->
+        if not (Sys.file_exists d.file_path) then
+          json_error flow 404 "its file isn't kept on this server (a copy from S3 or a feed, cleaned up): open it at its source"
+        else
+          let name = Filename.basename d.file_name in
+          let shown, kind =
+            match String.lowercase_ascii (Filename.extension d.file_path) with
+            | ".pdf" -> (true, "application/pdf")
+            | ".txt" | ".md" -> (true, "text/plain; charset=utf-8")
+            | _ -> (false, "application/octet-stream")
+          in
+          let disposition = Printf.sprintf "%s; filename=\"%s\"" (if shown then "inline" else "attachment")
+              (String.map (fun ch -> if ch = '"' || Char.code ch < 32 then '_' else ch) name) in
+          Http_server.write_file flow Eio.Path.(Eio.Stdenv.fs env / d.file_path)
+            ~headers:
+              [ ("Content-Type", kind)
+              ; ("Content-Disposition", disposition)
+              ; ("X-Content-Type-Options", "nosniff")
+              ; ("Content-Security-Policy", "sandbox")
+              ; ("Cache-Control", "private, no-store")
+              ])
 
 (* GET /api/workspaces: the workspaces [actor] may see, and deleted ones
    (restorable until purge_at) it runs; [manageable]: it runs it (members,
@@ -1491,6 +1537,7 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "POST", "/api/sources/remove" -> in_workspace Manager (fun () -> handle_remove_source ~workspace c flow req)
   (* Its mode: seen by its editors; started, once, by its managers *)
   | "GET",  "/api/mode"           -> in_workspace Editor (fun () -> handle_mode ~workspace c flow)
+  | "GET",  "/api/doc"            -> signed_in_api (fun w -> handle_open_doc ~env c flow req w)
   (* Its lab: its managers', while it is in setup *)
   | "GET",  "/api/lab"            -> in_workspace Manager (fun () -> handle_lab ~workspace c flow)
   | "POST", "/api/lab/draft"      -> signed_in_api (fun w -> in_workspace Manager (fun () -> in_setup c flow workspace (fun () -> handle_save_draft ~workspace c flow req w)))

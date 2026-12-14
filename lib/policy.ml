@@ -64,6 +64,7 @@ type action =
   | Run_workspace of workspace_id
   | Hold_workspace
   | Run_instance
+  | Open_document of workspace_id
 
 let is_owner (w : who) = w.role = Role.Owner
 
@@ -100,6 +101,9 @@ let rec check store (w : who) action =
       only (is_owner w) "only the owner can place or lift a legal hold"
   | Run_instance ->
       only (is_owner w) "only the owner runs the instance"
+  | Open_document workspace ->
+      (* a feed may be public; the documents it is made from aren't *)
+      only (own_access store w workspace <> None) "only the workspace's members open its documents"
 
 let allows store w action = Result.is_ok (check store w action)
 
