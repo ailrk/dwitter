@@ -26,21 +26,22 @@ let with_dev_null ~env f =
 
 (* pdftotext produces properly reflowed text; mutool draw -F text outputs
    in visual/draw order, which breaks hyphenated academic PDFs character by
-   character. *)
+   character.  Each page ends with a form feed, so a quote can be told its
+   page (Cite). *)
 let extract_text ~env ~pdf_path ~out_dir =
   with_dev_null ~env @@ fun mgr fs null ->
   let out_file = Filename.concat out_dir "extracted.txt" in
   let run () =
     Eio.Process.run mgr ~stdout:null ~stderr:null
-      [ "pdftotext"; "-nopgbrk"; "-enc"; "UTF-8"; pdf_path; out_file ]
+      [ "pdftotext"; "-enc"; "UTF-8"; pdf_path; out_file ]
   in
   Util.ignore_errors ~default:() run;
   Util.ignore_errors ~default:"" (fun () -> Eio.Path.load Eio.Path.(fs / out_file))
 
-(* Characters that aren't white space. *)
+(* Characters that aren't white space (a page break is). *)
 let nonws s =
   let counts = function
-    | ' ' | '\t' | '\n' | '\r' -> 0
+    | ' ' | '\t' | '\n' | '\r' | '\x0c' -> 0
     | _ -> 1
   in
   String.fold_left (fun n c -> n + counts c) 0 s

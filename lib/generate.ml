@@ -54,7 +54,8 @@ Output ONLY a JSON object in this exact format:
 {"pois":[%s]}
 
 Fields:
-- "fact": the point, drawn from the text (1-2 sentences)%s
+- "fact": the point, drawn from the text (1-2 sentences)
+- "quote": the words in the text it rests on, copied exactly (one sentence or part of one, at most 40 words)%s
 - "tags": 2-4 lowercase topic tags|} (Field.reply_example fields) field_section
 
 (* A prompt: a mode's instructions, then the fixed part. *)
@@ -68,20 +69,21 @@ let step      = max_chars - max_chars / 10
    UTF-8 character, so no chunk begins or ends inside one; that moves them
    by at most 3 bytes, keeping the number of chunks — and stored chunk
    indices — what the stride gives. *)
-let chunk_text s =
+let chunk_spans s =
   let n = String.length s in
   let rec char_start k =
     if k <= 0 || k >= n then k
     else if Char.code s.[k] land 0xC0 = 0x80 then char_start (k - 1)
     else k
   in
-  let chunk_at i =
+  let span_at i =
     let a = char_start i in
-    let b = char_start (min n (a + max_chars)) in
-    String.sub s a (b - a)
+    (a, char_start (min n (a + max_chars)))
   in
-  let rec from i chunks = if i >= n then List.rev chunks else from (i + step) (chunk_at i :: chunks) in
-  if n <= max_chars then [ s ] else from 0 []
+  let rec from i spans = if i >= n then List.rev spans else from (i + step) (span_at i :: spans) in
+  if n <= max_chars then [ (0, n) ] else from 0 []
+
+let chunk_text s = List.map (fun (a, b) -> String.sub s a (b - a)) (chunk_spans s)
 
 (* How many chunks [chunk_text] makes of [n] bytes (give or take the
    UTF-8 adjustment, which never changes the count). *)
@@ -312,7 +314,13 @@ let parse_pois ~fields ~reject text =
     let values = List.filter_map value fields in
     let complete = List.for_all (fun (s : Field.spec) -> (not s.required) || List.mem_assoc s.name values) fields in
     let tags = item |> member "tags" |> to_list |> List.map to_string in
-    if fact = "" || rejected fact || not complete then None else Some { fact; tags; fields = values }
+    (* the quote as given: the pipeline finds it in the text, or drops it *)
+    let cite =
+      match item |> member "quote" with
+      | `String q when String.trim q <> "" -> Some { Cite.quote = String.trim q; page = None }
+      | _ -> None
+    in
+    if fact = "" || rejected fact || not complete then None else Some { fact; tags; fields = values; cite }
   in
   let usable item = try poi_of item with _ -> None in
   match extract_json_for ~key:"pois" text |> Yojson.Basic.from_string |> member "pois" |> to_list with
@@ -344,6 +352,7 @@ let merge_pois (a : poi) (b : poi) : poi =
   { fact = longer a.fact b.fact
   ; tags = union a.tags b.tags
   ; fields = List.filter_map field names
+  ; cite = (match a.cite with Some _ -> a.cite | None -> b.cite)   (* the first found stands *)
   }
 
 (* A point for the model to write from: its claim, then each field it has,

@@ -348,6 +348,7 @@ type feed_item = {
   fi_diagram      : string option;
   fi_doc_position : float option;  (* 0.0–1.0 fraction through the doc; None for syntheses *)
   fi_fields       : (string * Field.value) list;   (* a dweet's point's fields *)
+  fi_cite         : Cite.t option;                 (* and where it comes from *)
 }
 
 (* Position of an item in the feed's publishing order: (created_at, type, id).

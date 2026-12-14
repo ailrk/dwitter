@@ -41,12 +41,13 @@ type doc = {
   hash      : doc_hash;
 }
 
-(* A point: its core (the claim, its tags) and the fields its workspace's
-   mode declares, by name. *)
+(* A point: its core (the claim, its tags, where it comes from) and the
+   fields its workspace's mode declares, by name. *)
 type poi = {
   fact   : string;
   tags   : string list;
   fields : (string * Field.value) list;
+  cite   : Cite.t option;   (* its quote, found in the document, and page *)
 }
 
 type synthesis = {

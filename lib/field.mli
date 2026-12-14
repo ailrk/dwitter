@@ -46,8 +46,8 @@ val kind_name : kind -> string
 
 (* --- Asking the model --- *)
 (* The point object the reply's JSON must hold, as an example
-   ({"fact":"...", ..., "tags":["..."]}), and one line per field saying
-   what goes in it and in what form. *)
+   ({"fact":"...","quote":"...", ..., "tags":["..."]}), and one line per
+   field saying what goes in it and in what form. *)
 val reply_example : spec list -> string
 val field_lines   : spec list -> string
 

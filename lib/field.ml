@@ -31,7 +31,7 @@ type value =
 let max_fields = 12
 
 (* the core's own keys in a point *)
-let reserved = [ "fact"; "tags" ]
+let reserved = [ "fact"; "quote"; "tags" ]
 let entity_kinds = [ "person"; "organization"; "place"; "other" ]
 
 let kind_name = function
@@ -100,7 +100,7 @@ let spec_of_json json =
   let* name = text ~max:32 "name" in
   let* () =
     if valid_name name then Ok ()
-    else Error (Printf.sprintf "field %S: a lower-case name (letters, digits, '_'), not fact or tags" name)
+    else Error (Printf.sprintf "field %S: a lower-case name (letters, digits, '_'), not fact, quote or tags" name)
   in
   let* label = text ~max:40 "label" in
   let* description = text ~max:300 "description" in
@@ -143,7 +143,7 @@ let example = function
 
 let reply_example specs =
   let fields = List.map (fun s -> Printf.sprintf "%S:%s" s.name (example s.kind)) specs in
-  "{" ^ String.concat "," ({|"fact":"..."|} :: fields @ [ {|"tags":["..."]|} ]) ^ "}"
+  "{" ^ String.concat "," ({|"fact":"..."|} :: {|"quote":"..."|} :: fields @ [ {|"tags":["..."]|} ]) ^ "}"
 
 let form = function
   | Text -> "text"

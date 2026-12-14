@@ -12,6 +12,7 @@ val compile_rules             : Field.spec list -> string
 val post_format               : string
 val synthesis_format          : string
 val chunk_text                : string -> string list
+val chunk_spans               : string -> (int * int) list   (* each chunk's (start, end) in the text *)
 val chunk_count               : int -> int   (* chunks of a text of n bytes *)
 val settled_chunks            : string -> string list
 val similar                   : string -> string -> bool

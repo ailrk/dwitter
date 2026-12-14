@@ -60,6 +60,8 @@ let schema = {|
     chunk_idx      INTEGER NOT NULL DEFAULT -1,
     fact           TEXT    NOT NULL,
     fields         TEXT    NOT NULL DEFAULT '{}',   -- its mode's fields, by name (Field)
+    quote          TEXT,                            -- the words it rests on, found in the text (Cite)
+    page           INTEGER,                         -- the page they are on; NULL: unknown
     tags           TEXT    NOT NULL,
     corrections    TEXT,
     synthesized_at REAL,
@@ -214,7 +216,9 @@ let schema = {|
     fact       TEXT    NOT NULL,
     tags       TEXT    NOT NULL,
     fields     TEXT    NOT NULL DEFAULT '{}',
-    created_at REAL    NOT NULL
+    created_at REAL    NOT NULL,
+    quote      TEXT,
+    page       INTEGER
   );
   CREATE INDEX IF NOT EXISTS trial_points_trial ON trial_points (trial_id);
   CREATE TABLE IF NOT EXISTS trial_posts (
@@ -1323,17 +1327,28 @@ let live_docs store =
 
 (* --- POIs --- *)
 
-(* fact, tags, fields *)
+(* The columns a point is read from, in order (with a table prefix). *)
+let poi_cols ?(t = "") () = String.concat ", " (List.map (fun c -> t ^ c) [ "fact"; "tags"; "fields"; "quote"; "page" ])
+
+(* fact, tags, fields, quote, page *)
 let poi_of_cols s i =
   let fields =
     match Yojson.Basic.from_string (text_col s (i + 2)) with
     | json -> Field.values_of_json json
     | exception Yojson.Json_error _ -> []
   in
+  let cite = text_opt_col s (i + 3) |> Option.map (fun quote -> { Cite.quote; page = int_opt_col s (i + 4) }) in
   { fact = text_col s i
   ; tags = tags_of_json (text_col s (i + 1))
   ; fields
+  ; cite
   }
+
+let quote_value (p : poi) = text_opt (Option.map (fun (c : Cite.t) -> c.quote) p.cite)
+let page_value (p : poi) =
+  match p.cite with
+  | Some { page = Some n; _ } -> Int n
+  | _ -> Null
 
 let fields_json (p : poi) = Yojson.Basic.to_string (Field.values_to_json p.fields)
 
@@ -1353,20 +1368,20 @@ let index_poi store poi_id (p : poi) =
    Otherwise insert a new POI and return Some id. *)
 let insert_poi_merge store doc_id chunk_idx (p : poi) =
   let candidates =
-    query store "SELECT id, fact, tags, fields FROM pois WHERE doc_id = ? AND chunk_idx = ?"
+    query store ("SELECT id, " ^ poi_cols () ^ " FROM pois WHERE doc_id = ? AND chunk_idx = ?")
       ~args:[ Int doc_id; Int chunk_idx ]
       (fun s -> (int_col s 0, poi_of_cols s 1))
   in
   let merge (id, existing) =
     let merged = Generate.merge_pois existing p in
-    exec store "UPDATE pois SET fact=?, tags=?, fields=? WHERE id=?"
-      ~args:[ Text merged.fact; Text (tags_to_json merged.tags); Text (fields_json merged); Int id ];
+    exec store "UPDATE pois SET fact=?, tags=?, fields=?, quote=?, page=? WHERE id=?"
+      ~args:[ Text merged.fact; Text (tags_to_json merged.tags); Text (fields_json merged); quote_value merged; page_value merged; Int id ];
     index_poi store id merged
   in
   let insert () =
     exec store
-      {|INSERT INTO pois (doc_id, chunk_idx, fact, tags, fields, created_at)
-        VALUES (?,?,?,?,?,?)|}
+      {|INSERT INTO pois (doc_id, chunk_idx, fact, tags, fields, created_at, quote, page)
+        VALUES (?,?,?,?,?,?,?,?)|}
       ~args:
         [ Int doc_id
         ; Int chunk_idx
@@ -1374,6 +1389,8 @@ let insert_poi_merge store doc_id chunk_idx (p : poi) =
         ; Text (tags_to_json p.tags)
         ; Text (fields_json p)
         ; Float (Unix.gettimeofday ())
+        ; quote_value p
+        ; page_value p
         ];
     let id = last_id store in
     index_poi store id p;
@@ -1387,7 +1404,7 @@ let insert_poi_merge store doc_id chunk_idx (p : poi) =
       Some (insert ())
 
 let get_poi_by_id store id =
-  query_one store "SELECT fact, tags, fields FROM pois WHERE id = ? LIMIT 1" ~args:[Int id]
+  query_one store ("SELECT " ^ poi_cols () ^ " FROM pois WHERE id = ? LIMIT 1") ~args:[Int id]
     (fun s -> poi_of_cols s 0)
 
 let mark_poi_synthesized store poi_id =
@@ -1543,7 +1560,7 @@ let workspace_trials store w =
 
 let insert_trial_point store ~trial ~doc_id ~chunk_idx (p : poi) =
   exec store
-    "INSERT INTO trial_points (trial_id, doc_id, chunk_idx, fact, tags, fields, created_at) VALUES (?,?,?,?,?,?,?)"
+    "INSERT INTO trial_points (trial_id, doc_id, chunk_idx, fact, tags, fields, created_at, quote, page) VALUES (?,?,?,?,?,?,?,?,?)"
     ~args:
       [ Int trial
       ; Int doc_id
@@ -1552,17 +1569,19 @@ let insert_trial_point store ~trial ~doc_id ~chunk_idx (p : poi) =
       ; Text (tags_to_json p.tags)
       ; Text (fields_json p)
       ; Float (Unix.gettimeofday ())
+      ; quote_value p
+      ; page_value p
       ];
   last_id store
 
 (* (trial, its point) *)
 let get_trial_point store id =
-  query_one store "SELECT trial_id, fact, tags, fields FROM trial_points WHERE id = ?" ~args:[ Int id ]
+  query_one store ("SELECT trial_id, " ^ poi_cols () ^ " FROM trial_points WHERE id = ?") ~args:[ Int id ]
     (fun s -> (int_col s 0, poi_of_cols s 1))
 
 (* (id, doc id, chunk, the point), in the order found *)
 let trial_points store trial =
-  query store "SELECT id, doc_id, chunk_idx, fact, tags, fields FROM trial_points WHERE trial_id = ? ORDER BY doc_id, chunk_idx, id"
+  query store ("SELECT id, doc_id, chunk_idx, " ^ poi_cols () ^ " FROM trial_points WHERE trial_id = ? ORDER BY doc_id, chunk_idx, id")
     ~args:[ Int trial ] (fun s -> (int_col s 0, int_col s 1, int_col s 2, poi_of_cols s 3))
 
 let insert_trial_post store ~trial ~point_id (d : dweet) =
@@ -1879,7 +1898,9 @@ let leading_pages store doc_id =
   in
   take 1 (get_page_texts store doc_id)
 
-let join_pages = String.concat "\n\n"
+(* Pages joined with a page break (Cite.page_join), as long as the blank
+   line it replaced: a scan read before keeps its offsets. *)
+let join_pages = String.concat Cite.page_join
 
 (* A doc's text, and whether it is complete: what extraction stored, or for
    a scan still being OCR'd, its leading pages.  Every reader of a doc's
@@ -1897,10 +1918,10 @@ let doc_text_so_far store ~doc_id hash =
    in the text so far (see [Generate.settled_chunks]). *)
 let get_poi_chunk store poi_id =
   match query_one store
-    {|SELECT p.fact, p.tags, p.fields, p.chunk_idx, d.file_name, d.id, d.hash
+    ({|SELECT |} ^ poi_cols ~t:"p." () ^ {|, p.chunk_idx, d.file_name, d.id, d.hash
       FROM pois p JOIN docs d ON d.id = p.doc_id
-      WHERE p.id = ? LIMIT 1|} ~args:[Int poi_id]
-    (fun s -> (poi_of_cols s 0, int_col s 3, text_col s 4, int_col s 5, DocHash (text_col s 6)))
+      WHERE p.id = ? LIMIT 1|}) ~args:[Int poi_id]
+    (fun s -> (poi_of_cols s 0, int_col s 5, text_col s 6, int_col s 7, DocHash (text_col s 8)))
   with
   | None -> None
   | Some (poi, chunk_idx, name, doc_id, hash) ->
@@ -1945,6 +1966,7 @@ type feed_item = {
   fi_diagram      : string option;
   fi_doc_position : float option;  (* 0.0–1.0 fraction through the doc; None for syntheses *)
   fi_fields       : (string * Field.value) list;   (* a dweet's point's fields *)
+  fi_cite         : Cite.t option;                 (* and where it comes from *)
 }
 
 (* Position of an item in the feed's publishing order: (created_at, type, id).
@@ -1980,7 +2002,8 @@ let feed_dweet_select =
            dc.file_name AS source_doc, '[]' AS source_docs, json_array(d.doc_id) AS doc_ids,
            d.created_at AS created_at, d.diagram AS diagram, p.chunk_idx AS chunk_idx,
            (SELECT MAX(p2.chunk_idx)+1 FROM pois p2 WHERE p2.doc_id=p.doc_id) AS chunk_total,
-           json_array(dc.source) AS sources, dc.workspace_id AS workspace, p.fields AS fields
+           json_array(dc.source) AS sources, dc.workspace_id AS workspace, p.fields AS fields,
+           p.quote AS quote, p.page AS page
     FROM dweets d JOIN docs dc ON dc.id=d.doc_id LEFT JOIN pois p ON p.id=d.poi_id|}
 
 let feed_synth_select () =
@@ -1993,7 +2016,7 @@ let feed_synth_select () =
                 FROM json_each(s.source_doc_ids) j JOIN docs dd ON dd.id = j.value) AS sources,
              (SELECT dd.workspace_id FROM json_each(s.source_doc_ids) j
                 JOIN docs dd ON dd.id = j.value LIMIT 1) AS workspace,
-             NULL AS fields
+             NULL AS fields, NULL AS quote, NULL AS page
       FROM syntheses s|} (synth_doc_names "s")
 
 let feed_fields stmt i =
@@ -2025,6 +2048,7 @@ let feed_item_of_row stmt =
     fi_doc_position = doc_position;
     fi_workspace    = WorkspaceId (Sqlite3.column_int stmt 12);
     fi_fields       = feed_fields stmt 13;
+    fi_cite         = text_opt_col stmt 14 |> Option.map (fun quote -> { Cite.quote; page = int_opt_col stmt 15 });
   }
 
 (* Posted items, newest first.  [cursor]:

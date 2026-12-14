@@ -321,14 +321,14 @@ let add_doc store name =
     { file_name = name; file_path = "/nowhere/" ^ name; hash };
   (Option.get (Store.get_doc_id store ~workspace:default_workspace hash), hash)
 
-let poi fact = { fact; tags = ["t"]; fields = [ ("why", Field.Text_v "because") ] }
+let poi fact = { fact; tags = ["t"]; fields = [ ("why", Field.Text_v "because") ]; cite = None }
 
 let store = [
   case "a point's fields: stored, indexed, re-indexed when merged, purged with their workspace" (fun () -> with_store (fun st ->
     Store.insert_doc st ~workspace:default_workspace ~source:"x" { file_name = "a.pdf"; file_path = "/a.pdf"; hash = DocHash "h" };
     let doc_id = Option.get (Store.get_doc_id st ~workspace:default_workspace (DocHash "h")) in
     let people names = Field.Entities_v (List.map (fun n -> { Field.entity = n; entity_kind = "person" }) names) in
-    let point names = { fact = "Ann signed the lease in March."; tags = []; fields =
+    let point names = { fact = "Ann signed the lease in March."; tags = []; cite = None; fields =
         [ ("people", people names); ("date", Field.Date_v { iso = "2021-03"; as_written = "March 2021" }) ] } in
     let id = Option.get (Store.insert_poi_merge st doc_id 0 (point ["Ann"])) in
     let keys field = let r = ref [] in

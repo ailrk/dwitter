@@ -218,6 +218,17 @@ let mode (j : job) =
   | Some m -> m
   | None -> failwith "the workspace isn't started: it has no mode yet"
 
+(* A point as the model gave it, its quote checked: found in the chunk it
+   came from, it is cited with its page; not found, it is dropped (a
+   citation is never invented), the point kept. *)
+let cited ~full_text ~chunk_idx (p : poi) =
+  let cite =
+    match p.cite, List.nth_opt (Generate.chunk_spans full_text) chunk_idx with
+    | Some c, Some (start, stop) -> Cite.locate ~text:full_text ~start ~stop c.quote
+    | _ -> None
+  in
+  { p with cite }
+
 (* Compile tasks for a doc's chunks, if its workspace is started; a
    workspace in setup only has its text extracted (starting it compiles
    what is there). *)
@@ -369,7 +380,7 @@ let compile (j : job) chunk_idx =
     let lang = resolve_lang j.cfg lang in
     let pois = fail_with (Generate.compile_chunk ~env:j.env ~cfg:j.cfg ~backend ~instructions:m.instructions.compile ~fields:m.fields ~reject:m.reject ~corrections ~lang chunk) in
     j.log "compile" (Printf.sprintf "%s → %d POIs" label (List.length pois));
-    List.iter add_poi pois
+    List.iter (fun p -> add_poi (cited ~full_text ~chunk_idx p)) pois
   in
   j.with_llm run
 
@@ -475,7 +486,7 @@ let trial_compile (j : job) ~trial ~chunk_idx =
                ~reject:m.reject ~corrections:[] ~lang chunk)
         in
         j.log "trial" (Printf.sprintf "trial %d, chunk %d → %d points" trial (chunk_idx + 1) (List.length pois));
-        List.iter add pois
+        List.iter (fun p -> add (cited ~full_text ~chunk_idx p)) pois
       in
       j.with_llm run
 
