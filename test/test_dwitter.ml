@@ -511,7 +511,7 @@ let store = [
     check Alcotest.bool "nothing yet" true (Store.doc_text_so_far st ~doc_id:id hash = None);
     List.iter (fun n -> ignore (Store.save_page_text st id n (Printf.sprintf "page %d" n))) [1; 2; 4];
     check Alcotest.(option (pair string bool)) "pages 1-2, page 4 waits for 3"
-      (Some ("page 1\n\npage 2", false)) (Store.doc_text_so_far st ~doc_id:id hash);
+      (Some ("page 1" ^ Cite.page_join ^ "page 2", false)) (Store.doc_text_so_far st ~doc_id:id hash);
     Store.save_doc_text st hash "the whole text" "vision";
     check Alcotest.(option (pair string bool)) "complete"
       (Some ("the whole text", true)) (Store.doc_text_so_far st ~doc_id:id hash)));
