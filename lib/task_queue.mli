@@ -1,5 +1,6 @@
 (* The queue of tasks waiting for a runner, and the order they are served
-   in: workspaces not paused take turns by weight (weighted fair queuing,
+   in: a trial's (the lab's) first, whatever its workspace; then workspaces
+   not paused take turns by weight (weighted fair queuing,
    counted in tasks; one back from idle starts level, with no banked turns),
    then the workspace's strategy chooses among its docs, bumped
    ones (Boost.Up) first and dropped ones last — within the workspace, so a

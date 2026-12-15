@@ -212,9 +212,24 @@ let ready_workspaces ~accept q =
   |> List.filter_map with_settings
   |> List.sort furthest_behind
 
-(* The workspace furthest behind, then its strategy within it; its clock
-   moves on by 1/weight. *)
+(* A trial (the lab) is someone waiting at the screen for what they asked
+   for: served before any workspace's turn, its workspace paused or not,
+   and taking no turn from it. *)
+let trial_pop_locked ~accept q =
+  let is_trial (t : Task.t) = Task.is_trial t.kind && accept t in
+  let found (doc_id, tasks) = best_first ~accept:is_trial tasks |> Option.map (fun f -> (doc_id, f)) in
+  match List.find_map found q.by_doc with
+  | Some (doc_id, (task, remaining)) ->
+      set_tasks_locked q doc_id remaining;
+      Some task
+  | None -> None
+
+(* A trial first; else the workspace furthest behind, then its strategy
+   within it; its clock moves on by 1/weight. *)
 let try_pop_locked ~accept q =
+  match trial_pop_locked ~accept q with
+  | Some _ as trial -> trial
+  | None ->
   match ready_workspaces ~accept q with
   | [] -> None
   | (at, w, settings) :: _ ->

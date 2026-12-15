@@ -835,20 +835,35 @@ let run_task_guarded ~env ~sw ~cfg (s : state) ~slot (task : Task.t) =
    the runner waited for work): give it back. *)
 let give_back (s : state) (task : Task.t) = Task_queue.push s.queue task.doc_id task
 
-(* [step ()] over and over, waiting while paused. *)
-let run_forever (s : state) step =
+(* While the pipeline is paused only a trial may run: the lab is a person's
+   doing, not the pipeline's. *)
+let runnable (s : state) (t : Task.t) = Task.is_trial t.kind || not !(s.paused)
+
+(* [step ()] over and over: each takes a task it may run, waiting for one. *)
+let run_forever (_ : state) step =
   let rec loop () =
-    if !(s.paused) then Eio.Time.sleep s.clock 0.5 else step ();
+    step ();
     Eio.Fiber.yield ();
     loop ()
   in
   loop ()
 
+(* Paused or resumed: runners waiting for a task look again, as what they
+   may take has changed. *)
+let pause_watch (s : state) () =
+  let rec loop was =
+    Eio.Time.sleep s.clock 0.5;
+    let now = !(s.paused) in
+    if now <> was then Task_queue.wake s.queue;
+    loop now
+  in
+  loop !(s.paused)
+
 let llm_runner ~env ~sw ~cfg (s : state) ~runner (slot : Types.llm_backend) =
   let url = slot.url in
   let take_and_run () =
-    let task = Task_queue.pop s.queue ~accept:(fun t -> Task.needs_llm t.Task.kind) in
-    if !(s.paused) || Breaker.blocked s.breaker url ~runner then begin
+    let task = Task_queue.pop s.queue ~accept:(fun t -> Task.needs_llm t.Task.kind && runnable s t) in
+    if not (runnable s task) || Breaker.blocked s.breaker url ~runner then begin
       give_back s task;
       Breaker.abort s.breaker url ~runner
     end
@@ -861,8 +876,8 @@ let llm_runner ~env ~sw ~cfg (s : state) ~runner (slot : Types.llm_backend) =
 
 let local_runner ~env ~sw ~cfg (s : state) =
   run_forever s (fun () ->
-    let task = Task_queue.pop s.queue ~accept:(fun t -> not (Task.needs_llm t.Task.kind)) in
-    if !(s.paused) then give_back s task else run_task_guarded ~env ~sw ~cfg s ~slot:None task)
+    let task = Task_queue.pop s.queue ~accept:(fun t -> not (Task.needs_llm t.Task.kind) && runnable s t) in
+    if not (runnable s task) then give_back s task else run_task_guarded ~env ~sw ~cfg s ~slot:None task)
 
 (* --- Main entry point --- *)
 
@@ -1303,5 +1318,5 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
   let llm_runners = List.mapi (fun runner slot () -> llm_runner ~env ~sw ~cfg s ~runner slot) (llm_slots cfg) in
   let local_runners = List.init cfg.local_concurrency (fun _ () -> local_runner ~env ~sw ~cfg s) in
   let watching () = Watcher.run watcher ~clock:s.clock ~paused:ctl.paused in
-  [ watching; commander ~sw admin ctl; synth_loop ~cfg s; gc_loop s ] @ llm_runners @ local_runners
+  [ watching; commander ~sw admin ctl; synth_loop ~cfg s; gc_loop s; pause_watch s ] @ llm_runners @ local_runners
   |> Eio.Fiber.all

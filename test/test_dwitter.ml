@@ -1527,6 +1527,7 @@ let pipeline env ~port = [
           check Alcotest.bool "no draft yet: no trial" true (Result.is_error (trial [ doc ]));
           Store.set_lab_draft store default_workspace ~by:"ann" (Yojson.Basic.to_string (Mode.to_json lit));
           check Alcotest.bool "not its document" true (Result.is_error (trial [ doc + 100 ]));
+          ctl.paused := true;   (* the pipeline paused: a trial is the lab's, it runs anyway *)
           let id = match trial [ doc ] with Ok id -> id | Error e -> Alcotest.fail e in
           wait 150 "the trial's posts" (fun () ->
             fst (Store.trial_progress store id) = 0 && List.length (Store.trial_posts store id) >= 2);
@@ -1566,6 +1567,7 @@ let pipeline env ~port = [
           wait 150 "the syntheses tried again" (fun () -> fst (Store.trial_progress store id) = 0);
           check Alcotest.int "one doc: nothing to write them with" 0 (List.length (Store.trial_syntheses store id));
           check Alcotest.int "and nothing failed" 0 (snd (Store.trial_progress store id));
+          ctl.paused := false;   (* resumed: the workspace's own work goes on *)
           check Alcotest.bool "started from the draft" true
             (ask (fun reply -> Start_workspace { workspace = default_workspace; mode = `Draft; reply }) = Ok 1);
           check Alcotest.int "the lab cleared" 0 (List.length (Store.workspace_trials store default_workspace));
@@ -2265,6 +2267,17 @@ let task_queue_tests = [
     let served = serve q 6 in
     check Alcotest.int "1 keeps its turns" 3 (count 1 served);
     check Alcotest.(pair int int) "2's turns go to the bumped doc" (3, 0) (count 3 served, count 2 served));
+
+  case "a trial goes before every workspace's turn, its own workspace paused or not" (fun () ->
+    let paused = ref [1] in
+    let q = queue ~paused [(1, 1); (2, 2)] in
+    fill q 1 5; fill q 2 50;
+    let trial i = { Task.id = 9000 + i; doc_id = 1; kind = Task.TrialCompile { trial_id = 7; chunk_idx = i };
+                    doc = { file_name = "d"; file_path = "d"; hash = DocHash "h" } } in
+    Task_queue.push_many q 1 [ trial 0; trial 1 ];
+    let first = List.init 2 (fun _ -> Task_queue.pop q) in
+    check Alcotest.bool "the two trial tasks first" true (List.for_all (fun (t : Task.t) -> Task.is_trial t.kind) first);
+    check Alcotest.int "then only the workspace not paused" 0 (count 1 (serve q 10)));
 
   case "a paused workspace waits; resumed, it doesn't catch up" (fun () ->
     let paused = ref [1] in

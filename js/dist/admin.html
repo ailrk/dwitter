@@ -1424,6 +1424,7 @@ a.src-btn { text-decoration: none; }
       </div>
       <div id="pipeline-actions" class="view-actions manager-only">
         <button id="ws-pause-btn" class="pause-btn running" onclick="toggleWsPause()" title="This workspace's tasks wait; other workspaces go on">Pause workspace</button>
+        <button id="ws-resume-all" class="pause-btn paused" onclick="resumeAll()" style="display:none">Resume everything</button>
       </div>
     </div>
     <div id="pipeline-setup" class="callout setup" role="status">
@@ -3988,9 +3989,17 @@ function updatePauseBanner() {
   const banner = document.getElementById('pipeline-pause-banner');
   const text = document.getElementById('pipeline-pause-text');
   if (!banner || !text) return;
+  // the control shown is the one that changes the state one is in: while the
+  // whole instance is paused, this workspace's own switch changes nothing
+  const owner = me && me.role === 'owner';
+  const wsBtn = document.getElementById('ws-pause-btn'), allBtn = document.getElementById('ws-resume-all');
+  if (wsBtn) wsBtn.style.display = !serveMode && !allPausedState ? '' : 'none';
+  if (allBtn) allBtn.style.display = !serveMode && allPausedState && owner ? '' : 'none';
   if (serveMode) { banner.classList.remove('visible'); return; }
   if (allPausedState) {
-    text.textContent = 'Everything is paused: no workspace runs tasks or polls its sources until the owner resumes it (the pipeline starts paused).';
+    text.textContent = owner
+      ? 'Everything is paused: no workspace reads or writes anything until you resume it.'
+      : "Everything is paused: no workspace reads or writes anything until the instance's owner resumes it.";
     banner.classList.add('visible');
   } else if (wsPausedState) {
     text.textContent = 'This workspace is paused: its tasks wait while the others go on.';
@@ -4009,6 +4018,18 @@ async function toggleWsPause() {
     updatePauseBanner();
     toast(wsPausedState ? 'Workspace paused' : 'Workspace resumed', 'ok');
   } catch (e) { toast(e.message || 'Failed to toggle workspace pause', 'error'); }
+}
+
+// From a workspace's Pipeline: the whole instance resumed, the owner's.
+async function resumeAll() {
+  try {
+    const data = await postJSON('/api/resume', {});
+    allPausedState = !!data.paused;
+    setPauseBtn(allPausedState);
+    updatePauseBanner();
+    toast('Resumed: every workspace runs again', 'ok');
+    if (currentView === 'pipeline') loadPipeline();
+  } catch (e) { toast(e.message || "Couldn't resume", 'error'); }
 }
 
 async function togglePause() {
