@@ -1192,6 +1192,113 @@ select.src-input, .pipeline-ctrl-group select {
   .edit-actions .src-btn { flex: 1 1 auto; }
   .edit-state { flex: 1 1 100%; }
 }
+
+/* ==== Layout: one column, one left edge, one heading per page ====
+   Header, second row and page share the column and its gutter, so the
+   logo, the tabs, the workspace switcher, page text and cards all start
+   on the same line. */
+:root { --col: 980px; --gutter: 24px; }
+header { padding: 0; }
+.header-inner, .subnav-inner { max-width: var(--col); margin: 0 auto; padding: 0 var(--gutter); }
+.header-inner { min-height: 56px; padding-top: 8px; padding-bottom: 8px; }
+.nav { margin-left: 8px; margin-right: auto; }
+
+/* the second row: the switcher, then the tabs, their line on the header's */
+.subnav { margin: 0; border-top: 1px solid var(--line-soft); }
+.subnav-inner { display: flex; align-items: stretch; gap: 0 20px; min-height: 44px; flex-wrap: nowrap; }
+.crumb { padding: 0; gap: 10px; }
+.crumb .ws-select { font-weight: 600; color: var(--ink); }
+.subtabs { align-items: stretch; flex: 1 1 auto; min-width: 0; }
+.sub-btn { display: flex; align-items: center; padding: 0 12px; margin-bottom: -1px; }
+.subnav.bare .subtabs { margin-left: -12px; }   /* no switcher: the first tab's text on the column's edge */
+
+/* a page inside a workspace or Admin: its tab already names it */
+body.in-sub .view-title { display: none; }
+body.in-sub .view-head { padding-top: 20px; align-items: center; min-height: 58px; }
+body.in-sub .view-sub { margin-top: 0; font-size: 13.5px; color: var(--muted); }
+
+/* buttons: black is the one thing to do; everything else is quiet */
+.pause-btn, .pause-btn.running {
+  background: var(--paper-elev); color: var(--ink); border: 1px solid var(--line-ctrl); font-weight: 500;
+}
+.pause-btn.paused { background: var(--ink); color: var(--paper); border-color: var(--ink); font-weight: 600; }
+.pause-btn:hover { opacity: 1; background: var(--paper-2); }
+.pause-btn.paused:hover { background: var(--ink-2); }
+
+/* links in lists and cards: plain until pointed at */
+.ws-card-name a, .row-title a { text-decoration: none; color: inherit; }
+.ws-card-name a:hover, .row-title a:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+/* the list of workspaces: each card opens its workspace */
+.ws-card.opens { cursor: pointer; display: flex; align-items: center; gap: 16px; }
+.ws-card.opens:hover { border-color: var(--line-ctrl); }
+.ws-card.opens .ws-card-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.ws-card .chev-right { color: var(--faint); font-size: 18px; line-height: 1; }
+.ws-list-grid { display: flex; flex-direction: column; gap: 10px; }
+
+/* a setting: its name and what it means on the left, its control on the right */
+.setting-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.setting-name { font: 600 14px var(--sans); color: var(--ink); }
+.setting-help { font: 13px var(--sans); color: var(--faint); margin-top: 2px; }
+#settings-page .members > .members-subhead:first-child { display: none; }
+
+@media (max-width: 720px) {
+  :root { --gutter: 16px; }
+  header { padding: 0; }
+  .header-inner { padding-top: 6px; padding-bottom: 4px; }
+  .nav { margin: 0 calc(-1 * var(--gutter)); padding: 0 var(--gutter) 6px; }
+  .subnav-inner { gap: 0 12px; }
+  body.in-sub .view-head { padding-top: 14px; min-height: 0; }
+  .setting-row { flex-wrap: wrap; }
+}
+
+/* settings: the control keeps its own width */
+.setting-row select, .setting-row .src-input { flex: 0 0 auto; width: auto; min-width: 190px; }
+/* the paused notice: a state, not an alarm */
+#pipeline-pause-banner { background: var(--paper-tint); border-color: var(--line); color: var(--ink-2); }
+.callout { margin-left: var(--gutter); margin-right: var(--gutter); }
+/* the leaderboard: in the column like the rest */
+.lb-section { border-bottom: 0; }
+/* the feed inside the panel: its bar and its column on the panel's column */
+#view-feed .page { max-width: var(--col); padding: 0 var(--gutter) 80px; }
+#view-feed .filter-bar { padding-left: 0; padding-right: 0; }
+#view-feed .feed-ws { margin: 14px 0 6px; }
+.random-btn, .random-btn:hover, .random-btn.active { color: var(--muted); border-color: var(--line-ctrl); }
+.random-btn:hover, .random-btn.active { background: var(--paper-2); color: var(--ink); }
+.more-btn.danger { color: var(--muted); border-color: var(--line-ctrl); }
+.more-btn.danger:hover:not(:disabled) { color: var(--warn); border-color: var(--warn-line); background: var(--warn-bg); }
+
+/* a button may wrap rather than run out of its card */
+.src-btn { max-width: 100%; }
+@media (max-width: 720px) { .src-btn { white-space: normal; text-align: center; } }
+/* destructive buttons repeated down a list: quiet until pointed at */
+.user-actions .src-btn.danger, .members .src-btn.danger, .stat-row .src-btn.danger {
+  color: var(--muted); border-color: var(--line-ctrl); margin-left: 0;
+}
+.user-actions .src-btn.danger:hover:not(:disabled), .members .src-btn.danger:hover:not(:disabled), .stat-row .src-btn.danger:hover:not(:disabled) {
+  color: var(--warn); border-color: var(--warn-line); background: var(--warn-bg);
+}
+#settings-page .ws-delete { margin-left: auto; color: var(--warn); border-color: var(--warn-line); }
+
+/* the feed: a reading column on the panel's left edge; a post's hover
+   reaches into the gutter so its text lines up with everything above */
+#view-feed .filter-bar, #view-feed .feed-ws, #view-feed #list, #view-feed #random-spotlight,
+#view-feed .new-banner, #view-feed .sentinel, #view-feed .empty { max-width: 720px; }
+#view-feed #list .dweet, #view-feed #random-spotlight .dweet { margin-left: calc(-1 * var(--gutter)); margin-right: calc(-1 * var(--gutter)); }
+
+.kpi-grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.pipeline-ctrl-group.share { flex: 0 0 auto; }
+.pipeline-ctrl-group.share input { flex: 0 0 auto; width: 72px; }
+@media (max-width: 720px) {
+  #adminpipe-page .row { flex-wrap: nowrap; }
+  #adminpipe-page .row-main { flex: 1 1 auto; }
+}
+
+.row-actions .src-btn.danger { color: var(--muted); border-color: var(--line-ctrl); margin-left: 0; }
+.row-actions .src-btn.danger:hover:not(:disabled) { color: var(--warn); border-color: var(--warn-line); background: var(--warn-bg); }
+
+a.src-btn { text-decoration: none; }
+#sources-list { padding-top: 6px; }
 </style>
 </head>
 <body>
@@ -1389,13 +1496,9 @@ select.src-input, .pipeline-ctrl-group select {
         <div class="view-title">Workspaces</div>
         <div class="view-sub">Each holds its own sources, members, pipeline and feed</div>
       </div>
-    </div>
-    <div class="block creator-only">
-      <div class="block-head"><div class="stats-heading">New workspace</div></div>
-      <form class="src-add-row" onsubmit="createWorkspace(event)">
-        <input id="ws-name" class="src-input" placeholder="name, e.g. a client or a case" maxlength="64" required>
-        <button class="src-btn primary" type="submit">Create</button>
-      </form>
+      <div class="view-actions creator-only">
+        <button class="src-btn primary" onclick="createWorkspace()">New workspace</button>
+      </div>
     </div>
     <div class="block">
       <div id="ws-list" class="ws-list-grid" data-skeleton="cards"></div>
@@ -1407,9 +1510,20 @@ select.src-input, .pipeline-ctrl-group select {
   <div class="admin-page">
     <div class="view-head">
       <div>
-        <div class="view-title">People</div>
+        <div class="view-title">Users</div>
         <div class="view-sub">Accounts across the instance, and invite links waiting to be used</div>
       </div>
+    </div>
+    <div class="block">
+      <div class="block-head">
+        <div class="stats-heading">Accounts</div>
+        <input id="users-filter" class="src-input" type="search" placeholder="Filter accounts…" style="flex:0 1 220px" oninput="renderUsers()">
+      </div>
+      <div id="users-list" class="row-list" data-skeleton="rows"></div>
+    </div>
+    <div id="invites-section" class="block" style="display:none">
+      <div class="block-head"><div class="stats-heading">Pending invites</div></div>
+      <div id="invites-list" class="row-list"></div>
     </div>
     <div class="block">
       <div class="block-head"><div class="stats-heading">Invite someone</div></div>
@@ -1460,19 +1574,8 @@ select.src-input, .pipeline-ctrl-group select {
           <label for="nu-pw">Temporary password</label>
           <input id="nu-pw" class="src-input" type="password" placeholder="at least 8 characters" minlength="8" required autocomplete="new-password">
         </div>
-        <button class="src-btn primary" type="submit">Add account</button>
+        <button class="src-btn" type="submit">Add account</button>
       </form>
-    </div>
-    <div class="block">
-      <div class="block-head">
-        <div class="stats-heading">Accounts</div>
-        <input id="users-filter" class="src-input" type="search" placeholder="Filter accounts…" style="flex:0 1 220px" oninput="renderUsers()">
-      </div>
-      <div id="users-list" class="row-list" data-skeleton="rows"></div>
-    </div>
-    <div id="invites-section" class="block" style="display:none">
-      <div class="block-head"><div class="stats-heading">Pending invites</div></div>
-      <div id="invites-list" class="row-list"></div>
     </div>
   </div>
 </div>
@@ -1505,15 +1608,15 @@ select.src-input, .pipeline-ctrl-group select {
         <div id="sources-sub" class="view-sub">Where this workspace's documents come from</div>
       </div>
     </div>
+    <div id="sources-list" class="card-list" data-skeleton="cards"></div>
     <div class="block manager-only">
       <div class="block-head"><div class="stats-heading">Add a feed</div></div>
       <form class="src-add-row" onsubmit="addFeed(event)">
         <input id="feed-url" class="src-input" type="url" placeholder="paste an RSS or Atom link" required>
-        <button id="feed-add" class="src-btn primary" type="submit">Add feed</button>
+        <button id="feed-add" class="src-btn" type="submit">Add feed</button>
       </form>
       <div id="feed-msg" class="src-msg"></div>
     </div>
-    <div id="sources-list" class="card-list" data-skeleton="cards"></div>
   </div>
 </div>
 
@@ -1813,6 +1916,8 @@ function renderNav(r) {
   const sub = document.getElementById('subnav');
   const inWorkspace = r.top === 'workspaces' && r.ws, inAdmin = r.top === 'admin';
   sub.hidden = !(inWorkspace || inAdmin);
+  sub.classList.toggle('bare', !!inAdmin);
+  document.body.classList.toggle('in-sub', !!(inWorkspace || inAdmin));
   document.getElementById('crumb').style.display = inWorkspace ? '' : 'none';
   const tabs = inWorkspace ? WS_TABS.filter(t => mayOpen(t[0])).map(t => [t[0], t[1], 'workspaces/' + r.ws + '/' + t[0]])
                            : inAdmin ? ADMIN_TABS.map(t => [t[0], t[1], 'admin/' + t[0]]) : [];
@@ -2556,19 +2661,19 @@ async function loadWorkspaces() {
       w.paused && !w.deleted_at ? '<span class="ws-pill warn">paused</span>' : '',
       w.legal_hold ? '<span class="ws-pill gold">legal hold</span>' : '',
     ].filter(Boolean).join('');
-    const action = w.deleted_at
-      ? (w.manageable ? `<button class="src-btn primary" onclick="workspaceAction('restore', ${w.id})">Restore</button>` : '')
-      : `<button class="src-btn primary" onclick="go('workspaces/${w.id}')">Open</button>`;
+    const sub = `<div class="src-state">${w.mode ? esc(w.mode.name) : 'Not started'}</div>`;
+    if (w.deleted_at) return `
+      <div class="ws-card is-deleted opens">
+        <div class="ws-card-main"><div class="ws-card-title"><span class="ws-card-name">${esc(w.name)}</span>${pills}</div>${sub}</div>
+        ${w.manageable ? `<button class="src-btn" onclick="workspaceAction('restore', ${w.id})">Restore</button>` : ''}
+      </div>`;
     return `
-      <div class="ws-card${w.deleted_at ? ' is-deleted' : ''}">
-        <div class="ws-card-head">
-          <div class="ws-card-title">
-            <span class="ws-card-name">${w.deleted_at ? esc(w.name) : `<a href="#/workspaces/${w.id}">${esc(w.name)}</a>`}</span>
-            ${pills}
-          </div>
-          <div class="user-actions">${action}</div>
+      <div class="ws-card opens" onclick="go('workspaces/${w.id}')">
+        <div class="ws-card-main">
+          <div class="ws-card-title"><span class="ws-card-name"><a href="#/workspaces/${w.id}">${esc(w.name)}</a></span>${pills}</div>
+          ${sub}
         </div>
-        <div class="src-state">${w.mode ? 'Mode: ' + esc(w.mode.name) : 'Not started'}</div>
+        <span class="chev-right" aria-hidden="true">›</span>
       </div>`;
   }).join('') || '<div class="row-empty">No workspace yet.</div>';
 }
@@ -2586,19 +2691,20 @@ async function loadSettings() {
     owner && !w.default ? `<button class="src-btn" onclick="workspaceAction('hold', ${w.id}, ${!w.legal_hold})">${w.legal_hold ? 'Release legal hold' : 'Place legal hold'}</button>` : '',
     !w.default ? (w.legal_hold
       ? '<button class="src-btn" disabled title="Release the legal hold first">Delete workspace</button>'
-      : `<button class="src-btn danger" onclick="deleteWorkspace(${w.id}, ${esc(JSON.stringify(w.name))})">Delete workspace…</button>`) : '',
+      : `<button class="src-btn danger ws-delete" onclick="deleteWorkspace(${w.id}, ${esc(JSON.stringify(w.name))})">Delete workspace…</button>`) : '',
   ].filter(Boolean).join('');
   box.innerHTML = `
     <div class="block">
-      <div class="block-head"><div class="stats-heading">Visibility</div></div>
-      <div class="card">
-        <select class="src-input" aria-label="Who reads it besides its members" onchange="setVisibility(${w.id}, this.value)">
+      <div class="card setting-row">
+        <div><div class="setting-name">Visibility</div><div class="setting-help">Who reads its feed besides its members</div></div>
+        <select class="src-input" aria-label="Visibility" onchange="setVisibility(${w.id}, this.value)">
           ${[['private', 'Members only'], ['internal', 'Signed-in users'], ['public', 'Anyone']].map(([v, l]) =>
             `<option value="${v}"${v === w.visibility ? ' selected' : ''}>${l}</option>`).join('')}
         </select>
       </div>
     </div>
     <div class="block">
+      <div class="block-head"><div class="stats-heading">Members</div></div>
       <div id="members-${w.id}" class="members card"></div>
     </div>
     ${actions ? `<div class="block"><div class="block-head"><div class="stats-heading">This workspace</div></div>
@@ -2631,14 +2737,14 @@ async function loadAdminPipeline() {
         <div class="row-title"><a href="#/workspaces/${w.id}/pipeline">${esc(w.name)}</a></div>
         <div class="row-sub">${w.mode ? esc(w.mode.name) : 'not started'} · ${w.docs} docs</div>
       </div>
-      <label class="pipeline-ctrl-group" title="Its share of the machine's turns against the other workspaces">Share
+      <label class="pipeline-ctrl-group share" title="Its share of the machine's turns against the other workspaces">Share
         <input type="number" class="src-input" min="1" max="100" value="${w.weight}" style="width:72px" onchange="setWeight(${w.id}, this.value)">
       </label>
       <button class="src-btn" onclick="setWorkspacePaused(${w.id}, ${!w.paused})">${w.paused ? 'Resume' : 'Pause'}</button>
     </div>`;
   box.innerHTML = `
     <div class="block">
-      <div class="kpi-grid">
+      <div class="kpi-grid three">
         ${kpi('Running', s.task_running, 'tasks at work now', s.task_running > 0 ? 'active' : '')}
         ${kpi('Waiting', s.task_pending, 'for their turn')}
         ${kpi('Failed', s.task_failed, 'none', s.task_failed > 0 ? 'warn' : '')}
@@ -3569,13 +3675,14 @@ function switchWorkspace(id, quiet = false) {
   if (!quiet) renderRoute();
 }
 
-async function createWorkspace(e) {
-  e.preventDefault();
-  const name = document.getElementById('ws-name');
+async function createWorkspace() {
+  const name = await openModal({
+    title: 'New workspace', mode: 'input', placeholder: 'A name: a client, a case, a subject', confirmLabel: 'Create',
+  });
+  if (!name || !name.trim()) return;
   try {
-    const { id } = await postJSON('/api/workspaces/add', { name: name.value.trim() });
-    toast(`Created ${name.value.trim()}: upload files or add feeds in Sources`, 'ok');
-    name.value = '';
+    const { id } = await postJSON('/api/workspaces/add', { name: name.trim() });
+    toast(`Created ${name.trim()}`, 'ok');
     await loadMe();
     fillWorkspaceSelect();
     wsInfo = {};
