@@ -52,8 +52,12 @@ let schema = {|
     boost           INTEGER NOT NULL DEFAULT 0,
     removed_at      REAL,                         -- when it was removed; NULL unless removed
     created_at      REAL    NOT NULL,
+    lab             INTEGER NOT NULL DEFAULT 0,   -- 1: a test file of the workspace's lab, never its own
     UNIQUE (workspace_id, hash)
   );
+  -- A workspace's own documents: everything that lists, counts or watches
+  -- documents reads this, so a lab's test files are left out in one place.
+  CREATE VIEW IF NOT EXISTS workspace_docs AS SELECT * FROM docs WHERE lab = 0;
   CREATE TABLE IF NOT EXISTS pois (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     doc_id         INTEGER NOT NULL,
@@ -711,7 +715,7 @@ let add_workspace store ~name =
 let all_workspaces store =
   let sql =
     "SELECT " ^ workspace_cols ^ {|,
-       (SELECT COUNT(*) FROM docs d WHERE d.workspace_id = w.id AND d.status <> 'removed')
+       (SELECT COUNT(*) FROM workspace_docs d WHERE d.workspace_id = w.id AND d.status <> 'removed')
      FROM workspaces w ORDER BY w.id|}
   in
   query store sql (fun s -> (workspace_row s, int_col s 9))
@@ -1345,7 +1349,7 @@ let revive_doc store doc_id =
 
 (* (id, workspace, hash, source) of every doc not yet marked removed. *)
 let live_docs store =
-  query store "SELECT id, workspace_id, hash, source FROM docs WHERE status <> 'removed'"
+  query store "SELECT id, workspace_id, hash, source FROM workspace_docs WHERE status <> 'removed'"
     (fun s -> (int_col s 0, WorkspaceId (int_col s 1), DocHash (text_col s 2), text_col s 3))
 
 (* --- POIs --- *)
@@ -1740,10 +1744,39 @@ let delete_trials ?(keep = 0) store w =
       [ "trial_syntheses"; "trial_posts"; "trial_points" ];
     exec store "DELETE FROM trials WHERE id IN (SELECT id FROM gone_trials)")
 
-(* Its lab cleared: the workspace has started. *)
+(* --- The lab's test files: documents marked [lab], never the workspace's
+   own (workspace_docs).  The files themselves are the caller's. --- *)
+
+(* -> its id; a file whose content the workspace has already is that doc *)
+let add_lab_doc store w ~name ~path ~hash:(DocHash hash) =
+  exec store
+    {|INSERT OR IGNORE INTO docs (workspace_id, file_name, file_path, hash, source, lab, created_at)
+      VALUES (?, ?, ?, ?, 'lab', 1, ?)|}
+    ~args:[ ws w; Text name; Text path; Text hash; Float (Unix.gettimeofday ()) ];
+  Option.get (query_one store "SELECT id FROM docs WHERE workspace_id = ? AND hash = ?" ~args:[ ws w; Text hash ]
+                (fun s -> int_col s 0))
+
+let lab_doc_ids store w =
+  query store "SELECT id FROM docs WHERE workspace_id = ? AND lab = 1" ~args:[ ws w ] (fun s -> int_col s 0)
+
+(* Test files deleted, their texts too unless another doc shares them;
+   -> the files' paths. *)
+let delete_lab_docs ?id store w =
+  let only = match id with Some _ -> " AND id = ?" | None -> "" in
+  let args = ws w :: (match id with Some d -> [ Int d ] | None -> []) in
+  let gone = query store ("SELECT file_path, hash FROM docs WHERE workspace_id = ? AND lab = 1" ^ only) ~args
+      (fun s -> (text_col s 0, text_col s 1)) in
+  exec store ("DELETE FROM docs WHERE workspace_id = ? AND lab = 1" ^ only) ~args;
+  List.iter (fun (_, hash) ->
+      exec store "DELETE FROM doc_texts WHERE doc_hash = ? AND doc_hash NOT IN (SELECT hash FROM docs)" ~args:[ Text hash ])
+    gone;
+  List.map fst gone
+
+(* Its lab cleared: the workspace has started.  -> the test files' paths. *)
 let clear_lab store w =
   delete_trials store w;
-  exec store "DELETE FROM lab_drafts WHERE workspace_id = ?" ~args:[ ws w ]
+  exec store "DELETE FROM lab_drafts WHERE workspace_id = ?" ~args:[ ws w ];
+  delete_lab_docs store w
 
 (* A workspace's docs whose text is in, for a trial: (id, name, how many
    chunks).  Counted from the text's length, not by reading it. *)
@@ -1890,7 +1923,7 @@ let load_filter_candidates store ~workspace ~source_label =
   (* every source holding a doc, posts or not yet: searching for one (or for
      its kind) finds it as soon as it is added *)
   let sources =
-    texts "SELECT DISTINCT source FROM docs WHERE status <> 'removed' AND source <> '' AND workspace_id = ?"
+    texts "SELECT DISTINCT source FROM workspace_docs WHERE status <> 'removed' AND source <> '' AND workspace_id = ?"
   in
   (* reversed: equal fuzzy scores keep the order the search has always used *)
   { hit_docs    = List.rev docs
@@ -1924,7 +1957,7 @@ let search_filters store ~cache ~workspace ~source_label ~query =
 
 (* Names of the sources docs are in: for turning a label back into them. *)
 let doc_source_names store =
-  query store "SELECT DISTINCT source FROM docs WHERE source <> ''" (fun s -> text_col s 0)
+  query store "SELECT DISTINCT source FROM workspace_docs WHERE source <> ''" (fun s -> text_col s 0)
 
 (* --- Poster (feed posting queue) --- *)
 
@@ -2301,7 +2334,7 @@ let empty_stats =
 
 let docs_by_source store =
   query store
-    {|SELECT workspace_id, source, COUNT(*) FROM docs WHERE status <> 'removed'
+    {|SELECT workspace_id, source, COUNT(*) FROM workspace_docs WHERE status <> 'removed'
       GROUP BY workspace_id, source ORDER BY workspace_id, source|}
     (fun s -> ((WorkspaceId (int_col s 0), text_col s 1), int_col s 2))
 
@@ -2316,7 +2349,7 @@ let stats_of ?workspace store =
       SUM(CASE WHEN status='done'       THEN 1 ELSE 0 END) AS done_,
       SUM(CASE WHEN status='failed'     THEN 1 ELSE 0 END) AS failed_,
       SUM(CASE WHEN status='removed'    THEN 1 ELSE 0 END) AS removed_
-      FROM docs WHERE ?1 IS NULL OR workspace_id = ?1),
+      FROM workspace_docs WHERE ?1 IS NULL OR workspace_id = ?1),
     tc AS (SELECT
       SUM(CASE WHEN t.status='pending' THEN 1 ELSE 0 END) AS pending,
       SUM(CASE WHEN t.status='running' THEN 1 ELSE 0 END) AS running,
@@ -2381,7 +2414,7 @@ let get_leaderboard store =
       GROUP BY doc_id
     )
     SELECT d.id, d.file_name, t.kind, COUNT(t.id) AS cnt
-    FROM docs d
+    FROM workspace_docs d
     LEFT JOIN tasks  t  ON t.doc_id  = d.id AND t.status = 'done'
     LEFT JOIN totals tt ON tt.doc_id = d.id
     GROUP BY d.id, d.file_name, t.kind
@@ -2465,7 +2498,7 @@ let get_pipeline_status store =
       d.source,
       d.boost,
       d.workspace_id
-    FROM docs d
+    FROM workspace_docs d
     LEFT JOIN task_agg     ta ON ta.doc_id    = d.id
     LEFT JOIN active_kind  ak ON ak.doc_id    = d.id
     LEFT JOIN priority_agg pa ON pa.doc_id    = d.id

@@ -106,7 +106,13 @@ val reset_trial_stage : t -> int -> mode:string -> [ `Posts | `Syntheses ] -> un
 val trial_progress    : t -> int -> int * int
 (* A workspace's trials and all they made, but its [keep] newest. *)
 val delete_trials     : ?keep:int -> t -> workspace_id -> unit
-val clear_lab         : t -> workspace_id -> unit   (* its trials and draft: it has started *)
+(* its trials, draft and test files: it has started; -> the test files' paths *)
+val clear_lab         : t -> workspace_id -> string list
+(* The lab's test files: documents marked lab, which nothing listing a
+   workspace's documents sees (workspace_docs). *)
+val add_lab_doc       : t -> workspace_id -> name:string -> path:string -> hash:doc_hash -> int
+val lab_doc_ids       : t -> workspace_id -> int list
+val delete_lab_docs   : ?id:int -> t -> workspace_id -> string list   (* -> their files' paths *)
 (* Its docs whose text is in: (id, name, chunks). *)
 val docs_with_text    : t -> workspace_id -> (int * string * int) list
 

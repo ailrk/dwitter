@@ -1154,8 +1154,8 @@ let start_workspace (a : admin) ~workspace mode =
         Mode.of_string doc
   in
   let* () = Mode.start s.store workspace m in
-  (* the lab is done with: what trials left goes *)
-  Store.clear_lab s.store workspace;
+  (* the lab is done with: what trials left goes, its test files too *)
+  List.iter (fun path -> try Sys.remove path with Sys_error _ -> ()) (Store.clear_lab s.store workspace);
   let read (doc_id, w, _, _) =
     w = workspace
     && (match Store.get_doc_by_id s.store doc_id with

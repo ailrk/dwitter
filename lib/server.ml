@@ -82,6 +82,7 @@ type ctx = {
   post_now     : workspace_id -> bool;   (* its next queued post, now *)
   serve_mode   : bool;
   web_dir      : string option;   (* None: the copy built into the binary *)
+  data_dir     : string;          (* where uploads go *)
   auth         : Auth.t;
 }
 
@@ -699,7 +700,9 @@ let handle_lab ~workspace (c : ctx) flow =
     Option.bind (Store.lab_draft c.store workspace) (fun doc -> Result.to_option (Mode.of_string doc))
     |> Option.fold ~none:`Null ~some:Mode.to_json
   in
-  let doc (id, name, chunks) = `Assoc [ ("id", `Int id); ("name", `String name); ("chunks", `Int chunks) ] in
+  let lab = Store.lab_doc_ids c.store workspace in
+  let doc (id, name, chunks) =
+    `Assoc [ ("id", `Int id); ("name", `String name); ("chunks", `Int chunks); ("lab", `Bool (List.mem id lab)) ] in
   (* what the model is told at each stage: the draft's instructions, then the
      fixed part dwitter adds *)
   let prompts =
@@ -766,6 +769,53 @@ let handle_save_draft ~workspace (c : ctx) flow (req : Http_server.request) (w :
       let json = Mode.to_json m in
       Store.set_lab_draft c.store workspace ~by:w.name (Yojson.Basic.to_string json);
       Http_server.write_json flow 200 (Yojson.Basic.to_string json)
+
+(* PUT /api/lab/files?file=NAME, the file as the body: a test file for this
+   workspace's lab.  Kept apart from its documents (Store.add_lab_doc), its
+   text read now, whatever the pipeline is doing, and deleted when the
+   workspace starts.  A file with no text layer (a scan) needs OCR, which is
+   the pipeline's: it is refused, saying so. *)
+let handle_lab_file ~env ~workspace (c : ctx) flow (req : Http_server.request) =
+  let name = Filename.basename (query_value req "file") in
+  let dir = Filename.concat (Source.workspace_dir ~data_dir:c.data_dir workspace) "lab" in
+  let path = Filename.concat dir name in
+  let read () =
+    Util.mkdir_p dir;
+    Out_channel.with_open_bin path (fun oc -> req.read_body (Out_channel.output_string oc));
+    let hash = Watcher.hash_file path in
+    let text, how =
+      if Ocr.looks_like_text path then (Ocr.read_file_text ~env path, "plaintext")
+      else (Ocr.extract_text ~env ~pdf_path:path ~out_dir:(Ocr.make_work_dir ~data_dir:c.data_dir hash), "native")
+    in
+    if Ocr.nonws text < Ocr.min_nonws then begin
+      Sys.remove path;
+      Error "no text found in it (a scanned PDF needs OCR, which runs in the pipeline: add it to the workspace's Sources instead)"
+    end
+    else begin
+      Store.save_doc_text c.store hash text how;
+      Ok (Store.add_lab_doc c.store workspace ~name ~path ~hash)
+    end
+  in
+  if name = "" || name.[0] = '.' then json_error flow 400 "a file needs a name"
+  else if req.body_length = 0 then json_error flow 400 "empty file"
+  else if req.body_length > max_upload then json_error flow 413 (Printf.sprintf "file too large (%s at most)" (fmt_size max_upload))
+  else if Sys.file_exists path then json_error flow 409 (name ^ " is in the lab already")
+  else
+    match read () with
+    | Ok id -> Http_server.write_json flow 201 (Printf.sprintf {|{"id":%d}|} id)
+    | Error e -> json_error flow 400 e
+    | exception (Eio.Cancel.Cancelled _ as e) -> raise e
+    | exception exn ->
+        (try Sys.remove path with Sys_error _ -> ());
+        json_error flow 500 ("couldn't read it: " ^ error_message exn)
+
+(* POST /api/lab/files/delete {id}: a test file out of the lab. *)
+let handle_delete_lab_file ~workspace (c : ctx) flow (req : Http_server.request) =
+  match int_of_string_opt (Option.value ~default:"" (List.assoc_opt "id" (json_fields req))) with
+  | None -> json_error flow 400 "missing id"
+  | Some id ->
+      List.iter (fun p -> try Sys.remove p with Sys_error _ -> ()) (Store.delete_lab_docs ~id c.store workspace);
+      Http_server.write_json flow 200 {|{"ok":true}|}
 
 (* POST /api/lab/trial {docs: [id...], chunks: n}: the draft tried. *)
 let handle_trial ~workspace (c : ctx) flow (req : Http_server.request) (w : who) =
@@ -1609,6 +1659,8 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "POST", "/api/lab/draft"      -> signed_in_api (fun w -> in_workspace Manager (fun () -> in_setup c flow workspace (fun () -> handle_save_draft ~workspace c flow req w)))
   | "POST", "/api/lab/trial"      -> signed_in_api (fun w -> in_workspace Manager (fun () -> in_setup c flow workspace (fun () -> handle_trial ~workspace c flow req w)))
   | "GET",  "/api/lab/trial"      -> in_workspace Manager (fun () -> handle_trial_results ~workspace c flow req)
+  | "PUT",  "/api/lab/files"      -> signed_in_api (fun _ -> in_workspace Manager (fun () -> in_setup c flow workspace (fun () -> handle_lab_file ~env ~workspace c flow req)))
+  | "POST", "/api/lab/files/delete" -> signed_in_api (fun _ -> in_workspace Manager (fun () -> in_setup c flow workspace (fun () -> handle_delete_lab_file ~workspace c flow req)))
   | "POST", "/api/lab/trial/rerun" -> signed_in_api (fun _ -> in_workspace Manager (fun () -> in_setup c flow workspace (fun () -> handle_trial_rerun ~workspace c flow req)))
   (* Its posts: flagged by editors *)
   | "POST", "/api/flag"         -> on_item Editor (fun _ -> handle_flag c ~store:c.store flow req)

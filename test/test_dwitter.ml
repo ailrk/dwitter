@@ -381,6 +381,26 @@ let meaning_tests = [
     check Alcotest.int "its vector went with it" 0 (vectors pc);
     check Alcotest.int "another workspace's stays" 1 (vectors pa)));
 
+  case "a lab's test files: for its trials only, in nothing that lists the workspace's documents, gone when it starts" (fun () -> with_store (fun st ->
+    let own, _ = add_doc st "own.txt" in
+    Store.save_doc_text st (DocHash (Digest.to_hex (Digest.string "own.txt"))) (repeat 50 "own text. ") "plaintext";
+    let hash = DocHash "labhash" in
+    Store.save_doc_text st hash (repeat 50 "test text. ") "plaintext";
+    let lab = Store.add_lab_doc st default_workspace ~name:"test.txt" ~path:"/lab/test.txt" ~hash in
+    check Alcotest.int "the same content again: the same file" lab
+      (Store.add_lab_doc st default_workspace ~name:"again.txt" ~path:"/lab/again.txt" ~hash);
+    check Alcotest.(list int) "the lab may try both" [ own; lab ]
+      (List.sort compare (List.map (fun (id, _, _) -> id) (Store.docs_with_text st default_workspace)));
+    check Alcotest.(list int) "marked as the lab's" [ lab ] (Store.lab_doc_ids st default_workspace);
+    check Alcotest.(list int) "the watcher never sees it (it would remove it)" [ own ]
+      (List.map (fun (id, _, _, _) -> id) (Store.live_docs st));
+    check Alcotest.int "the workspace's counts leave it out" 1 (Store.get_workspace_stats st default_workspace).doc_total;
+    check Alcotest.bool "nor is it a source" false (List.mem "lab" (Store.doc_source_names st));
+    check Alcotest.(list string) "started: gone, its file named for deleting" [ "/lab/test.txt" ] (Store.clear_lab st default_workspace);
+    check Alcotest.(list int) "no test file left" [] (Store.lab_doc_ids st default_workspace);
+    check Alcotest.bool "nor its text" true (Store.get_doc_text st hash = None);
+    check Alcotest.bool "the workspace's own document stays" true (Store.get_doc_by_id st own <> None)));
+
   case "stats of a workspace: its own docs, points and tasks; the workspaces' numbers make the instance's" (fun () -> with_store (fun st ->
     ignore (Sqlite3.exec st.db "INSERT INTO workspaces (id, name, created_at) VALUES (2, 'Other', 0)");
     let other = WorkspaceId 2 in
@@ -1964,7 +1984,7 @@ let with_router env ~port f =
       store = st; broker; filter_cache = ref None; status_cache = make_status_cache ();
       ctl = { paused = ref false; commands = Eio.Stream.create 16;
               llm_active_docs = ref []; llm_status = ref []; source_status = ref [] };
-      get_logs = (fun () -> []); post_now = (fun _ -> false); serve_mode = true; web_dir = None; auth } in
+      get_logs = (fun () -> []); post_now = (fun _ -> false); serve_mode = true; web_dir = None; data_dir = temp_dir "dwitter-router"; auth } in
     let base_url = Printf.sprintf "http://127.0.0.1:%d" port in
     let item2 = (List.hd (Store.get_feed st ~workspace:two ~limit:1 ~offset:0 ~item_type:(Some "dweet")
                             ~tags:[] ~docs:[] ())).fi_id in

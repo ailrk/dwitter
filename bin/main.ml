@@ -364,6 +364,7 @@ let () = Eio_main.run @@ fun env ->
     store = server_store; broker; filter_cache; status_cache; ctl;
     get_logs; post_now; serve_mode = !serve_ref;
     web_dir = (if !web_dir_ref = "" then None else Some !web_dir_ref);
+    data_dir = cfg.data_dir;
     auth = Auth.create ~store:server_store ~password:!owner_password_ref
              ~api_tokens:(read_api_tokens !api_tokens_file_ref);
   } in

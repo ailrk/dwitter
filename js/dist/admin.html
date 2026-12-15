@@ -1317,6 +1317,9 @@ a.src-btn { text-decoration: none; }
   .lab-pick-tools { flex: 1 1 100%; }
   .lab-pick-tools .src-input { flex: 1 1 auto; }
 }
+
+.lab-drop { margin-bottom: 4px; }
+.lab-docs .pick-row .src-btn.icon { margin-left: auto; }
 </style>
 </head>
 <body>
@@ -3132,6 +3135,11 @@ function renderLab() {
           <button class="src-btn" onclick="pickAllLabDocs(false)">Clear</button>
         </div>
       </div>
+      <div class="dropzone lab-drop" tabindex="0" id="lab-drop">
+        Drop test files here, or <u>choose files</u>
+        <span class="hint">PDF or text. They are read at once and used only by trials here: they are not this workspace's documents, and they are deleted when it starts.</span>
+        <input type="file" multiple hidden id="lab-file-input">
+      </div>
       <div id="lab-docs" class="lab-docs"></div>
       <div class="lab-try-actions">
         <label class="pipeline-ctrl-group">Of each
@@ -3151,6 +3159,7 @@ function renderLab() {
   if (d) {
     renderLabEditor();
     renderLabDocs();
+    wireLabDrop();
     renderTrialResults();
   }
 }
@@ -3321,18 +3330,20 @@ function renderLabDocs() {
   const box = document.getElementById('lab-docs');
   if (!box || !labData) return;
   const q = (document.getElementById('lab-doc-filter')?.value || '').trim().toLowerCase();
-  const docs = labData.docs.filter(d => !q || d.name.toLowerCase().includes(q));
+  // test files first: the ones dropped here for trying
+  const docs = labData.docs.filter(d => !q || d.name.toLowerCase().includes(q)).sort((a, b) => b.lab - a.lab);
   box.innerHTML = labData.docs.length ? (docs.map(d => `
     <label class="row pick-row">
       <input type="checkbox" ${labPicked.has(d.id) ? 'checked' : ''} onchange="pickLabDoc(${d.id}, this.checked)">
       <div class="row-main">
-        <div class="row-title" title="${esc(d.name)}">${esc(d.name.replace(/\.[^.]+$/, ''))}</div>
+        <div class="row-title" title="${esc(d.name)}">${esc(d.name.replace(/\.[^.]+$/, ''))}${d.lab ? ' <span class="badge info">test file</span>' : ''}</div>
         <div class="row-sub">${d.chunks} part${d.chunks === 1 ? '' : 's'}</div>
       </div>
+      ${d.lab ? `<button class="src-btn icon" title="Remove the test file" aria-label="Remove the test file" onclick="event.preventDefault(); removeLabFile(${d.id})">×</button>` : ''}
     </label>`).join('') || '<div class="row-empty">Nothing matches.</div>')
     : `<div class="row-empty">${labData.instance_paused
-        ? 'No document has been read yet: the pipeline is paused, and the owner resumes it to read them.'
-        : 'No document has its text in yet: add some in Sources, and they show up here once read.'}</div>`;
+        ? "No document of this workspace's has been read yet (the pipeline is paused). Drop test files above to try now."
+        : "No document of this workspace's has its text in yet. Drop test files above to try now."}</div>`;
   const n = labPicked.size, max = labData.max_docs;
   const run = document.getElementById('lab-run');
   const why = labDirty() ? 'save the draft first' : !n ? 'choose a document or two' : n > max ? `at most ${max} documents` : null;
@@ -3350,6 +3361,40 @@ function pickAllLabDocs(on) {
   else for (const d of shown) { if (labPicked.size >= labData.max_docs) break; labPicked.add(d.id); }
   if (on && shown.some(d => !labPicked.has(d.id))) toast(`A trial takes at most ${labData.max_docs} documents: the first ${labData.max_docs} are chosen`, 'ok');
   renderLabDocs();
+}
+
+// Test files: sent one by one, then the lab shows them.
+async function addLabFiles(files) {
+  for (const f of files) {
+    try {
+      const res = await fetch(withWs('/api/lab/files') + '&file=' + encodeURIComponent(f.name), { method: 'PUT', body: f });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'failed');
+      labPicked.add(data.id);
+      toast(`${f.name}: ready to try`, 'ok');
+    } catch (e) { toast(`${f.name}: ${e.message}`, 'error'); }
+  }
+  await loadLab();
+}
+
+async function removeLabFile(id) {
+  try {
+    await postJSON(withWs('/api/lab/files/delete'), { id });
+    labPicked.delete(id);
+    await loadLab();
+  } catch (e) { toast(e.message || "Couldn't remove it", 'error'); }
+}
+
+function wireLabDrop() {
+  const dz = document.getElementById('lab-drop'), input = document.getElementById('lab-file-input');
+  if (!dz || dz.dataset.wired) return;
+  dz.dataset.wired = '1';
+  dz.onclick = () => input.click();
+  dz.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } };
+  input.onchange = () => { addLabFiles([...input.files]); input.value = ''; };
+  dz.ondragover = e => { e.preventDefault(); dz.classList.add('over'); };
+  dz.ondragleave = () => dz.classList.remove('over');
+  dz.ondrop = e => { e.preventDefault(); dz.classList.remove('over'); addLabFiles([...e.dataTransfer.files]); };
 }
 
 function pickLabDoc(id, on) {

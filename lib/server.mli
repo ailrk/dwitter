@@ -26,6 +26,7 @@ type ctx = {
   post_now     : workspace_id -> bool;   (* its next queued post, now *)
   serve_mode   : bool;
   web_dir      : string option;   (* None: the copy built into the binary *)
+  data_dir     : string;          (* where uploads go *)
   auth         : Auth.t;
 }
 

@@ -74,6 +74,8 @@ let requests =
   ; routine "POST /api/lab/draft" "Edited the lab draft"
   ; routine "POST /api/lab/trial" "Ran a trial"
   ; routine "POST /api/lab/trial/rerun" "Wrote a trial's posts or syntheses again"
+  ; routine "PUT /api/lab/files" "Added a test file to the lab"
+  ; routine "POST /api/lab/files/delete" "Removed a test file from the lab"
   ]
 
 let all = [ sign_in; set_up; accept_invite; export_audit ] @ requests
