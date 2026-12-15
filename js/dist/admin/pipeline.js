@@ -181,7 +181,6 @@ function setPauseBtn(paused, id = 'pause-btn') {
   if (!btn) return;
   btn.innerHTML = icon(paused ? 'play' : 'pause') + (paused ? 'Resume' : 'Pause') + (id === 'pause-btn' ? ' all' : ' workspace');
   btn.classList.toggle('paused', paused);
-  btn.classList.toggle('running', !paused);
 }
 
 // A POST that must succeed: its error, else a generic one, thrown.

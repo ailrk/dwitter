@@ -360,9 +360,16 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   flex-shrink: 0;
 }
 
+.s-ready      { color: var(--muted); background: var(--paper-tint); }
+.s-extract    { color: var(--muted); background: var(--paper-tint); }
+.s-rendering  { color: var(--gold); background: var(--gold-chip); }
+.s-ocring     { color: var(--gold); background: var(--gold-chip); }
 .s-compiling  { color: var(--info); background: var(--info-bg); }
 .s-generating   { color: var(--synth); background: var(--synth-bg); }
 .s-synthesizing { color: var(--synth); background: var(--synth-bg); }
+.s-done       { color: var(--accent); background: var(--accent-bg); }
+.s-failed     { color: var(--warn); background: var(--warn-bg); }
+.s-removed    { color: var(--faint); background: var(--paper-2); text-decoration: line-through; }
 
 .progress-track {
   display: flex;
@@ -379,6 +386,10 @@ body:not(.manages-accounts) .accounts-only, body:not(.can-create) .creator-only 
   transition: width 0.4s ease;
 }
 
+.p-ready      { background: var(--line-ctrl); }
+.p-extract    { background: var(--line-ctrl); }
+.p-rendering  { background: var(--gold); animation: shimmer 1.4s ease infinite; }
+.p-ocring     { background: var(--gold); animation: shimmer 1.4s ease infinite; }
 .p-compiling  { background: var(--info); }
 .p-generating   { background: var(--synth); }
 .p-synthesizing { background: var(--synth); animation: shimmer 1.4s ease infinite; }
