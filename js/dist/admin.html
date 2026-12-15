@@ -3030,14 +3030,16 @@ function renderLabDocs() {
         <div class="row-sub">${d.chunks} part${d.chunks === 1 ? '' : 's'}</div>
       </div>
     </label>`).join('') || '<div class="row-empty">Nothing matches.</div>')
-    : '<div class="row-empty">No document has its text in yet: add some in Sources, and they show up here once read.</div>';
+    : `<div class="row-empty">${labData.instance_paused
+        ? 'No document has been read yet: the pipeline is paused, and the owner resumes it to read them.'
+        : 'No document has its text in yet: add some in Sources, and they show up here once read.'}</div>`;
   const n = labPicked.size, max = labData.max_docs;
   const run = document.getElementById('lab-run');
   const why = labDirty() ? 'save the draft first' : !n ? 'choose a document or two' : n > max ? `at most ${max} documents` : null;
   setOff(run, why);
   // a paused workspace's trials wait like the rest of its work
   document.getElementById('lab-try-hint').textContent = why
-    || `${n} document${n === 1 ? '' : 's'} chosen${labData.paused ? ' · the workspace is paused: a trial waits until it resumes' : ''}`;
+    || `${n} document${n === 1 ? '' : 's'} chosen${labData.instance_paused ? ' · the pipeline is paused: a trial waits until the owner resumes it' : labData.paused ? ' · the workspace is paused: a trial waits until it resumes' : ''}`;
 }
 
 function pickLabDoc(id, on) {
@@ -3702,7 +3704,7 @@ function updatePauseBanner() {
   if (!banner || !text) return;
   if (serveMode) { banner.classList.remove('visible'); return; }
   if (allPausedState) {
-    text.textContent = 'Everything is paused: no workspace runs tasks or polls its sources until it is resumed.';
+    text.textContent = 'Everything is paused: no workspace runs tasks or polls its sources until the owner resumes it (the pipeline starts paused).';
     banner.classList.add('visible');
   } else if (wsPausedState) {
     text.textContent = 'This workspace is paused: its tasks wait while the others go on.';

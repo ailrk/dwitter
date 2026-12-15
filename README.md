@@ -109,7 +109,7 @@ Every option can be a flag or an environment variable; the flag wins.
 | `--api-tokens-file` | `DWITTER_API_TOKENS_FILE` | — | See [Access](#access) |
 | `--web-dir` | `DWITTER_WEB_DIR` | built in | Serve the web UI from a directory instead, to work on it without rebuilding (`just dev` uses `js/dist`) |
 | `--serve` | `DWITTER_SERVE` | — | Serve only: no pipeline, no LLM |
-| `--paused` | — | — | Start with the pipeline paused |
+| `--run` | `DWITTER_RUN` | — | Start with the pipeline running (for a host nobody resumes by hand). By default it starts paused and the owner resumes it from the admin panel; `--serve` runs no pipeline at all |
 | `--debug <file>` | — | — | Run one file through every step and exit |
 | `--version` | — | — | Print the version and exit |
 | — | `DWITTER_LLM_API_KEY` | — | Sent as a bearer token to every LLM backend |

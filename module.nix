@@ -73,9 +73,10 @@ in {
       '';
     };
 
-    paused = lib.mkOption {
-      type    = lib.types.bool;
-      default = false;
+    run = lib.mkOption {
+      type        = lib.types.bool;
+      default     = false;
+      description = "Start with the pipeline running. By default it starts paused, and the owner resumes it from the admin panel; set this on a host nobody resumes by hand.";
     };
 
     private = lib.mkOption {
@@ -152,7 +153,7 @@ in {
             ]
             ++ map (src: "--source ${lib.escapeShellArg src}") cfg.sources
             ++ map (b: "--llm-backend ${lib.escapeShellArg b}") cfg.llmBackends
-            ++ lib.optional cfg.paused "--paused"
+            ++ lib.optional cfg.run "--run"
             ++ lib.optional cfg.private "--private"
             ++ cfg.extraArgs
           );

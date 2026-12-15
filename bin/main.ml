@@ -31,7 +31,7 @@ let owner_password_ref     = ref (getenv "DWITTER_OWNER_PASSWORD" "")
 let api_tokens_file_ref    = ref (getenv "DWITTER_API_TOKENS_FILE" "")
 let web_dir_ref            = ref (getenv "DWITTER_WEB_DIR" "")
 let debug_path_ref         = ref ""
-let paused_ref             = ref false
+let run_ref                = ref (getenv "DWITTER_RUN" "" <> "")
 let serve_ref              = ref (getenv "DWITTER_SERVE" "" <> "")
 let llm_backends_ref       = ref ([] : Types.llm_backend list)
 
@@ -133,7 +133,7 @@ let () = Arg.parse [
   flag "--llm-backend"      (Arg.String (fun v ->
     llm_backends_ref := !llm_backends_ref @ [parse_llm_backend v]))
     (" LLM backend: " ^ Llm.backend_usage ^ " (repeatable) [DWITTER_LLM_BACKENDS]");
-  flag "--paused"           (Arg.Unit   (fun () -> paused_ref         := true)) " Start with pipeline paused";
+  flag "--run"              (Arg.Unit   (fun () -> run_ref            := true)) " Start with the pipeline running, for a host nobody is there to resume; by default it starts paused and the owner resumes it from the admin panel [DWITTER_RUN]";
   flag "--serve"            (Arg.Unit   (fun () -> serve_ref          := true)) " Serve-only mode: no pipeline [DWITTER_SERVE]";
   flag "--debug"            (Arg.String (fun v -> debug_path_ref      := v)) " Debug a single PDF and exit";
   flag "--version"          (Arg.Unit   (fun () -> print_endline ("dwitter " ^ Version.version); exit 0)) " Print the version and exit";
@@ -287,7 +287,7 @@ let () = Eio_main.run @@ fun env ->
   let store             = Store.open_db cfg.db_path in
   let server_store      = Store.open_db cfg.db_path in
   let broker            = Server.make_broker () in
-  let paused            = ref !paused_ref in
+  let paused            = ref (not !run_ref) in
 
   let log_mutex   = Eio.Mutex.create () in
   let log_entries = ref ([] : Types.log_entry list) in

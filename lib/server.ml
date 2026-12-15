@@ -709,6 +709,7 @@ let handle_lab ~workspace (c : ctx) flow =
       ; ("trials", `List (List.map (trial_summary c) (Store.workspace_trials c.store workspace)))
       ; ("max_docs", `Int Pipeline.max_trial_docs)
       ; ("paused", `Bool (Option.fold ~none:false ~some:(fun (w : Store.workspace) -> w.ws_paused) (Store.get_workspace c.store workspace)))
+      ; ("instance_paused", `Bool !(c.ctl.paused))
       ]
   in
   Http_server.write_json flow 200 (Yojson.Basic.to_string body)
@@ -1651,4 +1652,6 @@ let start ~env ~sw ~cfg (c : ctx) =
     Printf.printf "No owner yet: open http://localhost:%d/admin and enter setup code %s\n%!"
       cfg.port (Auth.setup_code c.auth);
   Printf.printf "Listening on http://localhost:%d\n%!" cfg.port;
+  if not c.serve_mode && !(c.ctl.paused) then
+    Printf.printf "The pipeline starts paused: nothing runs until the owner resumes it in the admin panel.\n%!";
   Http_server.run ~env ~sw ~port:cfg.port (make_handler ~env c)
