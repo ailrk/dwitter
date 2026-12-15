@@ -377,20 +377,42 @@ let ocr_page (j : job) page_n =
   with_mutex j.s.fan_in_mutex (fun () ->
     if not (Store.has_doc_text j.s.store j.doc.hash) then after_page j ~ocr_total:(ocr_total ()))
 
+(* A doc's chunk: (its text so far, the chunk, how many chunks so far,
+   whether the text is complete); None if the doc or the chunk isn't there. *)
+let chunk_in (s : state) ~doc_id hash chunk_idx =
+  Option.bind (doc_text_spans s ~doc_id hash) (fun (text, spans, complete) ->
+      List.nth_opt spans chunk_idx
+      |> Option.map (fun span -> (text, Generate.chunk_of text span, List.length spans, complete)))
+
+(* The job's own chunk, which must be there. *)
+let doc_chunk (j : job) chunk_idx =
+  match chunk_in j.s ~doc_id:j.doc_id j.doc.hash chunk_idx with
+  | Some found -> found
+  | None -> failwith (Printf.sprintf "no chunk %d in doc %s" chunk_idx j.doc.file_name)
+
+(* What a mode asks of the model: the points in a chunk, a post of a point,
+   a synthesis of points.  The workspace and its lab make the same calls, so
+   a trial shows what the pipeline will do. *)
+let find_points (j : job) (m : Mode.t) ~corrections ~lang chunk backend =
+  fail_with
+    (Generate.compile_chunk ~env:j.env ~cfg:j.cfg ~backend ~instructions:m.instructions.compile ~fields:m.fields
+       ~reject:m.reject ~corrections ~lang chunk)
+
+let write_post (j : job) (m : Mode.t) ~lang poi backend =
+  fail_with
+    (Generate.generate_dweet ~env:j.env ~cfg:j.cfg ~backend ~instructions:m.instructions.post ~fields:m.fields
+       ~source_doc:j.doc.file_name ~lang poi)
+
+let write_synthesis (j : job) (m : Mode.t) ~lang sources backend =
+  fail_with
+    (Generate.generate_synthesis ~env:j.env ~cfg:j.cfg ~backend ~instructions:m.instructions.synthesis ~fields:m.fields
+       ~lang sources)
+
 let compile (j : job) chunk_idx =
   let store = j.s.store in
-  let full_text, spans, complete =
-    match doc_text_spans j.s ~doc_id:j.doc_id j.doc.hash with
-    | Some found -> found
-    | None -> failwith (Printf.sprintf "no text for doc %s" j.doc.file_name)
-  in
-  let label = Printf.sprintf "chunk %d/%d%s" (chunk_idx + 1) (List.length spans) (if complete then "" else " so far") in
+  let full_text, chunk, chunks, complete = doc_chunk j chunk_idx in
+  let label = Printf.sprintf "chunk %d/%d%s" (chunk_idx + 1) chunks (if complete then "" else " so far") in
   j.log "compile" label;
-  let chunk =
-    match List.nth_opt spans chunk_idx with
-    | Some span -> Generate.chunk_of full_text span
-    | None -> failwith (Printf.sprintf "chunk %d out of range (have %d)" chunk_idx (List.length spans))
-  in
   let m = mode j in
   let add_poi (p : poi) =
     match save_poi store ~doc_id:j.doc_id ~chunk:chunk_idx p with
@@ -402,7 +424,7 @@ let compile (j : job) chunk_idx =
     let lang = Generate.detect_lang full_text in
     Store.set_doc_lang store j.doc_id lang;
     let lang = resolve_lang j.cfg lang in
-    let pois = fail_with (Generate.compile_chunk ~env:j.env ~cfg:j.cfg ~backend ~instructions:m.instructions.compile ~fields:m.fields ~reject:m.reject ~corrections ~lang chunk) in
+    let pois = find_points j m ~corrections ~lang chunk backend in
     j.log "compile" (Printf.sprintf "%s → %d POIs" label (List.length pois));
     List.iter (fun p -> add_poi (cited ~full_text ~chunk_idx p)) pois
   in
@@ -418,10 +440,7 @@ let generate (j : job) poi_id =
   let m = mode j in
   let run backend =
     let lang = resolve_lang j.cfg (Store.get_doc_lang store j.doc_id) in
-    let dweet =
-      fail_with
-        (Generate.generate_dweet ~env:j.env ~cfg:j.cfg ~backend ~instructions:m.instructions.post ~fields:m.fields ~source_doc:j.doc.file_name ~lang poi)
-    in
+    let dweet = write_post j m ~lang poi backend in
     j.s.on_dweet (Store.insert_dweet store ~poi_id ~doc_id:j.doc_id dweet)
   in
   j.log "generate" (Printf.sprintf "poi %d  \"%s\"" poi_id (Util.clip 50 poi.fact));
@@ -457,9 +476,7 @@ let synthesize_points (j : job) poi_id all_ids =
     let run backend =
       let lang = resolve_lang j.cfg (Store.get_doc_lang store j.doc_id) in
       let inputs = List.map (fun (_, poi, chunk, (name, _)) -> (poi, chunk, name)) sources in
-      let synthesis =
-        fail_with (Generate.generate_synthesis ~env:j.env ~cfg:j.cfg ~backend ~instructions:m.instructions.synthesis ~fields:m.fields ~lang inputs)
-      in
+      let synthesis = write_synthesis j m ~lang inputs backend in
       let saved =
         Store.insert_synthesis store ~source_pois:source_ids ~source_doc_ids:(List.map snd docs)
           ~source_docs:(List.map fst docs) synthesis
@@ -535,27 +552,14 @@ let trial_compile (j : job) ~trial ~chunk_idx =
   | None -> j.log "trial" (Printf.sprintf "trial %d is gone" trial)
   | Some m ->
       let store = j.s.store in
-      let full_text, spans, _ =
-        match doc_text_spans j.s ~doc_id:j.doc_id j.doc.hash with
-        | Some found -> found
-        | None -> failwith (Printf.sprintf "no text for doc %s" j.doc.file_name)
-      in
-      let chunk =
-        match List.nth_opt spans chunk_idx with
-        | Some span -> Generate.chunk_of full_text span
-        | None -> failwith (Printf.sprintf "chunk %d out of range (have %d)" chunk_idx (List.length spans))
-      in
+      let full_text, chunk, _, _ = doc_chunk j chunk_idx in
       let add (p : poi) =
         let point_id = Store.insert_trial_point store ~trial ~doc_id:j.doc_id ~chunk_idx p in
         enqueue store j.s.queue j.doc j.doc_id (Task.TrialPost { trial_id = trial; point_id })
       in
       let run backend =
         let lang = resolve_lang j.cfg (Generate.detect_lang full_text) in
-        let pois =
-          fail_with
-            (Generate.compile_chunk ~env:j.env ~cfg:j.cfg ~backend ~instructions:m.instructions.compile ~fields:m.fields
-               ~reject:m.reject ~corrections:[] ~lang chunk)
-        in
+        let pois = find_points j m ~corrections:[] ~lang chunk backend in
         j.log "trial" (Printf.sprintf "trial %d, chunk %d → %d points" trial (chunk_idx + 1) (List.length pois));
         List.iter (fun p -> add (cited ~full_text ~chunk_idx p)) pois
       in
@@ -566,11 +570,7 @@ let trial_post (j : job) ~trial ~point_id =
   | Some m, Some (_, poi) ->
       let run backend =
         let lang = resolve_lang j.cfg (Store.get_doc_lang j.s.store j.doc_id) in
-        let post =
-          fail_with
-            (Generate.generate_dweet ~env:j.env ~cfg:j.cfg ~backend ~instructions:m.instructions.post ~fields:m.fields
-               ~source_doc:j.doc.file_name ~lang poi)
-        in
+        let post = write_post j m ~lang poi backend in
         Store.insert_trial_post j.s.store ~trial ~point_id post
       in
       j.with_llm run
@@ -599,10 +599,8 @@ let enqueue_trial_syntheses (s : state) trial =
 
 (* The text of a doc's chunk, for a synthesis to quote from. *)
 let chunk_of_doc (s : state) ~doc_id chunk_idx =
-  Option.bind (Store.get_doc_by_id s.store doc_id) (fun (doc : doc) ->
-      Option.bind (doc_text_spans s ~doc_id doc.hash) (fun (text, spans, _) ->
-          Option.map (Generate.chunk_of text) (List.nth_opt spans chunk_idx)))
-  |> Option.value ~default:""
+  Option.bind (Store.get_doc_by_id s.store doc_id) (fun (doc : doc) -> chunk_in s ~doc_id doc.hash chunk_idx)
+  |> Option.fold ~none:"" ~some:(fun (_, chunk, _, _) -> chunk)
 
 let trial_synthesize (j : job) ~trial ~point_id =
   let store = j.s.store in
@@ -635,11 +633,7 @@ let trial_synthesize (j : job) ~trial ~point_id =
       else
         let run backend =
           let lang = resolve_lang j.cfg (Store.get_doc_lang store j.doc_id) in
-          let synthesis =
-            fail_with
-              (Generate.generate_synthesis ~env:j.env ~cfg:j.cfg ~backend ~instructions:m.instructions.synthesis
-                 ~fields:m.fields ~lang (List.filter_map source ids))
-          in
+          let synthesis = write_synthesis j m ~lang (List.filter_map source ids) backend in
           Store.insert_trial_synthesis store ~trial ~point_id ~sources:ids synthesis
         in
         j.with_llm run
