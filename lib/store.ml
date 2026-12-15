@@ -1395,45 +1395,34 @@ let index_poi store poi_id (p : poi) =
   in
   List.iter row p.fields
 
-(* Within the same (doc, chunk_idx), if an existing POI has a similar fact,
-   merge it (pick longer fields, union tags) and return None.
-   Otherwise insert a new POI and return Some id. *)
-let insert_poi_merge store doc_id chunk_idx (p : poi) =
-  let candidates =
-    query store ("SELECT id, " ^ poi_cols () ^ " FROM pois WHERE doc_id = ? AND chunk_idx = ?")
-      ~args:[ Int doc_id; Int chunk_idx ]
-      (fun s -> (int_col s 0, poi_of_cols s 1))
-  in
-  let merge (id, existing) =
-    let merged = Generate.merge_pois existing p in
-    exec store "UPDATE pois SET fact=?, tags=?, fields=?, quote=?, page=? WHERE id=?"
-      ~args:[ Text merged.fact; Text (tags_to_json merged.tags); Text (fields_json merged); quote_value merged; page_value merged; Int id ];
-    index_poi store id merged
-  in
-  let insert () =
-    exec store
-      {|INSERT INTO pois (doc_id, chunk_idx, fact, tags, fields, created_at, quote, page)
-        VALUES (?,?,?,?,?,?,?,?)|}
-      ~args:
-        [ Int doc_id
-        ; Int chunk_idx
-        ; Text p.fact
-        ; Text (tags_to_json p.tags)
-        ; Text (fields_json p)
-        ; Float (Unix.gettimeofday ())
-        ; quote_value p
-        ; page_value p
-        ];
-    let id = last_id store in
-    index_poi store id p;
-    id
-  in
-  match List.find_opt (fun (_, (other : poi)) -> Generate.similar p.fact other.fact) candidates with
-  | Some found ->
-      merge found;
-      None
-  | None ->
-      Some (insert ())
+(* The points of one chunk of a doc, with their ids. *)
+let chunk_pois store doc_id chunk_idx =
+  query store ("SELECT id, " ^ poi_cols () ^ " FROM pois WHERE doc_id = ? AND chunk_idx = ?")
+    ~args:[ Int doc_id; Int chunk_idx ]
+    (fun s -> (int_col s 0, poi_of_cols s 1))
+
+let insert_poi store doc_id chunk_idx (p : poi) =
+  exec store
+    {|INSERT INTO pois (doc_id, chunk_idx, fact, tags, fields, created_at, quote, page)
+      VALUES (?,?,?,?,?,?,?,?)|}
+    ~args:
+      [ Int doc_id
+      ; Int chunk_idx
+      ; Text p.fact
+      ; Text (tags_to_json p.tags)
+      ; Text (fields_json p)
+      ; Float (Unix.gettimeofday ())
+      ; quote_value p
+      ; page_value p
+      ];
+  let id = last_id store in
+  index_poi store id p;
+  id
+
+let update_poi store id (p : poi) =
+  exec store "UPDATE pois SET fact=?, tags=?, fields=?, quote=?, page=? WHERE id=?"
+    ~args:[ Text p.fact; Text (tags_to_json p.tags); Text (fields_json p); quote_value p; page_value p; Int id ];
+  index_poi store id p
 
 let get_poi_by_id store id =
   query_one store ("SELECT " ^ poi_cols () ^ " FROM pois WHERE id = ? LIMIT 1") ~args:[Int id]
@@ -1782,13 +1771,13 @@ let clear_lab store w =
   exec store "DELETE FROM lab_drafts WHERE workspace_id = ?" ~args:[ ws w ];
   delete_lab_docs store w
 
-(* A workspace's docs whose text is in, for a trial: (id, name, how many
-   chunks).  Counted from the text's length, not by reading it. *)
+(* A workspace's docs whose text is in, for a trial: (id, name, the text's
+   size in bytes, measured without reading it). *)
 let docs_with_text store w =
   query store
     {|SELECT d.id, d.file_name, octet_length(x.text) FROM docs d JOIN doc_texts x ON x.doc_hash = d.hash
       WHERE d.workspace_id = ? AND d.status <> 'removed' ORDER BY d.file_name COLLATE NOCASE|}
-    ~args:[ ws w ] (fun s -> (int_col s 0, text_col s 1, Generate.chunk_count (int_col s 2)))
+    ~args:[ ws w ] (fun s -> (int_col s 0, text_col s 1, int_col s 2))
 
 (* --- Syntheses --- *)
 
@@ -2067,9 +2056,9 @@ let doc_text_so_far store ~doc_id hash =
     | []    -> None
     | pages -> Some (join_pages pages, false)
 
-(* The POI with its source chunk, document name and id.  A POI's chunk lies
-   in the text so far (see [Generate.settled_chunks]). *)
-let get_poi_chunk store poi_id =
+(* A POI with where it comes from: its chunk's index, its document's name
+   and id, and the document's text so far (a POI's chunk lies in it). *)
+let poi_source store poi_id =
   match query_one store
     ({|SELECT |} ^ poi_cols ~t:"p." () ^ {|, p.chunk_idx, d.file_name, d.id, d.hash
       FROM pois p JOIN docs d ON d.id = p.doc_id
@@ -2078,14 +2067,7 @@ let get_poi_chunk store poi_id =
   with
   | None -> None
   | Some (poi, chunk_idx, name, doc_id, hash) ->
-    Option.map (fun (text, _) ->
-      let chunk =
-        match List.nth_opt (Generate.chunk_spans text) chunk_idx with
-        | Some span -> Generate.chunk_of text span
-        | None -> text
-      in
-      (poi, chunk, name, doc_id))
-      (doc_text_so_far store ~doc_id hash)
+    Option.map (fun (text, _) -> (poi, chunk_idx, name, doc_id, text)) (doc_text_so_far store ~doc_id hash)
 
 (* --- Pipeline status (for UI) --- *)
 

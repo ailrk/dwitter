@@ -114,7 +114,7 @@ val add_lab_doc       : t -> workspace_id -> name:string -> path:string -> hash:
 val lab_doc_ids       : t -> workspace_id -> int list
 val delete_lab_docs   : ?id:int -> t -> workspace_id -> string list   (* -> their files' paths *)
 (* Its docs whose text is in: (id, name, chunks). *)
-val docs_with_text    : t -> workspace_id -> (int * string * int) list
+val docs_with_text    : t -> workspace_id -> (int * string * int) list   (* id, name, its text's bytes *)
 
 (* --- Modes (storage only; what a mode is, and the built-in ones, are Mode's) --- *)
 val saved_modes        : t -> string list              (* the saved modes' JSON documents *)
@@ -258,7 +258,9 @@ val revive_doc          : t -> int -> Task.t list
 val live_docs           : t -> (int * workspace_id * doc_hash * string) list   (* id, workspace, hash, source *)
 
 (* --- POIs --- *)
-val insert_poi_merge       : t -> int -> int -> poi -> int option   (* doc id, chunk *)
+val chunk_pois             : t -> int -> int -> (int * poi) list   (* doc id, chunk: its points, with ids *)
+val insert_poi             : t -> int -> int -> poi -> int   (* doc id, chunk *)
+val update_poi             : t -> int -> poi -> unit
 val get_poi_by_id          : t -> int -> poi option
 val mark_poi_synthesized   : t -> int -> unit
 (* Vectors of points by an embedding model (Meaning) *)
@@ -332,7 +334,9 @@ val get_page_texts  : t -> int -> (int * string) list
 val leading_pages   : t -> int -> string list
 val join_pages      : string list -> string
 val doc_text_so_far : t -> doc_id:int -> doc_hash -> (string * bool) option
-val get_poi_chunk   : t -> int -> (poi * string * string * int) option
+(* a POI with its chunk's index, its document's name and id, and the
+   document's text so far *)
+val poi_source      : t -> int -> (poi * int * string * int * string) option
 
 (* --- Pipeline status (for UI) --- *)
 type doc_status_row = {

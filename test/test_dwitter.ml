@@ -359,7 +359,7 @@ let meaning_tests = [
       Store.insert_doc st ~workspace ~source:"x" { file_name = name; file_path = "/" ^ name; hash };
       Option.get (Store.get_doc_id st ~workspace hash) in
     let a = doc_in default_workspace "a" and b = doc_in default_workspace "b" and c = doc_in other "c" in
-    let p doc n = Option.get (Store.insert_poi_merge st doc 0 (poi n)) in
+    let p doc n = Option.get (Pipeline.save_poi st ~doc_id:doc ~chunk:0 (poi n)) in
     let pa = p a "one" and pb = p b "two" and pc = p c "three" in
     let model = "m1" in
     check Alcotest.(list int) "none yet: the docs of the workspace" [ a; b ] (Store.docs_without_vectors st default_workspace ~model);
@@ -409,7 +409,7 @@ let meaning_tests = [
       Store.insert_doc st ~workspace ~source:"x" { file_name = name; file_path = "/" ^ name; hash };
       Option.get (Store.get_doc_id st ~workspace hash) in
     let a = doc_in default_workspace "a" and b = doc_in default_workspace "b" and c = doc_in other "c" in
-    List.iteri (fun i d -> ignore (Store.insert_poi_merge st d 0 (poi (Printf.sprintf "fact %d about doc %d" i d)))) [ a; a; b; c ];
+    List.iteri (fun i d -> ignore (Pipeline.save_poi st ~doc_id:d ~chunk:0 (poi (Printf.sprintf "fact %d about doc %d" i d)))) [ a; a; b; c ];
     ignore (Store.insert_task st ~doc_id:a ~kind:Task.Extract);
     ignore (Store.insert_task st ~doc_id:c ~kind:Task.Extract);
     ignore (Store.insert_task st ~doc_id:c ~kind:Task.Render);
@@ -428,7 +428,7 @@ let meaning_tests = [
       Store.insert_doc st ~workspace:default_workspace ~source:"x" { file_name = name; file_path = "/" ^ name; hash };
       Option.get (Store.get_doc_id st ~workspace:default_workspace hash) in
     let a = doc_in "a" and b = doc_in "b" in
-    let p doc n = Option.get (Store.insert_poi_merge st doc 0 (poi n)) in
+    let p doc n = Option.get (Pipeline.save_poi st ~doc_id:doc ~chunk:0 (poi n)) in
     let a1 = p a "a one" and a2 = p a "a two" and b1 = p b "b only" in
     let seeds vectors = List.sort compare (List.map fst (Store.find_synthesis_seeds st default_workspace ~vectors ~limit:10)) in
     check Alcotest.(list int) "own doc: a doc of one point has none" [ a1; a2 ] (seeds None);
@@ -449,7 +449,7 @@ let store = [
     let people names = Field.Entities_v (List.map (fun n -> { Field.entity = n; entity_kind = "person" }) names) in
     let point names = { fact = "Ann signed the lease in March."; tags = []; cite = None; fields =
         [ ("people", people names); ("date", Field.Date_v { iso = "2021-03"; as_written = "March 2021" }) ] } in
-    let id = Option.get (Store.insert_poi_merge st doc_id 0 (point ["Ann"])) in
+    let id = Option.get (Pipeline.save_poi st ~doc_id:doc_id ~chunk:0 (point ["Ann"])) in
     let keys field = let r = ref [] in
       ignore (Sqlite3.exec_not_null_no_headers st.db
         (Printf.sprintf "SELECT key FROM poi_values WHERE poi_id = %d AND field = '%s' ORDER BY key" id field)
@@ -461,7 +461,7 @@ let store = [
     let first = Store.insert_dweet st ~poi_id:id ~doc_id post in
     check Alcotest.int "a point's post made again (a retried task): the same one" first.id
       (Store.insert_dweet st ~poi_id:id ~doc_id { post with content = "again" }).id;
-    check Alcotest.bool "found again: merged" true (Store.insert_poi_merge st doc_id 0 (point ["Bob"]) = None);
+    check Alcotest.bool "found again: merged" true (Pipeline.save_poi st ~doc_id:doc_id ~chunk:0 (point ["Bob"]) = None);
     check Alcotest.(list string) "re-indexed" ["ann"; "bob"] (keys "people");
     Store.purge_workspace st default_workspace;
     check Alcotest.(list string) "purged" [] (keys "people")));
@@ -476,7 +476,7 @@ let store = [
     let one = doc default_workspace "one" and two = doc other "two" in
     check Alcotest.bool "two documents" true (one <> two);
     (* points: each document's own *)
-    ignore (Store.insert_poi_merge st one 0 (poi "Only in the first workspace"));
+    ignore (Pipeline.save_poi st ~doc_id:one ~chunk:0 (poi "Only in the first workspace"));
     check Alcotest.int "first's points" 1 (Store.new_pois_this_pass st one);
     check Alcotest.int "second's points" 0 (Store.new_pois_this_pass st two);
     (* local copies: each workspace's entries *)
@@ -504,7 +504,7 @@ let store = [
                   { id = 0; content = ""; tags = []; source_pois = []; source_docs = [];
                     created_at = t; diagram = None })
       else begin
-        let poi_id = Option.get (Store.insert_poi_merge st doc_id i (poi (Printf.sprintf "fact %d" i))) in
+        let poi_id = Option.get (Pipeline.save_poi st ~doc_id:doc_id ~chunk:i (poi (Printf.sprintf "fact %d" i))) in
         let d = Store.insert_dweet st ~poi_id ~doc_id
             { id = 0; content = ""; tags = []; source_doc = "doc"; created_at = 0.;
               diagram = None; doc_position = None } in
@@ -543,7 +543,7 @@ let store = [
     let day = 86400. in
     let lone, lone_hash = removed ~ago:(8. *. day) "lone" in
     let cited, _ = removed ~ago:(8. *. day) "cited" in
-    ignore (Store.insert_poi_merge st cited 0 (poi "a fact"));
+    ignore (Pipeline.save_poi st ~doc_id:cited ~chunk:0 (poi "a fact"));
     let recent, _ = removed ~ago:day "recent" in
     let in_synth, _ = removed ~ago:(8. *. day) "in a synthesis" in
     ignore (Store.insert_synthesis st ~source_pois:[] ~source_doc_ids:[in_synth] ~source_docs:["x"]
@@ -593,7 +593,7 @@ let store = [
       let hash = DocHash (Digest.to_hex (Digest.string name)) in
       Store.insert_doc st ~workspace:default_workspace ~source { file_name = name; file_path = "/srv/" ^ name; hash };
       let doc_id = Option.get (Store.get_doc_id st ~workspace:default_workspace hash) in
-      let poi_id = Option.get (Store.insert_poi_merge st doc_id 0 (poi ("fact of " ^ name))) in
+      let poi_id = Option.get (Pipeline.save_poi st ~doc_id:doc_id ~chunk:0 (poi ("fact of " ^ name))) in
       let d = Store.insert_dweet st ~poi_id ~doc_id
           { id = 0; content = name; tags = []; source_doc = name; created_at = 0.;
             diagram = None; doc_position = None } in
@@ -644,17 +644,17 @@ let store = [
 
   case "a similar POI merges into the existing one" (fun () -> with_store (fun st ->
     let id, _ = add_doc st "a.pdf" in
-    check Alcotest.bool "new" true (Store.insert_poi_merge st id 0 (poi "Water boils at 100 C") <> None);
-    check Alcotest.bool "merged" true (Store.insert_poi_merge st id 0 (poi "water boils at 100 C at sea level") = None);
-    check Alcotest.bool "other chunk is new" true (Store.insert_poi_merge st id 1 (poi "Water boils at 100 C") <> None)));
+    check Alcotest.bool "new" true (Pipeline.save_poi st ~doc_id:id ~chunk:0 (poi "Water boils at 100 C") <> None);
+    check Alcotest.bool "merged" true (Pipeline.save_poi st ~doc_id:id ~chunk:0 (poi "water boils at 100 C at sea level") = None);
+    check Alcotest.bool "other chunk is new" true (Pipeline.save_poi st ~doc_id:id ~chunk:1 (poi "Water boils at 100 C") <> None)));
 
   case "a POI's source chunk, while OCR is still going and after" (fun () -> with_store (fun st ->
     let id, hash = add_doc st "scan.pdf" in
     let page = repeat 600 "word " in   (* 3000 bytes a page *)
     List.iter (fun n -> ignore (Store.save_page_text st id n page)) [1; 2; 3; 4; 5; 6];
     let so_far = Store.join_pages (List.init 6 (fun _ -> page)) in
-    let pid = Option.get (Store.insert_poi_merge st id 0 (poi "a fact")) in
-    let chunk () = match Store.get_poi_chunk st pid with
+    let pid = Option.get (Pipeline.save_poi st ~doc_id:id ~chunk:0 (poi "a fact")) in
+    let chunk () = match Pipeline.poi_chunk st pid with
       | Some (_, c, _, _) -> c | None -> Alcotest.fail "no source" in
     check Alcotest.string "from pages" (List.hd (Generate.settled_chunks so_far)) (chunk ());
     Store.save_doc_text st hash (so_far ^ "\n\nmore") "vision";
@@ -820,7 +820,7 @@ let workspace_with_post st (WorkspaceId n as w) hash =
   let file_name = Printf.sprintf "doc%d.pdf" n in
   Store.insert_doc st ~workspace:w ~source:"dir:/x" { file_name; file_path = "/x/" ^ file_name; hash };
   let doc_id = Option.get (Store.get_doc_id st ~workspace:w hash) in
-  let poi_id = Option.get (Store.insert_poi_merge st doc_id 0 (poi (Printf.sprintf "fact in %d" n))) in
+  let poi_id = Option.get (Pipeline.save_poi st ~doc_id:doc_id ~chunk:0 (poi (Printf.sprintf "fact in %d" n))) in
   let d = Store.insert_dweet st ~poi_id ~doc_id
       { id = 0; content = Printf.sprintf "post in %d" n; tags = ["t"]; source_doc = "a.pdf";
         created_at = 0.; diagram = None; doc_position = None } in
@@ -842,7 +842,7 @@ let doc_with_queued st (WorkspaceId k as w) name n =
   Store.insert_doc st ~workspace:w ~source:"dir:/x" { file_name = name; file_path = "/x/" ^ name; hash = DocHash name };
   let doc_id = Option.get (Store.get_doc_id st ~workspace:w (DocHash name)) in
   for i = 1 to n do
-    let poi_id = Option.get (Store.insert_poi_merge st doc_id i (poi (Printf.sprintf "%s fact %d" name i))) in
+    let poi_id = Option.get (Pipeline.save_poi st ~doc_id:doc_id ~chunk:i (poi (Printf.sprintf "%s fact %d" name i))) in
     ignore (Store.insert_dweet st ~poi_id ~doc_id
               { id = 0; content = Printf.sprintf "%s %d" name i; tags = []; source_doc = name;
                 created_at = float_of_int i; diagram = None; doc_position = None })
@@ -1320,7 +1320,7 @@ let pipeline env ~port = [
       Store.save_doc_text store hash name (repeat 20 "Foxes jump far, and cats purr loudly. ");
       Option.get (Store.get_doc_id store ~workspace hash) in
     let a = in_ws default_workspace "a.txt" and b = in_ws default_workspace "b.txt" and z = in_ws (WorkspaceId 2) "z.txt" in
-    let p doc chunk fact = Option.get (Store.insert_poi_merge store doc chunk (poi fact)) in
+    let p doc chunk fact = Option.get (Pipeline.save_poi store ~doc_id:doc ~chunk:chunk (poi fact)) in
     let a1 = p a 0 "foxes jump high" and a2 = p a 1 "foxes jump higher" in
     let b1 = p b 0 "foxes jump far" and b2 = p b 1 "cats purr loudly" in
     let z1 = p z 0 "foxes jump far away" in
@@ -1365,7 +1365,7 @@ let pipeline env ~port = [
     let cfg = test_cfg ~port ~data_dir in
     let store = Store.open_db cfg.db_path in
     let doc, _ = add_doc store "fox.txt" in
-    let ids = List.map (fun (chunk, fact) -> Option.get (Store.insert_poi_merge store doc chunk (poi fact)))
+    let ids = List.map (fun (chunk, fact) -> Option.get (Pipeline.save_poi store ~doc_id:doc ~chunk:chunk (poi fact)))
         [ (0, "foxes jump high"); (1, "dogs sleep long"); (2, "foxes jump far") ] in
     let model = cfg.embed_model in
     let vectors () = Store.workspace_vectors store default_workspace ~model in

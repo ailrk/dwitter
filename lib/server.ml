@@ -703,17 +703,14 @@ let trial_summary (c : ctx) (t : Store.trial) =
 (* GET /api/lab: the draft being worked on, the docs to try it on, the
    recent trials. *)
 let handle_lab ~workspace (c : ctx) flow =
-  let draft =
-    Option.bind (Store.lab_draft c.store workspace) (fun doc -> Result.to_option (Mode.of_string doc))
-    |> Option.fold ~none:`Null ~some:Mode.to_json
-  in
+  let draft = Option.bind (Store.lab_draft c.store workspace) (fun doc -> Result.to_option (Mode.of_string doc)) in
   let lab = Store.lab_doc_ids c.store workspace in
-  let doc (id, name, chunks) =
-    `Assoc [ ("id", `Int id); ("name", `String name); ("chunks", `Int chunks); ("lab", `Bool (List.mem id lab)) ] in
+  let doc (id, name, bytes) =
+    `Assoc [ ("id", `Int id); ("name", `String name); ("chunks", `Int (Generate.chunk_count bytes)); ("lab", `Bool (List.mem id lab)) ] in
   (* what the model is told at each stage: the draft's instructions, then the
      fixed part dwitter adds *)
   let prompts =
-    match Option.bind (Store.lab_draft c.store workspace) (fun doc -> Result.to_option (Mode.of_string doc)) with
+    match draft with
     | None -> `Null
     | Some m ->
         let prompt ins fixed = String.trim ins ^ "\n\n" ^ fixed in
@@ -725,7 +722,7 @@ let handle_lab ~workspace (c : ctx) flow =
   in
   let body =
     `Assoc
-      [ ("draft", draft)
+      [ ("draft", Option.fold ~none:`Null ~some:Mode.to_json draft)
       ; ("prompts", prompts)
       ; ("suggested",
          `Assoc (List.map (fun f -> (Mode.from_name f, `String (Mode.suggested_synthesis f))) [ Mode.This_document; Mode.Other_documents ]))
@@ -1548,6 +1545,10 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
     else deny_api ~why:(Printf.sprintf "this needs %s access to the workspace" (Access.to_string need)) ()
   in
   let in_workspace need f = in_ws need workspace f in
+  (* changing the lab: the workspace's managers, while it is in setup *)
+  let in_lab f =
+    signed_in_api (fun w -> in_workspace Access.Manager (fun () -> in_setup c flow workspace (fun () -> f w)))
+  in
   let on_doc need f =
     match Option.bind (doc_id_param req) (Store.doc_workspace c.store) with
     | Some ws -> in_ws need ws f
@@ -1630,8 +1631,7 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "POST", "/api/invites/delete" -> panel_api (fun w -> handle_user_action c flow req w `Delete_invite)
   | "GET",  "/api/audit"        -> panel_api (handle_audit c flow req)
   (* Admin page *)
-  | "GET",  "/admin"            -> panel_page (fun () -> handle_static ~env ~web_dir:c.web_dir flow "/admin.html")
-  | "GET",  "/admin.html"       -> panel_page (fun () -> handle_static ~env ~web_dir:c.web_dir flow "/admin.html")
+  | "GET",  ("/admin" | "/admin.html") -> panel_page (fun () -> page "/admin.html")
   (* The instance: the owner's (reading whether it's paused, or its
      strategy, is for anyone in the admin panel) *)
   | "GET",  "/api/stats"        -> instance_api (fun () -> handle_stats        ~status_cache:c.status_cache ~llm_status:c.ctl.llm_status ~source_status:c.ctl.source_status flow)
@@ -1663,12 +1663,12 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   (* Its lab: its managers', while it is in setup *)
   | "GET",  "/api/workspace-stats" -> in_workspace Manager (fun () -> handle_workspace_stats ~workspace c flow)
   | "GET",  "/api/lab"            -> in_workspace Manager (fun () -> handle_lab ~workspace c flow)
-  | "POST", "/api/lab/draft"      -> signed_in_api (fun w -> in_workspace Manager (fun () -> in_setup c flow workspace (fun () -> handle_save_draft ~workspace c flow req w)))
-  | "POST", "/api/lab/trial"      -> signed_in_api (fun w -> in_workspace Manager (fun () -> in_setup c flow workspace (fun () -> handle_trial ~workspace c flow req w)))
   | "GET",  "/api/lab/trial"      -> in_workspace Manager (fun () -> handle_trial_results ~workspace c flow req)
-  | "PUT",  "/api/lab/files"      -> signed_in_api (fun _ -> in_workspace Manager (fun () -> in_setup c flow workspace (fun () -> handle_lab_file ~env ~workspace c flow req)))
-  | "POST", "/api/lab/files/delete" -> signed_in_api (fun _ -> in_workspace Manager (fun () -> in_setup c flow workspace (fun () -> handle_delete_lab_file ~workspace c flow req)))
-  | "POST", "/api/lab/trial/rerun" -> signed_in_api (fun _ -> in_workspace Manager (fun () -> in_setup c flow workspace (fun () -> handle_trial_rerun ~workspace c flow req)))
+  | "POST", "/api/lab/draft"      -> in_lab (handle_save_draft ~workspace c flow req)
+  | "POST", "/api/lab/trial"      -> in_lab (handle_trial ~workspace c flow req)
+  | "POST", "/api/lab/trial/rerun" -> in_lab (fun _ -> handle_trial_rerun ~workspace c flow req)
+  | "PUT",  "/api/lab/files"      -> in_lab (fun _ -> handle_lab_file ~env ~workspace c flow req)
+  | "POST", "/api/lab/files/delete" -> in_lab (fun _ -> handle_delete_lab_file ~workspace c flow req)
   (* Its posts: flagged by editors *)
   | "POST", "/api/flag"         -> on_item Editor (fun _ -> handle_flag c ~store:c.store flow req)
   (* Anything else under /api is a JSON error, never a static file *)

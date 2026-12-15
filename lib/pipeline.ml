@@ -31,6 +31,27 @@ let log ~log_fn doc_name kind_tag msg =
   Printf.printf "  %s  %-14s  %s\n%!" (pad36 doc) kind_tag msg;
   log_fn { Types.log_doc = doc; log_tag = kind_tag; log_msg = msg }
 
+(* --- Points --- *)
+
+(* A point found in a chunk: merged into one of the chunk's points that says
+   nearly the same (longer fields, tags together), giving None; else saved
+   as a new point, giving its id. *)
+let save_poi store ~doc_id ~chunk (p : poi) =
+  match List.find_opt (fun (_, (other : poi)) -> Generate.similar p.fact other.fact) (Store.chunk_pois store doc_id chunk) with
+  | Some (id, existing) -> Store.update_poi store id (Generate.merge_pois existing p); None
+  | None -> Some (Store.insert_poi store doc_id chunk p)
+
+(* A point with its chunk's text, its document's name and id. *)
+let poi_chunk store poi_id =
+  Store.poi_source store poi_id
+  |> Option.map (fun (poi, chunk_idx, name, doc_id, text) ->
+         let chunk =
+           match List.nth_opt (Generate.chunk_spans text) chunk_idx with
+           | Some span -> Generate.chunk_of text span
+           | None -> text
+         in
+         (poi, chunk, name, doc_id))
+
 (* --- Utility --- *)
 
 let enqueue store queue (doc : doc) doc_id kind =
@@ -372,7 +393,7 @@ let compile (j : job) chunk_idx =
   in
   let m = mode j in
   let add_poi (p : poi) =
-    match Store.insert_poi_merge store j.doc_id chunk_idx p with
+    match save_poi store ~doc_id:j.doc_id ~chunk:chunk_idx p with
     | Some poi_id -> enqueue store j.s.queue j.doc j.doc_id (Task.GenerateDweet { poi_id })
     | None -> ()
   in
@@ -454,7 +475,7 @@ let synthesize_points (j : job) poi_id all_ids =
   let load_sources () =
     all_ids
     |> List.filter_map (fun id ->
-           Store.get_poi_chunk store id
+           poi_chunk store id
            |> Option.map (fun (poi, chunk, name, doc_id) -> (id, poi, chunk, (name, doc_id))))
   in
   (* checked before loading any source text: a discard costs one query *)
