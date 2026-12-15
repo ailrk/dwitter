@@ -92,7 +92,7 @@ function renderAccountMenu(el, me, { here, feed = '/' } = {}) {
   const role = me.role === 'owner' ? (me.fixed_password ? 'Owner · built-in' : 'Owner')
     : (me.permissions || []).map(p => PERMISSION_NAMES[p] || p).join(' · ') || 'User';
   const item = (iconName, text, props) => {
-    const n = make(props.href ? 'a' : 'button', { className: 'menu-item with-ic', ...props }, make('span', { textContent: text }));
+    const n = make(props.href ? 'a' : 'button', { className: 'menu-item', ...props }, make('span', { textContent: text }));
     n.setAttribute('role', 'menuitem');
     return withIcon(iconName, n);
   };

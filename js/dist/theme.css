@@ -213,16 +213,17 @@ header h1 a {
   font-family: var(--sans);
   font-size: 12.5px;
   font-weight: 500;
+  min-height: var(--ctrl-h);
   padding: 5px 12px;
   border: 1px solid var(--line-ctrl);
-  border-radius: 7px;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--muted);
   cursor: pointer;
   outline: none;
-  transition: background 0.15s, color 0.15s, border-color 0.15s;
+  transition: background 0.15s var(--ease), color 0.15s var(--ease),
+              border-color 0.15s var(--ease), box-shadow 0.15s var(--ease), transform 0.08s;
 }
-
 
 .filter-chips {
   display: contents;
@@ -594,14 +595,9 @@ button:disabled { cursor: not-allowed !important; }
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: var(--ctrl-h);
-  border-radius: var(--radius);
   line-height: 1.2;
   white-space: nowrap;
-  transition: background 0.15s var(--ease), color 0.15s var(--ease),
-              border-color 0.15s var(--ease), box-shadow 0.15s var(--ease), transform 0.08s;
 }
-.filter-search-input { min-height: var(--ctrl-h); border-radius: var(--radius); }
 button:not(:disabled):active { transform: translateY(1px); }
 :is(button, a, summary, [tabindex]):focus-visible {
   outline: none;
@@ -614,6 +610,10 @@ button:not(:disabled):active { transform: translateY(1px); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }
+
+/* ---- Icons (menu.js): line drawings in the text's colour ---- */
+.ic { width: 15px; height: 15px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.8;
+      stroke-linecap: round; stroke-linejoin: round; vertical-align: -2px; }
 
 /* ---- Menus (menu.js): a button and the menu under it; the account's
    behind an avatar, on every signed-in page ---- */
@@ -633,7 +633,7 @@ button:not(:disabled):active { transform: translateY(1px); }
 }
 .menu-pop {
   position: absolute; right: 0; top: calc(100% + 6px); z-index: 40;
-  min-width: 210px; padding: 6px;
+  min-width: 220px; padding: 6px;
   background: var(--paper-elev); border: 1px solid var(--card-line); border-radius: var(--radius-lg);
   box-shadow: var(--shadow);
   font-family: var(--sans);
@@ -641,9 +641,18 @@ button:not(:disabled):active { transform: translateY(1px); }
 }
 .menu-pop[hidden] { display: none; }
 @keyframes pop-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
-/* icons (menu.js): line drawings in the text's colour */
-.ic { width: 15px; height: 15px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.8;
-      stroke-linecap: round; stroke-linejoin: round; vertical-align: -2px; }
+.menu-item {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 8px 10px; border: none; border-radius: var(--radius-sm);
+  background: none; color: var(--ink-2); font: 500 13px var(--sans); text-align: left;
+  text-decoration: none; cursor: pointer;
+}
+.menu-item:hover { background: var(--paper-2); color: var(--ink); }
+.menu-item.danger { color: var(--warn); }
+.menu-item.danger:hover { background: var(--warn-bg); }
+.menu-item .ic { width: 16px; height: 16px; opacity: 0.75; }
+.menu-item:hover .ic { opacity: 1; }
+.menu-sep { height: 1px; margin: 4px 0; background: var(--line-soft); }
 
 /* the account menu: who one is (opening the profile), then where to go */
 .account-pop { min-width: 248px; }
@@ -661,24 +670,7 @@ button:not(:disabled):active { transform: translateY(1px); }
 .account-role { font-size: 12px; color: var(--faint); margin-top: 1px; }
 .account-go { width: 16px; height: 16px; color: var(--faint); }
 .account-who.opens:hover .account-go { color: var(--ink); transform: translateX(2px); transition: transform 0.15s; }
-.menu-item.with-ic { justify-content: flex-start; gap: 10px; }
-.menu-item.with-ic .ic { width: 16px; height: 16px; opacity: 0.75; }
-.menu-item.with-ic:hover .ic { opacity: 1; }
-.menu-item {
-  display: flex; align-items: center; justify-content: space-between; width: 100%;
-  padding: 8px 10px; border: none; border-radius: var(--radius-sm);
-  background: none; color: var(--ink-2); font: 500 13px var(--sans); text-align: left;
-  text-decoration: none; cursor: pointer;
-}
-.menu-item:hover { background: var(--paper-2); color: var(--ink); }
-.menu-item.danger { color: var(--warn); }
-.menu-item.danger:hover { background: var(--warn-bg); }
-.menu-item:disabled { color: var(--faint); background: none; }
-.menu-item { flex-wrap: wrap; gap: 0 8px; }
-.menu-hint { flex: 1 1 100%; font-size: 11.5px; font-weight: 400; color: var(--faint); }
-.menu-wrap .menu-pop { min-width: 220px; }
-.menu-wrap .account-pop { min-width: 248px; }
-.menu-sep { height: 1px; margin: 4px 0; background: var(--line-soft); }
+
 .sign-in-btn {
   display: inline-flex; align-items: center; min-height: var(--ctrl-h-sm);
   padding: 4px 12px; border: 1px solid var(--line-ctrl); border-radius: var(--radius);

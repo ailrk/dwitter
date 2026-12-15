@@ -1128,7 +1128,6 @@ select.src-input, .pipeline-ctrl-group select {
 #view-feed #list .dweet, #view-feed #random-spotlight .dweet { margin-left: calc(-1 * var(--gutter)); margin-right: calc(-1 * var(--gutter)); }
 #view-feed .filter-bar { padding-left: 0; padding-right: 0; }
 #view-feed .feed-ws { margin: 0; font-size: 12.5px; padding-top: 4px; padding-bottom: 4px; }
-.random-btn, .more-btn { display: inline-flex; align-items: center; gap: 6px; }
 .random-btn .ic, .more-btn .ic { width: 13px; height: 13px; }
 .random-btn, .random-btn:hover, .random-btn.active { color: var(--muted); border-color: var(--line-ctrl); }
 .random-btn:hover, .random-btn.active { background: var(--paper-2); color: var(--ink); }
