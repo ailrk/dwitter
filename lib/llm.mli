@@ -13,6 +13,15 @@ val vision :
   prompt:string ->
   image_b64:string ->
   (string, string) result
+(* Vectors for texts, in their order, from an OpenAI-compatible
+   /embeddings.  Not unit length. *)
+val embed :
+  env:Eio_unix.Stdenv.base ->
+  endpoint ->
+  model:string ->
+  string list ->
+  (float array list, string) result
+
 (* A chat reply.  [cut_off]: the server stopped it at its output limit
    (finish_reason "length"), so [text] is incomplete. *)
 type reply = { text : string; cut_off : bool }

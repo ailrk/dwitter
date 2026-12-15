@@ -130,6 +130,28 @@ let complete ~env ep ~model messages =
     Http_client.post ~env ~base_url:ep.base_url ~path:chat_path ~headers:(headers ep) ~body
     |> content_of)
 
+(* Vectors for [inputs], in their order: /v1/embeddings, standard fields only
+   (model, input). *)
+let embed ~env ep ~model inputs =
+  let body =
+    `Assoc [ ("model", `String model); ("input", `List (List.map (fun s -> `String s) inputs)) ]
+    |> Yojson.Basic.to_string
+  in
+  let vectors_of reply =
+    let open Yojson.Basic.Util in
+    match
+      let rows = Yojson.Basic.from_string reply |> member "data" |> to_list in
+      let row r = (r |> member "index" |> to_int, r |> member "embedding" |> to_list |> List.map to_number |> Array.of_list) in
+      rows |> List.map row |> List.sort (fun (a, _) (b, _) -> compare a b) |> List.map snd
+    with
+    | vectors when List.length vectors = List.length inputs -> Ok vectors
+    | vectors -> Error (Printf.sprintf "%d vectors for %d texts" (List.length vectors) (List.length inputs))
+    | exception exn -> Error (Printf.sprintf "%s\nraw: %s" (Printexc.to_string exn) (preview reply))
+  in
+  guard (fun () ->
+    Http_client.post ~env ~base_url:ep.base_url ~path:"/embeddings" ~headers:(headers ep) ~body
+    |> vectors_of)
+
 (* One image + instruction, for vision OCR.  [image_b64] is a base64 PNG. *)
 let vision ~env ep ~model ~prompt ~image_b64 =
   let text = `Assoc [ ("type", `String "text"); ("text", `String prompt) ] in

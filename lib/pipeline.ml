@@ -448,6 +448,26 @@ let synthesize (j : job) poi_id =
            j.log "synthesize" (Printf.sprintf "poi %d — not enough source POIs (%d), skipping" poi_id (List.length sources))
        | sources -> synthesize_from sources)
 
+(* Vectors for the doc's points that lack one for the embedding model. *)
+let embed_batch = 32
+
+let embed (j : job) =
+  let model = j.cfg.embed_model in
+  let rec batches = function
+    | [] -> []
+    | l -> List.filteri (fun n _ -> n < embed_batch) l :: batches (List.filteri (fun n _ -> n >= embed_batch) l)
+  in
+  let missing = Store.pois_without_vector j.s.store ~doc_id:j.doc_id ~model in
+  j.log "embed" (Printf.sprintf "%d points × %s" (List.length missing) model);
+  batches missing
+  |> List.iter (fun batch ->
+         let run (backend : Types.llm_backend) =
+           let texts = List.map (fun (_, p) -> Meaning.embed_text p) batch in
+           fail_with (Llm.embed ~env:j.env (Llm.endpoint j.cfg backend) ~model texts)
+         in
+         let vectors = j.with_llm run |> List.map Meaning.unit in
+         Store.set_poi_vectors j.s.store ~model (List.map2 (fun (id, _) v -> (id, v)) batch vectors))
+
 (* --- The lab: a mode tried, its output kept apart --- *)
 
 (* The trial's mode, or None: the trial is gone (deleted, or its workspace
@@ -528,6 +548,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
   | Task.CompileChunk { chunk_idx } -> compile job chunk_idx
   | Task.GenerateDweet { poi_id } -> generate job poi_id
   | Task.Synthesize { poi_id } -> synthesize job poi_id
+  | Task.Embed -> embed job
   | Task.TrialCompile { trial_id; chunk_idx } -> trial_compile job ~trial:trial_id ~chunk_idx
   | Task.TrialPost { trial_id; point_id } -> trial_post job ~trial:trial_id ~point_id
 

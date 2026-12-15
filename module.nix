@@ -56,6 +56,12 @@ in {
       description = "Vision model used to OCR scanned PDFs.";
     };
 
+    embedModel = lib.mkOption {
+      type        = lib.types.str;
+      default     = "bge-m3";
+      description = "Embedding model, for finding points by meaning (served by the first LLM backend).";
+    };
+
     ownerPasswordFile = lib.mkOption {
       type        = lib.types.nullOr lib.types.path;
       default     = null;
@@ -141,6 +147,7 @@ in {
               "--data-dir ${cfg.dataDir}/_cache"
               "--db ${cfg.dataDir}/dwitter.db"
               "--ocr-model ${lib.escapeShellArg cfg.ocrModel}"
+              "--embed-model ${lib.escapeShellArg cfg.embedModel}"
               "--local-concurrency ${toString cfg.localConcurrency}"
             ]
             ++ map (src: "--source ${lib.escapeShellArg src}") cfg.sources

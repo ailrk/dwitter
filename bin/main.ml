@@ -19,6 +19,7 @@ let default_data_dir =
 let data_dir_ref           = ref (getenv "DWITTER_DATA_DIR" default_data_dir)
 let db_ref                 = ref (getenv "DWITTER_DB" "")
 let ocr_model_ref          = ref (getenv "DWITTER_OCR_MODEL" "glm-ocr:latest")
+let embed_model_ref        = ref (getenv "DWITTER_EMBED_MODEL" "bge-m3")
 let local_concurrency_ref  = ref (int_of_string (getenv "DWITTER_LOCAL_CONCURRENCY" "2"))
 (* Document sources, "<kind>:<target>" (see Source).  DWITTER_SOURCES holds
    several separated by ';'; --source adds one each time it is given. *)
@@ -127,6 +128,7 @@ let () = Arg.parse [
   flag "--owner-password"   (Arg.String (fun v -> owner_password_ref  := v)) " Password of a built-in owner account named owner, stored nowhere; without it, create the owner from /admin [DWITTER_OWNER_PASSWORD]";
   flag "--api-tokens-file"  (Arg.String (fun v -> api_tokens_file_ref := v)) " File of bearer tokens for bots, one per line [DWITTER_API_TOKENS_FILE]";
   flag "--ocr-model"        (Arg.String (fun v -> ocr_model_ref       := v)) " Vision model for scanned PDFs [DWITTER_OCR_MODEL, default glm-ocr:latest]";
+  flag "--embed-model"      (Arg.String (fun v -> embed_model_ref     := v)) " Embedding model, for points by meaning [DWITTER_EMBED_MODEL, default bge-m3]";
   flag "--local-concurrency" (Arg.Int   (fun v -> local_concurrency_ref := v)) " Parallel non-LLM tasks: text extraction, page rendering [DWITTER_LOCAL_CONCURRENCY, default 2]";
   flag "--llm-backend"      (Arg.String (fun v ->
     llm_backends_ref := !llm_backends_ref @ [parse_llm_backend v]))
@@ -256,6 +258,7 @@ let () = Eio_main.run @@ fun env ->
   let cfg = Types.{
     llm_api_key       = getenv "DWITTER_LLM_API_KEY" "";
     ocr_model         = !ocr_model_ref;
+    embed_model       = !embed_model_ref;
     local_concurrency = max 1 !local_concurrency_ref;
     llm_backends;
     data_dir;

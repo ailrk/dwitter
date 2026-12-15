@@ -7,6 +7,7 @@ type kind =
   | CompileChunk  of { chunk_idx : int }
   | GenerateDweet of { poi_id : int }
   | Synthesize    of { poi_id : int }
+  | Embed                               (* vectors for the doc's points that lack one *)
   (* the lab: a mode tried on a document, output kept apart (Lab) *)
   | TrialCompile  of { trial_id : int; chunk_idx : int }
   | TrialPost     of { trial_id : int; point_id : int }
@@ -42,14 +43,14 @@ end
 (* Which resource a task needs: an LLM slot, or only local CPU / processes
    (hashing, pdftotext, mutool). *)
 let needs_llm = function
-  | OcrPage _ | CompileChunk _ | GenerateDweet _ | Synthesize _ | TrialCompile _ | TrialPost _ -> true
+  | OcrPage _ | CompileChunk _ | GenerateDweet _ | Synthesize _ | Embed | TrialCompile _ | TrialPost _ -> true
   | Extract | Render -> false
 
 (* A trial's task: it makes nothing of the doc's own, so it never decides
    the doc's state. *)
 let is_trial = function
   | TrialCompile _ | TrialPost _ -> true
-  | Extract | Render | OcrPage _ | CompileChunk _ | GenerateDweet _ | Synthesize _ -> false
+  | Extract | Render | OcrPage _ | CompileChunk _ | GenerateDweet _ | Synthesize _ | Embed -> false
 
 let kind_name = function
   | Extract         -> "extract"
@@ -58,6 +59,7 @@ let kind_name = function
   | CompileChunk _  -> "compile_chunk"
   | GenerateDweet _ -> "generate_dweet"
   | Synthesize _    -> "synthesize"
+  | Embed           -> "embed"
   | TrialCompile _  -> "trial_compile"
   | TrialPost _     -> "trial_post"
 
@@ -69,6 +71,7 @@ let all_kinds =
   ; CompileChunk { chunk_idx = 0 }
   ; GenerateDweet { poi_id = 0 }
   ; Synthesize { poi_id = 0 }
+  ; Embed
   ; TrialCompile { trial_id = 0; chunk_idx = 0 }
   ; TrialPost { trial_id = 0; point_id = 0 }
   ]
@@ -85,7 +88,7 @@ end
 (* Within a doc, later stages go first so work drains towards posts:
    generate/synthesize, then compile, OCR, render, extract. *)
 let stage_priority = function
-  | GenerateDweet _ | Synthesize _ | TrialPost _ -> 1
+  | GenerateDweet _ | Synthesize _ | Embed | TrialPost _ -> 1
   | CompileChunk _ | TrialCompile _              -> 2
   | OcrPage _                      -> 3
   | Render                         -> 4
@@ -93,7 +96,7 @@ let stage_priority = function
 
 (* Coarser grouping shown in the admin panel as p1..p4. *)
 let display_priority = function
-  | GenerateDweet _ | Synthesize _ | TrialPost _ -> 1
+  | GenerateDweet _ | Synthesize _ | Embed | TrialPost _ -> 1
   | CompileChunk _ | TrialCompile _              -> 2
   | OcrPage _ | Render             -> 3
   | Extract                        -> 4
@@ -116,7 +119,7 @@ let payload_of_kind kind =
       Yojson.Basic.to_string (`Assoc [ ("trial_id", `Int trial_id); ("chunk_idx", `Int chunk_idx) ])
   | TrialPost { trial_id; point_id } ->
       Yojson.Basic.to_string (`Assoc [ ("trial_id", `Int trial_id); ("point_id", `Int point_id) ])
-  | Extract | Render -> "{}"
+  | Extract | Render | Embed -> "{}"
 
 let kind_of_name_payload name payload =
   let open Yojson.Basic.Util in
@@ -127,6 +130,7 @@ let kind_of_name_payload name payload =
     match sample with
     | Extract -> Extract
     | Render -> Render
+    | Embed -> Embed
     | OcrPage _ -> OcrPage { page_n = int "page_n" }
     | CompileChunk _ -> CompileChunk { chunk_idx = int "chunk_idx" }
     | GenerateDweet _ -> GenerateDweet { poi_id = int "poi_id" }

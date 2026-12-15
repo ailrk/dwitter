@@ -323,6 +323,65 @@ let add_doc store name =
 
 let poi fact = { fact; tags = ["t"]; fields = [ ("why", Field.Text_v "because") ]; cite = None }
 
+let meaning_tests = [
+  case "a point's text for a model: its claim and its text fields, nothing else" (fun () ->
+    let p = { fact = "Ann signed."; tags = ["x"]; cite = None; fields =
+      [ ("why", Field.Text_v "It binds her."); ("n", Field.Number_v 3.); ("hook", Field.Text_v "Why?") ] } in
+    check Alcotest.string "text" "Ann signed.\nIt binds her.\nWhy?" (Meaning.embed_text p));
+
+  case "a unit vector has length 1; the zero vector is left alone" (fun () ->
+    let v = Meaning.unit [| 3.; 4. |] in
+    check (Alcotest.float 1e-9) "length" 1. (sqrt (v.(0) *. v.(0) +. v.(1) *. v.(1)));
+    check Alcotest.bool "zero" true (Meaning.unit [| 0.; 0. |] = [| 0.; 0. |]));
+
+  case "a vector kept as a blob reads back, to float32" (fun () ->
+    let v = [| 0.5; -1.25; 3.0e-3; 0. |] in
+    let back = Meaning.of_blob (Meaning.to_blob v) in
+    check Alcotest.int "four floats of four bytes" 16 (String.length (Meaning.to_blob v));
+    Array.iteri (fun i x -> check (Alcotest.float 1e-6) "component" x back.(i)) v);
+
+  case "nearest: best first, at most k, only what keep accepts, ties by id" (fun () ->
+    let ix = Meaning.index
+      [ (1, 10, [| 1.; 0. |]); (2, 10, [| 0.9; 0.1 |]); (3, 20, [| 0.; 1. |]); (4, 20, [| 0.9; 0.1 |]); (5, 30, [| -1.; 0. |]) ] in
+    let all _ _ = true in
+    check Alcotest.(list int) "best first; a tie to the earlier id" [ 1; 2; 4 ] (Meaning.nearest ix ~k:3 ~keep:all [| 1.; 0. |]);
+    check Alcotest.(list int) "k" [ 1 ] (Meaning.nearest ix ~k:1 ~keep:all [| 1.; 0. |]);
+    check Alcotest.(list int) "not a document's own" [ 4; 3; 5 ]
+      (Meaning.nearest ix ~k:5 ~keep:(fun _ doc -> doc <> 10) [| 1.; 0. |]);
+    check Alcotest.(list int) "nothing kept" [] (Meaning.nearest ix ~k:3 ~keep:(fun _ _ -> false) [| 1.; 0. |]);
+    check Alcotest.int "size" 5 (Meaning.size ix));
+
+  case "vectors in the store: per model, a workspace's only, not a removed doc's, purged with it" (fun () -> with_store (fun st ->
+    ignore (Sqlite3.exec st.db "INSERT INTO workspaces (id, name, created_at) VALUES (2, 'Other', 0)");
+    let other = WorkspaceId 2 in
+    let doc_in workspace name =
+      let hash = DocHash name in
+      Store.insert_doc st ~workspace ~source:"x" { file_name = name; file_path = "/" ^ name; hash };
+      Option.get (Store.get_doc_id st ~workspace hash) in
+    let a = doc_in default_workspace "a" and b = doc_in default_workspace "b" and c = doc_in other "c" in
+    let p doc n = Option.get (Store.insert_poi_merge st doc 0 (poi n)) in
+    let pa = p a "one" and pb = p b "two" and pc = p c "three" in
+    let model = "m1" in
+    check Alcotest.(list int) "none yet: the docs of the workspace" [ a; b ] (Store.docs_without_vectors st default_workspace ~model);
+    check Alcotest.int "its points to embed" 1 (List.length (Store.pois_without_vector st ~doc_id:a ~model));
+    Store.set_poi_vectors st ~model [ (pa, [| 1.; 0. |]); (pb, [| 0.; 1. |]); (pc, [| 1.; 1. |]) ];
+    check Alcotest.(list int) "all done" [] (Store.docs_without_vectors st default_workspace ~model);
+    check Alcotest.int "another model has none" 1 (List.length (Store.pois_without_vector st ~doc_id:a ~model:"m2"));
+    check Alcotest.(list int) "the workspace's points only" [ pa; pb ]
+      (List.map (fun (id, _, _) -> id) (Store.workspace_vectors st default_workspace ~model));
+    check Alcotest.bool "read back, with the doc" true
+      (List.mem (pb, b, [| 0.; 1. |]) (Store.workspace_vectors st default_workspace ~model));
+    Store.update_doc_status st b Doc_status.Removed;
+    check Alcotest.(list int) "not a removed doc's" [ pa ]
+      (List.map (fun (id, _, _) -> id) (Store.workspace_vectors st default_workspace ~model));
+    let count sql = let n = ref 0 in
+      ignore (Sqlite3.exec_not_null_no_headers st.db sql ~cb:(fun r -> n := int_of_string r.(0))); !n in
+    let vectors poi = count (Printf.sprintf "SELECT COUNT(*) FROM poi_vectors WHERE poi_id = %d" poi) in
+    Store.purge_workspace st other;
+    check Alcotest.int "its vector went with it" 0 (vectors pc);
+    check Alcotest.int "another workspace's stays" 1 (vectors pa)));
+]
+
 let store = [
   case "a point's fields: stored, indexed, re-indexed when merged, purged with their workspace" (fun () -> with_store (fun st ->
     Store.insert_doc st ~workspace:default_workspace ~source:"x" { file_name = "a.pdf"; file_path = "/a.pdf"; hash = DocHash "h" };
@@ -582,8 +641,30 @@ let model_reply system =
   else
     {|{"content":"Foxes jump over **dogs**. That is the whole story, told plainly and briefly for the test.","tags":["animals"]}|}
 
+(* A text's vector: its words hashed into 16 places, so texts sharing words
+   are near each other (unit length is the client's to make). *)
+let fake_vector text =
+  let v = Array.make 16 0. in
+  String.split_on_char ' ' (String.lowercase_ascii text)
+  |> List.iter (fun w -> if w <> "" then (let i = Hashtbl.hash w mod 16 in v.(i) <- v.(i) +. 1.));
+  v
+
+let embeddings_requests = ref 0
+
+let fake_embeddings body =
+  incr embeddings_requests;
+  let open Yojson.Basic.Util in
+  Yojson.Basic.from_string body |> member "input" |> to_list |> List.map to_string
+  |> List.mapi (fun i text ->
+         `Assoc [ ("index", `Int i)
+                ; ("embedding", `List (Array.to_list (Array.map (fun x -> `Float x) (fake_vector text)))) ])
+  |> fun data -> Yojson.Basic.to_string (`Assoc [ ("data", `List (List.rev data)) ])   (* out of order, as a server may *)
+
 let fake_llm ~env ~sw ~port =
   Http_server.run ~env ~sw ~port (fun flow (req : Http_server.request) ->
+    if Util.contains req.path "/embeddings" then Http_server.write_response flow 200 (fake_embeddings (req.body ()))
+        ~headers:["Content-Type", "application/json"]
+    else begin
     incr requests;
     let system =
       try
@@ -595,10 +676,11 @@ let fake_llm ~env ~sw ~port =
     let reply = match !next_reply with
       | Some r -> next_reply := None; r
       | None   -> model_reply system in
-    Http_server.write_response flow 200 (sse reply) ~headers:["Content-Type", "text/event-stream"])
+    Http_server.write_response flow 200 (sse reply) ~headers:["Content-Type", "text/event-stream"]
+    end)
 
 let test_cfg ~port ~data_dir = {
-  llm_api_key = ""; ocr_model = "none"; local_concurrency = 1;
+  llm_api_key = ""; ocr_model = "none"; embed_model = "test-embed"; local_concurrency = 1;
   llm_backends = [{ url = Printf.sprintf "http://127.0.0.1:%d/v1" port; model = "fake";
                     concurrency = 1; reasoning_effort = None }];
   db_path = Filename.concat data_dir "dwitter.db"; data_dir; port = 0; verbose = false;
@@ -1058,6 +1140,16 @@ let llm env ~port =
     Generate.generate_dweet ~env ~cfg ~backend ~instructions:Mode.research.instructions.post ~fields:Mode.research.fields
       ~source_doc:"a.pdf" ~lang:"English" (poi "a fact") in
   [
+    case "embed: a vector for each text, in the texts' order whatever order the server answers in" (fun () ->
+      let ep = Llm.endpoint cfg backend in
+      match Llm.embed ~env ep ~model:"m" [ "alpha beta"; "gamma"; "alpha beta" ] with
+      | Ok [ a; b; c ] ->
+          check Alcotest.bool "the first and the third are the same text" true (a = c);
+          check Alcotest.bool "the second differs" true (a <> b);
+          check Alcotest.bool "each is its text's vector" true (a = fake_vector "alpha beta" && b = fake_vector "gamma")
+      | Ok vs -> Alcotest.failf "%d vectors" (List.length vs)
+      | Error e -> Alcotest.fail e);
+
     case "compile: a mode's fields read and checked; a bad value dropped, a point missing a required one too" (fun () ->
       let lit = Option.get (List.find_opt (fun (m : Mode.t) -> m.id = "litigation") Mode.built_in) in
       prompts := [];
@@ -1138,6 +1230,42 @@ let llm env ~port =
 (* --- The whole pipeline --- *)
 
 let pipeline env ~port = [
+  case "an embed task: vectors for the doc's points that lack one, none made twice" (fun () ->
+    let data_dir = temp_dir "dwitter-e2e" in
+    let cfg = test_cfg ~port ~data_dir in
+    let store = Store.open_db cfg.db_path in
+    let doc, _ = add_doc store "fox.txt" in
+    let ids = List.map (fun (chunk, fact) -> Option.get (Store.insert_poi_merge store doc chunk (poi fact)))
+        [ (0, "foxes jump high"); (1, "dogs sleep long"); (2, "foxes jump far") ] in
+    let model = cfg.embed_model in
+    let vectors () = Store.workspace_vectors store default_workspace ~model in
+    let ctl = { paused = ref false; commands = Eio.Stream.create 16;
+                llm_active_docs = ref []; llm_status = ref []; source_status = ref [] } in
+    let clock = Eio.Stdenv.clock env in
+    let rec wait n what f = if not (f ()) then
+        if n = 0 then Alcotest.fail ("timed out: " ^ what) else (Eio.Time.sleep clock 0.2; wait (n - 1) what f) in
+    embeddings_requests := 0;
+    ignore (Store.insert_task store ~doc_id:doc ~kind:Task.Embed);
+    Eio.Switch.run (fun sw ->
+      Eio.Fiber.first
+        (fun () -> Pipeline.watch ~env ~sw ~cfg ~store ~on_dweet:ignore ~on_synthesis:ignore ~sources:[] ~log_fn:ignore ctl)
+        (fun () ->
+          wait 150 "the vectors" (fun () -> List.length (vectors ()) = 3);
+          check Alcotest.(list int) "one for each point" ids (List.map (fun (id, _, _) -> id) (vectors ()));
+          check Alcotest.bool "unit length" true
+            (List.for_all (fun (_, _, v) -> abs_float (Array.fold_left (fun s x -> s +. x *. x) 0. v -. 1.) < 1e-5) (vectors ()));
+          let near = Meaning.nearest (Meaning.index (vectors ())) ~k:1 ~keep:(fun id _ -> id <> List.nth ids 0)
+              (Meaning.unit (fake_vector (Meaning.embed_text (poi "foxes jump high")))) in
+          check Alcotest.(list int) "by meaning: the other fox, not the dog" [ List.nth ids 2 ] near;
+          check Alcotest.int "all three in one request" 1 !embeddings_requests;
+          check Alcotest.int "nothing failed" 0
+            (let n = ref 0 in ignore (Sqlite3.exec_not_null_no_headers store.db "SELECT COUNT(*) FROM tasks WHERE status = 'failed'"
+              ~cb:(fun r -> n := int_of_string r.(0))); !n);
+          (* a second task finds nothing missing and asks for nothing *)
+          ignore (Store.insert_task store ~doc_id:doc ~kind:Task.Embed);
+          Eio.Time.sleep clock 1.0;
+          check Alcotest.int "none made twice" 1 !embeddings_requests)));
+
   case "deleting a workspace removes its documents; restoring brings them back" (fun () ->
     let data_dir = temp_dir "dwitter-e2e" in
     let folder = Filename.concat data_dir "papers" in
@@ -2001,6 +2129,7 @@ let () =
         "field",    field_tests;
         "cite",     cite_tests;
         "watcher",  watcher env;
+        "meaning",  meaning_tests;
         "store",    store;
         "liveness", liveness;
         "gc",       gc_tests;

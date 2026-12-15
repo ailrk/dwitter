@@ -189,6 +189,15 @@ let schema = {|
   );
   CREATE INDEX IF NOT EXISTS poi_values_key ON poi_values (field, key);
   CREATE INDEX IF NOT EXISTS poi_values_poi ON poi_values (poi_id);
+  -- A point's vector for an embedding model (Meaning): float32, unit length.
+  -- One per model, so changing the model keeps the old ones until the points go.
+  CREATE TABLE IF NOT EXISTS poi_vectors (
+    poi_id INTEGER NOT NULL,
+    model  TEXT    NOT NULL,
+    dim    INTEGER NOT NULL,
+    vec    BLOB    NOT NULL,
+    PRIMARY KEY (poi_id, model)
+  );
   -- The lab: a workspace in setup tries a mode on some of its documents.
   -- A trial's output stays in these tables, never reaching the feed, and
   -- goes when the workspace starts (Lab).  A lab draft is the mode being
@@ -275,7 +284,7 @@ let schema =
    past the timeout, a constraint, a full disk) must not go unnoticed — and
    the statement is finalized even when reading a row raises. *)
 
-type value = Int of int | Text of string | Float of float | Null
+type value = Int of int | Text of string | Float of float | Blob of string | Null
 
 let text_opt = function Some s -> Text s | None -> Null
 let int_opt = function Some n -> Int n | None -> Null
@@ -295,6 +304,7 @@ let with_stmt store sql args f =
       | Int n -> Sqlite3.bind_int stmt position n
       | Text s -> Sqlite3.bind_text stmt position s
       | Float f -> Sqlite3.bind_double stmt position f
+      | Blob b -> Sqlite3.bind_blob stmt position b
       | Null -> Sqlite3.bind stmt position Sqlite3.Data.NULL
     in
     if rc <> Sqlite3.Rc.OK then fail store sql rc
@@ -748,6 +758,7 @@ let purge_workspace store w =
     exec store {|DELETE FROM feed_tags WHERE item_type = 'dweet'
                  AND item_id IN (SELECT id FROM dweets WHERE doc_id IN (SELECT id FROM purge))|};
     exec store "DELETE FROM poi_values WHERE poi_id IN (SELECT id FROM pois WHERE doc_id IN (SELECT id FROM purge))";
+    exec store "DELETE FROM poi_vectors WHERE poi_id IN (SELECT id FROM pois WHERE doc_id IN (SELECT id FROM purge))";
     List.iter (fun table ->
       exec store (Printf.sprintf "DELETE FROM %s WHERE doc_id IN (SELECT id FROM purge)" table))
       ["dweets"; "pois"; "tasks"; "doc_pages"];
@@ -1479,6 +1490,44 @@ let set_doc_lang store doc_id lang =
 let get_doc_lang store doc_id =
   query_one store "SELECT lang FROM docs WHERE id = ? LIMIT 1" ~args:[ Int doc_id ] (fun s -> text_col s 0)
   |> Option.value ~default:"en"
+
+(* --- Vectors (Meaning) --- *)
+
+let set_poi_vectors store ~model vectors =
+  with_transaction store (fun () ->
+    List.iter (fun (poi_id, v) ->
+      exec store "INSERT OR REPLACE INTO poi_vectors (poi_id, model, dim, vec) VALUES (?,?,?,?)"
+        ~args:[ Int poi_id; Text model; Int (Array.length v); Blob (Meaning.to_blob v) ])
+      vectors)
+
+(* A doc's points that have no vector for [model], with the text to embed. *)
+let pois_without_vector store ~doc_id ~model =
+  query store
+    ("SELECT p.id, " ^ poi_cols ~t:"p." () ^ {| FROM pois p
+      WHERE p.doc_id = ?
+      AND NOT EXISTS (SELECT 1 FROM poi_vectors v WHERE v.poi_id = p.id AND v.model = ?)
+      ORDER BY p.id|})
+    ~args:[ Int doc_id; Text model ]
+    (fun s -> (int_col s 0, poi_of_cols s 1))
+
+(* Docs of a workspace with points that have no vector for [model]. *)
+let docs_without_vectors store w ~model =
+  query store
+    {|SELECT DISTINCT d.id FROM docs d JOIN pois p ON p.doc_id = d.id
+      WHERE d.workspace_id = ? AND d.status <> 'removed'
+      AND NOT EXISTS (SELECT 1 FROM poi_vectors v WHERE v.poi_id = p.id AND v.model = ?)
+      ORDER BY d.id|}
+    ~args:[ ws w; Text model ] (fun s -> int_col s 0)
+
+(* A workspace's points with a vector for [model]: (point, its doc, vector). *)
+let workspace_vectors store w ~model =
+  query store
+    {|SELECT v.poi_id, p.doc_id, v.vec FROM poi_vectors v
+      JOIN pois p ON p.id = v.poi_id JOIN docs d ON d.id = p.doc_id
+      WHERE d.workspace_id = ? AND d.status <> 'removed' AND v.model = ?
+      ORDER BY v.poi_id|}
+    ~args:[ ws w; Text model ]
+    (fun s -> (int_col s 0, int_col s 1, Meaning.of_blob (Sqlite3.column_blob s 2)))
 
 (* --- Synthesis candidates --- *)
 

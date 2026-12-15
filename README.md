@@ -103,6 +103,7 @@ Every option can be a flag or an environment variable; the flag wins.
 | `--db` | `DWITTER_DB` | `DATA_DIR/dwitter.db` | SQLite file |
 | `--port` | `DWITTER_PORT` | `8080` | |
 | `--ocr-model` | `DWITTER_OCR_MODEL` | `glm-ocr:latest` | Vision model for scanned PDFs |
+| `--embed-model` | `DWITTER_EMBED_MODEL` | `bge-m3` | Embedding model, for points by meaning (on the first LLM backend) |
 | `--local-concurrency` | `DWITTER_LOCAL_CONCURRENCY` | `2` | Parallel non-LLM work (text extraction, page counting) |
 | `--owner-password` | `DWITTER_OWNER_PASSWORD` | — | See [Access](#access) |
 | `--api-tokens-file` | `DWITTER_API_TOKENS_FILE` | — | See [Access](#access) |

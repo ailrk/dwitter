@@ -9,6 +9,7 @@ type kind =
   | CompileChunk  of { chunk_idx : int }
   | GenerateDweet of { poi_id : int }
   | Synthesize    of { poi_id : int }
+  | Embed                               (* vectors for the doc's points that lack one *)
   (* the lab: a mode tried on a document, its output kept apart (Lab) *)
   | TrialCompile  of { trial_id : int; chunk_idx : int }   (* points from one chunk *)
   | TrialPost     of { trial_id : int; point_id : int }    (* a post from one trial point *)

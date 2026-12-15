@@ -212,6 +212,7 @@ type pipeline_control = {
 type config = {
   llm_api_key       : string;  (* "" = none; from DWITTER_LLM_API_KEY; sent to every backend *)
   ocr_model         : string;
+  embed_model       : string;    (* for points by meaning (Meaning); on the first backend *)
   local_concurrency : int;     (* runners for non-LLM work: hashing, pdftotext, mutool *)
   llm_backends      : llm_backend list;
   db_path           : string;

@@ -49,6 +49,7 @@ let reads ~has_text : Task.kind -> resource list = function
   | Task.Synthesize _
   | Task.TrialCompile _ -> if has_text then [] else [Page_texts]   (* the text so far *)
   | Task.GenerateDweet _
+  | Task.Embed
   | Task.TrialPost _    -> []                        (* only its POI *)
 
 type strength = Weak | Strong   (* ordered: Weak < Strong *)

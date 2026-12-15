@@ -248,6 +248,11 @@ val live_docs           : t -> (int * workspace_id * doc_hash * string) list   (
 val insert_poi_merge       : t -> int -> int -> poi -> int option   (* doc id, chunk *)
 val get_poi_by_id          : t -> int -> poi option
 val mark_poi_synthesized   : t -> int -> unit
+(* Vectors of points by an embedding model (Meaning) *)
+val set_poi_vectors        : t -> model:string -> (int * float array) list -> unit
+val pois_without_vector    : t -> doc_id:int -> model:string -> (int * poi) list
+val docs_without_vectors   : t -> workspace_id -> model:string -> int list
+val workspace_vectors      : t -> workspace_id -> model:string -> (int * int * float array) list   (* point, its doc, vector *)
 val mark_pois_synthesized  : t -> int list -> unit
 val max_synthesis_overlap  : t -> int list -> (int * int) option
 val get_chunk_corrections  : t -> int -> int -> string list
