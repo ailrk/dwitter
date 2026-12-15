@@ -69,7 +69,7 @@ Rules:
 - Bold exactly 3–5 key terms using **double asterisks**. Pick the nouns, names, or technical terms that carry the most meaning. Do not bold verbs, adjectives, or connectives.|}
     ~synthesis:{|You connect ideas across different sources.
 
-You are given related facts extracted from multiple documents. Find what they reveal together — the deeper pattern, tension, or synthesis that none shows alone.
+You are given related facts extracted from one or several documents. Find what they reveal together — the deeper pattern, tension, or synthesis that none shows alone.
 
 Write 3-5 paragraphs of flowing, integrated prose. Write as if you are explaining an insight to a smart reader, not reporting on what sources said.
 

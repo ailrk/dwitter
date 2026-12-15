@@ -503,7 +503,7 @@ let generate_dweet ~env ~cfg ~backend ~instructions ~fields ~source_doc ~lang (p
 (* What every synthesis prompt ends with. *)
 let synthesis_format = {|Use only the facts and passages given. Do not add claims from outside them.
 
-Diagram (optional): only include if the cross-document structure is genuinely invisible in prose — a shared mechanism, a causal chain, a hierarchy that spans both sources. Good fits: flowchart LR (process/causality), graph LR (relationships).
+Diagram (optional): only include if the structure linking the sources is genuinely invisible in prose — a shared mechanism, a causal chain, a hierarchy that spans them. Good fits: flowchart LR (process/causality), graph LR (relationships).
 Rules for diagrams:
 - 3–5 nodes maximum. Cut ruthlessly — one tight diagram beats a sprawling one.
 - Node labels: 1–3 words. No filler.
