@@ -3156,7 +3156,8 @@ function renderTrialResults() {
     <div class="mode-tabs" role="tablist">${stages.map(([k, l, n]) =>
       `<button role="tab" class="${k === labStage ? 'active' : ''}" aria-selected="${k === labStage}" onclick="labStage='${k}'; renderTrialResults()">${l} · ${n}</button>`).join('')}</div>
     ${body[labStage]()}`;
-  if (typeof applyRendering === 'function') applyRendering(box);
+  // maths and diagrams, card by card: applyRendering handles the first post it finds in what it is given
+  if (typeof applyRendering === 'function') box.querySelectorAll('.lab-point').forEach(applyRendering);
 }
 
 // A trial's posts or syntheses written again, by the draft as saved: the points stay.
