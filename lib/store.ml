@@ -1786,7 +1786,7 @@ let clear_lab store w =
    chunks).  Counted from the text's length, not by reading it. *)
 let docs_with_text store w =
   query store
-    {|SELECT d.id, d.file_name, length(CAST(x.text AS BLOB)) FROM docs d JOIN doc_texts x ON x.doc_hash = d.hash
+    {|SELECT d.id, d.file_name, octet_length(x.text) FROM docs d JOIN doc_texts x ON x.doc_hash = d.hash
       WHERE d.workspace_id = ? AND d.status <> 'removed' ORDER BY d.file_name COLLATE NOCASE|}
     ~args:[ ws w ] (fun s -> (int_col s 0, text_col s 1, Generate.chunk_count (int_col s 2)))
 
