@@ -239,6 +239,17 @@ let schema = {|
     diagram    TEXT,
     created_at REAL    NOT NULL
   );
+  -- A trial's syntheses: a trial point and the points it was written from.
+  CREATE TABLE IF NOT EXISTS trial_syntheses (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    trial_id   INTEGER NOT NULL,
+    point_id   INTEGER NOT NULL UNIQUE,   -- the seed
+    sources    TEXT    NOT NULL,          -- JSON: the trial points, the seed first
+    content    TEXT    NOT NULL,
+    tags       TEXT    NOT NULL,
+    diagram    TEXT,
+    created_at REAL    NOT NULL
+  );
   -- Modes saved in this instance (the built-in ones are dwitter's own):
   -- each a mode's JSON document (Mode).
   CREATE TABLE IF NOT EXISTS modes (
@@ -583,7 +594,7 @@ let any_task_exists store doc_id =
 
 (* A doc's own work: every task but a trial's, which never decides the
    doc's state (Task.is_trial). *)
-let doc_work = Printf.sprintf "kind NOT IN ('%s', '%s')" Task.Name.trial_compile Task.Name.trial_post
+let doc_work = Printf.sprintf "kind NOT IN (%s)" Task.Name.trial_list
 
 let failed_task_count store doc_id =
   count store ("SELECT COUNT(*) FROM tasks WHERE doc_id = ? AND status = 'failed' AND " ^ doc_work)
@@ -770,14 +781,14 @@ let purge_workspace store w =
     (* its lab: trials, all they made, their tasks *)
     exec store
       (Printf.sprintf
-         {|DELETE FROM tasks WHERE kind IN ('%s', '%s')
+         {|DELETE FROM tasks WHERE kind IN (%s)
              AND CAST(json_extract(payload, '$.trial_id') AS INTEGER) IN (SELECT id FROM trials WHERE workspace_id = ?)|}
-         Task.Name.trial_compile Task.Name.trial_post)
+         Task.Name.trial_list)
       ~args:[ws w];
     List.iter (fun table ->
       exec store (Printf.sprintf "DELETE FROM %s WHERE trial_id IN (SELECT id FROM trials WHERE workspace_id = ?)" table)
         ~args:[ws w])
-      ["trial_posts"; "trial_points"];
+      ["trial_syntheses"; "trial_posts"; "trial_points"];
     exec store "DELETE FROM trials WHERE workspace_id = ?" ~args:[ws w];
     exec store "DELETE FROM workspaces WHERE id = ?" ~args:[ws w])
 
@@ -1664,13 +1675,48 @@ let trial_posts store trial =
   query store "SELECT point_id, content, diagram FROM trial_posts WHERE trial_id = ?" ~args:[ Int trial ]
     (fun s -> (int_col s 0, (text_col s 1, text_opt_col s 2)))
 
+let insert_trial_synthesis store ~trial ~point_id ~sources (syn : synthesis) =
+  exec store
+    {|INSERT OR REPLACE INTO trial_syntheses (trial_id, point_id, sources, content, tags, diagram, created_at)
+      VALUES (?,?,?,?,?,?,?)|}
+    ~args:[ Int trial; Int point_id; Text (pois_to_json sources); Text syn.content; Text (tags_to_json syn.tags);
+            text_opt syn.diagram; Float syn.created_at ]
+
+(* seed point id -> (the points it was written from, seed first; content, diagram) *)
+let trial_syntheses store trial =
+  query store "SELECT point_id, sources, content, diagram FROM trial_syntheses WHERE trial_id = ? ORDER BY id" ~args:[ Int trial ]
+    (fun s -> (int_col s 0, (pois_of_json (text_col s 1), text_col s 2, text_opt_col s 3)))
+
+(* Tasks of a trial of [kind] waiting or running. *)
+let trial_waiting store trial ~kind =
+  count store "SELECT COUNT(*) FROM tasks WHERE kind = ? AND status IN ('pending','running') AND CAST(json_extract(payload, '$.trial_id') AS INTEGER) = ?"
+    ~args:[ Text kind; Int trial ]
+
+(* Whether syntheses were asked for, or made, in a trial. *)
+let trial_synthesis_started store trial =
+  exists store "SELECT 1 FROM tasks WHERE kind = ? AND CAST(json_extract(payload, '$.trial_id') AS INTEGER) = ? LIMIT 1"
+    ~args:[ Text Task.Name.trial_synthesize; Int trial ]
+  || exists store "SELECT 1 FROM trial_syntheses WHERE trial_id = ? LIMIT 1" ~args:[ Int trial ]
+
+(* A trial's posts or syntheses, and their tasks, cleared to be written again;
+   its mode becomes [mode] (the draft as it is now). *)
+let reset_trial_stage store trial ~mode stage =
+  let kind, table = match stage with
+    | `Posts -> (Task.Name.trial_post, "trial_posts")
+    | `Syntheses -> (Task.Name.trial_synthesize, "trial_syntheses") in
+  with_transaction store (fun () ->
+    exec store "UPDATE trials SET mode = ? WHERE id = ?" ~args:[ Text mode; Int trial ];
+    exec store "DELETE FROM tasks WHERE kind = ? AND CAST(json_extract(payload, '$.trial_id') AS INTEGER) = ?"
+      ~args:[ Text kind; Int trial ];
+    exec store (Printf.sprintf "DELETE FROM %s WHERE trial_id = ?" table) ~args:[ Int trial ])
+
 (* A trial's tasks by state: (waiting or running, failed). *)
 let trial_progress store trial =
   query_one store
     (Printf.sprintf
        {|SELECT COALESCE(SUM(status IN ('pending', 'running')), 0), COALESCE(SUM(status = 'failed'), 0)
-         FROM tasks WHERE kind IN ('%s', '%s') AND CAST(json_extract(payload, '$.trial_id') AS INTEGER) = ?|}
-       Task.Name.trial_compile Task.Name.trial_post)
+         FROM tasks WHERE kind IN (%s) AND CAST(json_extract(payload, '$.trial_id') AS INTEGER) = ?|}
+       Task.Name.trial_list)
     ~args:[ Int trial ] (fun s -> (int_col s 0, int_col s 1))
   |> Option.value ~default:(0, 0)
 
@@ -1685,12 +1731,12 @@ let delete_trials ?(keep = 0) store w =
       ~args:[ ws w; Int keep ];
     exec store
       (Printf.sprintf
-         {|DELETE FROM tasks WHERE kind IN ('%s', '%s') AND status <> 'done'
+         {|DELETE FROM tasks WHERE kind IN (%s) AND status <> 'done'
              AND CAST(json_extract(payload, '$.trial_id') AS INTEGER) IN (SELECT id FROM gone_trials)|}
-         Task.Name.trial_compile Task.Name.trial_post);
+         Task.Name.trial_list);
     List.iter (fun table ->
       exec store (Printf.sprintf "DELETE FROM %s WHERE trial_id IN (SELECT id FROM gone_trials)" table))
-      [ "trial_posts"; "trial_points" ];
+      [ "trial_syntheses"; "trial_posts"; "trial_points" ];
     exec store "DELETE FROM trials WHERE id IN (SELECT id FROM gone_trials)")
 
 (* Its lab cleared: the workspace has started. *)

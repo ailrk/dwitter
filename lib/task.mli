@@ -13,6 +13,7 @@ type kind =
   (* the lab: a mode tried on a document, its output kept apart (Lab) *)
   | TrialCompile  of { trial_id : int; chunk_idx : int }   (* points from one chunk *)
   | TrialPost     of { trial_id : int; point_id : int }    (* a post from one trial point *)
+  | TrialSynthesize of { trial_id : int; point_id : int }  (* a synthesis from a trial point and others *)
 
 type t = {
   id     : int;
@@ -49,6 +50,8 @@ module Name : sig
   val embed         : string
   val trial_compile : string
   val trial_post    : string
+  val trial_synthesize : string
+  val trial_list    : string   (* every trial kind, quoted, for SQL: IN (...) *)
 end
 
 val stage_priority       : kind -> int

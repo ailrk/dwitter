@@ -220,6 +220,13 @@ type command =
       reply     : (int, string) result Eio.Promise.u;
     }
       (* its lab draft tried on [docs], output kept apart; -> the trial *)
+  | Rerun_trial of {
+      workspace : workspace_id;
+      trial     : int;
+      stage     : [ `Posts | `Syntheses ];
+      reply     : (unit, string) result Eio.Promise.u;
+    }
+      (* a trial's posts, or its syntheses, written again with the draft as it is now *)
   | Clone_workspace of { from : workspace_id; name : string; reply : (workspace_id * string list, string) result Eio.Promise.u }
       (* a new workspace, in setup, with [from]'s sources and inbox files
          (linked, not copied); -> it, and what couldn't be carried over *)

@@ -1516,14 +1516,87 @@ let pipeline env ~port = [
           check Alcotest.int "nothing of the doc's own: no points" 0 (count "SELECT COUNT(*) FROM pois");
           check Alcotest.int "no posts" 0 (count "SELECT COUNT(*) FROM dweets");
           check Alcotest.int "the doc still waits" 1 (count "SELECT COUNT(*) FROM docs WHERE status = 'pending'");
+          (* syntheses: written once the points are in, each seed with the trial's other points of its doc *)
+          wait 150 "the trial's syntheses" (fun () -> List.length (Store.trial_syntheses store id) >= 2);
+          let ids = List.map (fun (i, _, _, _) -> i) points in
+          List.iter (fun (seed, (sources, content, _)) ->
+            check Alcotest.bool "the seed first, then the other point" true
+              (sources = [ seed; List.find (( <> ) seed) ids ]);
+            check Alcotest.bool "written" true (String.length content > 20))
+            (Store.trial_syntheses store id);
+          check Alcotest.int "none of the feed's" 0 (count "SELECT COUNT(*) FROM syntheses");
+          (* posts again, by the draft as it is now: the points stay *)
+          let again stage = ask (fun reply -> Rerun_trial { workspace = default_workspace; trial = id; stage; reply }) in
+          check Alcotest.bool "no such trial" true
+            (Result.is_error (ask (fun reply -> Rerun_trial { workspace = default_workspace; trial = id + 99; stage = `Posts; reply })));
+          let changed = { lit with name = "Litigation, changed" } in
+          Store.set_lab_draft store default_workspace ~by:"ann" (Yojson.Basic.to_string (Mode.to_json changed));
+          check Alcotest.bool "posts again" true (again `Posts = Ok ());
+          check Alcotest.bool "the trial is now the draft's" true
+            (match Store.get_trial store id with Some t -> Util.contains t.trial_mode "Litigation, changed" | None -> false);
+          wait 150 "its posts again" (fun () ->
+            fst (Store.trial_progress store id) = 0 && List.length (Store.trial_posts store id) >= 2);
+          check Alcotest.int "the same points" 2 (List.length (Store.trial_points store id));
+          (* syntheses from other documents: one doc has no other to look in *)
+          let elsewhere = { changed with synthesis_from = Mode.Other_documents } in
+          Store.set_lab_draft store default_workspace ~by:"ann" (Yojson.Basic.to_string (Mode.to_json elsewhere));
+          check Alcotest.bool "syntheses again" true (again `Syntheses = Ok ());
+          check Alcotest.int "cleared" 0 (List.length (Store.trial_syntheses store id));
+          wait 150 "the syntheses tried again" (fun () -> fst (Store.trial_progress store id) = 0);
+          check Alcotest.int "one doc: nothing to write them with" 0 (List.length (Store.trial_syntheses store id));
+          check Alcotest.int "and nothing failed" 0 (snd (Store.trial_progress store id));
           check Alcotest.bool "started from the draft" true
             (ask (fun reply -> Start_workspace { workspace = default_workspace; mode = `Draft; reply }) = Ok 1);
           check Alcotest.int "the lab cleared" 0 (List.length (Store.workspace_trials store default_workspace));
           check Alcotest.int "what trials left too" 0 (count "SELECT COUNT(*) FROM trial_points");
+          check Alcotest.int "its syntheses too" 0 (count "SELECT COUNT(*) FROM trial_syntheses");
+          check Alcotest.bool "a started workspace: no rerun" true
+            (Result.is_error (ask (fun reply -> Rerun_trial { workspace = default_workspace; trial = id; stage = `Posts; reply })));
           check Alcotest.bool "a started workspace runs no trials" true (Result.is_error (trial [ doc ]));
           wait 150 "its own posts" (fun () -> count "SELECT COUNT(*) FROM dweets" >= 2)));
     check Alcotest.(option string) "its mode: the draft" (Some "litigation")
       (Option.map (fun (m : Mode.t) -> m.id) (Mode.of_workspace store default_workspace)));
+
+  case "the lab: a trial's syntheses from other documents take their points from the trial's other docs" (fun () ->
+    let data_dir = temp_dir "dwitter-e2e" in
+    let docs = Filename.concat data_dir "docs" in
+    Sys.mkdir docs 0o755;
+    List.iter (fun (name, text) ->
+      Out_channel.with_open_text (Filename.concat docs name) (fun oc -> output_string oc (repeat 40 text)))
+      [ ("fox.txt", "The quick brown fox jumps over the lazy dog. "); ("owl.txt", "The wise old owl hoots over the sleepy hill. ") ];
+    let cfg = test_cfg ~port ~data_dir in
+    let store = Store.open_db cfg.db_path in
+    let source = match Source.of_spec ~env ~data_dir ("dir:" ^ docs ^ "?interval=1") with
+      | Ok s -> s | Error e -> Alcotest.fail e in
+    let ctl = { paused = ref false; commands = Eio.Stream.create 16;
+                llm_active_docs = ref []; llm_status = ref []; source_status = ref [] } in
+    let clock = Eio.Stdenv.clock env in
+    let rec wait n what f = if not (f ()) then
+        if n = 0 then Alcotest.fail ("timed out: " ^ what) else (Eio.Time.sleep clock 0.2; wait (n - 1) what f) in
+    let ask make =
+      let reply, r = Eio.Promise.create () in
+      Eio.Stream.add ctl.commands (make r);
+      Eio.Promise.await reply in
+    let draft = { Mode.research with synthesis_from = Mode.Other_documents } in
+    Store.set_lab_draft store default_workspace ~by:"ann" (Yojson.Basic.to_string (Mode.to_json draft));
+    Eio.Switch.run (fun sw ->
+      Eio.Fiber.first
+        (fun () -> Pipeline.watch ~env ~sw ~cfg ~store ~on_dweet:ignore ~on_synthesis:ignore
+                     ~sources:[source] ~log_fn:ignore ctl)
+        (fun () ->
+          wait 150 "both texts" (fun () -> List.length (Store.docs_with_text store default_workspace) = 2);
+          let both = List.map (fun (id, _, _) -> id) (Store.docs_with_text store default_workspace) in
+          let id = match ask (fun reply -> Start_trial { workspace = default_workspace; by = "ann"; docs = both; chunks = 1; reply }) with
+            | Ok id -> id | Error e -> Alcotest.fail e in
+          wait 150 "the syntheses" (fun () ->
+            fst (Store.trial_progress store id) = 0 && List.length (Store.trial_syntheses store id) >= 4);
+          let doc_of point = List.find_map (fun (i, d, _, _) -> if i = point then Some d else None) (Store.trial_points store id) in
+          List.iter (fun (seed, (sources, _, _)) ->
+            check Alcotest.bool "the seed first" true (List.hd sources = seed);
+            check Alcotest.int "with the other doc's two points" 2 (List.length (List.tl sources));
+            List.iter (fun p -> check Alcotest.bool "each from the other doc" true (doc_of p <> doc_of seed)) (List.tl sources))
+            (Store.trial_syntheses store id);
+          check Alcotest.int "nothing failed" 0 (snd (Store.trial_progress store id)))));
 
   case "a new workspace from another: its sources again, inbox files linked, in setup" (fun () ->
     let data_dir = temp_dir "dwitter-e2e" in

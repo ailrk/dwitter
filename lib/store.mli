@@ -94,6 +94,14 @@ val get_trial_point   : t -> int -> (int * poi) option   (* (its trial, the poin
 val trial_points      : t -> int -> (int * int * int * poi) list   (* (id, doc id, chunk, point) *)
 val insert_trial_post : t -> trial:int -> point_id:int -> dweet -> unit
 val trial_posts       : t -> int -> (int * (string * string option)) list   (* point id -> (content, diagram) *)
+val insert_trial_synthesis : t -> trial:int -> point_id:int -> sources:int list -> synthesis -> unit
+(* seed point -> (the points it was written from, the seed first; content, diagram) *)
+val trial_syntheses   : t -> int -> (int * (int list * string * string option)) list
+val trial_waiting     : t -> int -> kind:string -> int   (* its tasks of a kind, waiting or running *)
+val trial_synthesis_started : t -> int -> bool            (* asked for, or made *)
+(* Posts or syntheses of a trial cleared (and their tasks) to be written
+   again; the trial's mode becomes [mode]. *)
+val reset_trial_stage : t -> int -> mode:string -> [ `Posts | `Syntheses ] -> unit
 (* A trial's tasks: (waiting or running, failed). *)
 val trial_progress    : t -> int -> int * int
 (* A workspace's trials and all they made, but its [keep] newest. *)

@@ -11,6 +11,7 @@ type kind =
   (* the lab: a mode tried on a document, output kept apart (Lab) *)
   | TrialCompile  of { trial_id : int; chunk_idx : int }
   | TrialPost     of { trial_id : int; point_id : int }
+  | TrialSynthesize of { trial_id : int; point_id : int }   (* a synthesis from a trial point and others *)
 
 type t = {
   id     : int;
@@ -43,13 +44,13 @@ end
 (* Which resource a task needs: an LLM slot, or only local CPU / processes
    (hashing, pdftotext, mutool). *)
 let needs_llm = function
-  | OcrPage _ | CompileChunk _ | GenerateDweet _ | Synthesize _ | Embed | TrialCompile _ | TrialPost _ -> true
+  | OcrPage _ | CompileChunk _ | GenerateDweet _ | Synthesize _ | Embed | TrialCompile _ | TrialPost _ | TrialSynthesize _ -> true
   | Extract | Render -> false
 
 (* A trial's task: it makes nothing of the doc's own, so it never decides
    the doc's state. *)
 let is_trial = function
-  | TrialCompile _ | TrialPost _ -> true
+  | TrialCompile _ | TrialPost _ | TrialSynthesize _ -> true
   | Extract | Render | OcrPage _ | CompileChunk _ | GenerateDweet _ | Synthesize _ | Embed -> false
 
 let kind_name = function
@@ -62,6 +63,7 @@ let kind_name = function
   | Embed           -> "embed"
   | TrialCompile _  -> "trial_compile"
   | TrialPost _     -> "trial_post"
+  | TrialSynthesize _ -> "trial_synthesize"
 
 (* One representative of each kind, for anything that iterates over kinds. *)
 let all_kinds =
@@ -74,6 +76,7 @@ let all_kinds =
   ; Embed
   ; TrialCompile { trial_id = 0; chunk_idx = 0 }
   ; TrialPost { trial_id = 0; point_id = 0 }
+  ; TrialSynthesize { trial_id = 0; point_id = 0 }
   ]
 
 (* Stored kind names, for SQL that filters on one kind. *)
@@ -84,12 +87,16 @@ module Name = struct
   let embed         = kind_name Embed
   let trial_compile = kind_name (TrialCompile { trial_id = 0; chunk_idx = 0 })
   let trial_post    = kind_name (TrialPost { trial_id = 0; point_id = 0 })
+  let trial_synthesize = kind_name (TrialSynthesize { trial_id = 0; point_id = 0 })
+  (* for SQL: IN (<this>) *)
+  let trial_list =
+    String.concat ", " (List.map (Printf.sprintf "'%s'") [ trial_compile; trial_post; trial_synthesize ])
 end
 
 (* Within a doc, later stages go first so work drains towards posts:
    generate/synthesize, then compile, OCR, render, extract. *)
 let stage_priority = function
-  | GenerateDweet _ | Synthesize _ | Embed | TrialPost _ -> 1
+  | GenerateDweet _ | Synthesize _ | Embed | TrialPost _ | TrialSynthesize _ -> 1
   | CompileChunk _ | TrialCompile _              -> 2
   | OcrPage _                      -> 3
   | Render                         -> 4
@@ -97,7 +104,7 @@ let stage_priority = function
 
 (* Coarser grouping shown in the admin panel as p1..p4. *)
 let display_priority = function
-  | GenerateDweet _ | Synthesize _ | Embed | TrialPost _ -> 1
+  | GenerateDweet _ | Synthesize _ | Embed | TrialPost _ | TrialSynthesize _ -> 1
   | CompileChunk _ | TrialCompile _              -> 2
   | OcrPage _ | Render             -> 3
   | Extract                        -> 4
@@ -118,7 +125,7 @@ let payload_of_kind kind =
   | Synthesize { poi_id } -> one "poi_id" poi_id
   | TrialCompile { trial_id; chunk_idx } ->
       Yojson.Basic.to_string (`Assoc [ ("trial_id", `Int trial_id); ("chunk_idx", `Int chunk_idx) ])
-  | TrialPost { trial_id; point_id } ->
+  | TrialPost { trial_id; point_id } | TrialSynthesize { trial_id; point_id } ->
       Yojson.Basic.to_string (`Assoc [ ("trial_id", `Int trial_id); ("point_id", `Int point_id) ])
   | Extract | Render | Embed -> "{}"
 
@@ -138,6 +145,7 @@ let kind_of_name_payload name payload =
     | Synthesize _ -> Synthesize { poi_id = int "poi_id" }
     | TrialCompile _ -> TrialCompile { trial_id = int "trial_id"; chunk_idx = int "chunk_idx" }
     | TrialPost _ -> TrialPost { trial_id = int "trial_id"; point_id = int "point_id" }
+    | TrialSynthesize _ -> TrialSynthesize { trial_id = int "trial_id"; point_id = int "point_id" }
   in
   match List.find_opt (fun k -> kind_name k = name) all_kinds with
   | None -> None

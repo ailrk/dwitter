@@ -477,22 +477,26 @@ let synthesize (j : job) poi_id =
 (* Vectors for the doc's points that lack one for the embedding model. *)
 let embed_batch = 32
 
-let embed (j : job) =
-  let model = j.cfg.embed_model in
+(* Unit vectors for [points], in their order. *)
+let embed_points (j : job) points =
   let rec batches = function
     | [] -> []
     | l -> List.filteri (fun n _ -> n < embed_batch) l :: batches (List.filteri (fun n _ -> n >= embed_batch) l)
   in
+  batches points
+  |> List.concat_map (fun batch ->
+         let run (backend : Types.llm_backend) =
+           let texts = List.map Meaning.embed_text batch in
+           fail_with (Llm.embed ~env:j.env (Llm.endpoint j.cfg backend) ~model:j.cfg.embed_model texts)
+         in
+         List.map Meaning.unit (j.with_llm run))
+
+let embed (j : job) =
+  let model = j.cfg.embed_model in
   let missing = Store.pois_without_vector j.s.store ~doc_id:j.doc_id ~model in
   j.log "embed" (Printf.sprintf "%d points × %s" (List.length missing) model);
-  batches missing
-  |> List.iter (fun batch ->
-         let run (backend : Types.llm_backend) =
-           let texts = List.map (fun (_, p) -> Meaning.embed_text p) batch in
-           fail_with (Llm.embed ~env:j.env (Llm.endpoint j.cfg backend) ~model texts)
-         in
-         let vectors = j.with_llm run |> List.map Meaning.unit in
-         Store.set_poi_vectors j.s.store ~model (List.map2 (fun (id, _) v -> (id, v)) batch vectors))
+  let ids, points = List.split missing in
+  Store.set_poi_vectors j.s.store ~model (List.combine ids (embed_points j points))
 
 (* --- The lab: a mode tried, its output kept apart --- *)
 
@@ -551,6 +555,75 @@ let trial_post (j : job) ~trial ~point_id =
       j.with_llm run
   | _ -> j.log "trial" (Printf.sprintf "trial %d is gone" trial)
 
+(* The points a trial writes syntheses from: a few, across its docs (the
+   first of each doc, then the second of each...), as (point, its doc). *)
+let trial_synthesis_seeds = 4
+
+let trial_seeds points =
+  let docs = List.sort_uniq compare (List.map (fun (_, doc, _, _) -> doc) points) in
+  let of_doc d = List.filter_map (fun (id, doc, _, _) -> if doc = d then Some (id, doc) else None) points in
+  let lists = List.map of_doc docs in
+  let rec round lists =
+    if List.for_all (( = ) []) lists then []
+    else List.filter_map (function x :: _ -> Some x | [] -> None) lists @ round (List.map (function _ :: r -> r | [] -> []) lists)
+  in
+  List.filteri (fun n _ -> n < trial_synthesis_seeds) (round lists)
+
+let enqueue_trial_syntheses (s : state) trial =
+  Store.trial_points s.store trial
+  |> trial_seeds
+  |> List.iter (fun (point_id, doc_id) ->
+         Store.get_doc_by_id s.store doc_id
+         |> Option.iter (fun doc -> enqueue s.store s.queue doc doc_id (Task.TrialSynthesize { trial_id = trial; point_id })))
+
+(* The text of a doc's chunk, for a synthesis to quote from. *)
+let chunk_of_doc (s : state) ~doc_id chunk_idx =
+  Option.bind (Store.get_doc_by_id s.store doc_id) (fun (doc : doc) ->
+      Option.bind (doc_text_spans s ~doc_id doc.hash) (fun (text, spans, _) ->
+          Option.map (Generate.chunk_of text) (List.nth_opt spans chunk_idx)))
+  |> Option.value ~default:""
+
+let trial_synthesize (j : job) ~trial ~point_id =
+  let store = j.s.store in
+  let points = Store.trial_points store trial in
+  match trial_mode j trial, List.find_opt (fun (id, _, _, _) -> id = point_id) points with
+  | Some m, Some (_, seed_doc, seed_chunk, _) ->
+      let companions =
+        match m.synthesis_from with
+        | Mode.This_document ->
+            points
+            |> List.filter (fun (id, doc, _, _) -> doc = seed_doc && id <> point_id)
+            |> List.sort (fun (ia, _, ca, _) (ib, _, cb, _) -> compare (abs (ca - seed_chunk), ia) (abs (cb - seed_chunk), ib))
+            |> List.filteri (fun n _ -> n < synthesis_companions)
+            |> List.map (fun (id, _, _, _) -> id)
+        | Mode.Other_documents ->
+            (* the trial's few points, embedded now; nothing kept *)
+            let vectors = embed_points j (List.map (fun (_, _, _, p) -> p) points) in
+            let index = Meaning.index (List.map2 (fun (id, doc, _, _) v -> (id, doc, v)) points vectors) in
+            let seed = List.assoc point_id (List.map2 (fun (id, _, _, _) v -> (id, v)) points vectors) in
+            Meaning.nearest index ~k:synthesis_companions ~keep:(fun _ doc -> doc <> seed_doc) seed
+      in
+      let ids = point_id :: companions in
+      let source id =
+        List.find_opt (fun (i, _, _, _) -> i = id) points
+        |> Option.map (fun (_, doc_id, chunk, p) ->
+               let name = Option.fold ~none:"" ~some:(fun (d : doc) -> d.file_name) (Store.get_doc_by_id store doc_id) in
+               (p, chunk_of_doc j.s ~doc_id chunk, name))
+      in
+      if companions = [] then j.log "trial" (Printf.sprintf "trial %d, point %d: nothing to write a synthesis with" trial point_id)
+      else
+        let run backend =
+          let lang = resolve_lang j.cfg (Store.get_doc_lang store j.doc_id) in
+          let synthesis =
+            fail_with
+              (Generate.generate_synthesis ~env:j.env ~cfg:j.cfg ~backend ~instructions:m.instructions.synthesis
+                 ~fields:m.fields ~lang (List.filter_map source ids))
+          in
+          Store.insert_trial_synthesis store ~trial ~point_id ~sources:ids synthesis
+        in
+        j.with_llm run
+  | _ -> j.log "trial" (Printf.sprintf "trial %d is gone" trial)
+
 let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
   let with_llm f =
     match slot with
@@ -577,6 +650,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
   | Task.Embed -> embed job
   | Task.TrialCompile { trial_id; chunk_idx } -> trial_compile job ~trial:trial_id ~chunk_idx
   | Task.TrialPost { trial_id; point_id } -> trial_post job ~trial:trial_id ~point_id
+  | Task.TrialSynthesize { trial_id; point_id } -> trial_synthesize job ~trial:trial_id ~point_id
 
 (* --- Worker fiber: pop -> execute -> mark done -> check completion --- *)
 
@@ -628,7 +702,15 @@ let doc_complete (s : state) (task : Task.t) =
 (* After a task: its doc's next step, unless it was a trial's (Task.is_trial),
    which makes nothing of the doc's own. *)
 let check_doc_complete (s : state) (task : Task.t) =
-  if not (Task.is_trial task.kind) then doc_complete s task
+  match task.kind with
+  | Task.TrialCompile { trial_id; _ } ->
+      (* a trial's points are all in: its syntheses are written, once *)
+      with_mutex s.fan_in_mutex (fun () ->
+        if Store.trial_waiting s.store trial_id ~kind:Task.Name.trial_compile = 0
+           && not (Store.trial_synthesis_started s.store trial_id)
+        then enqueue_trial_syntheses s trial_id)
+  | kind when Task.is_trial kind -> ()
+  | _ -> doc_complete s task
 
 (* Backoff after failure n (1-based): 30s, 5 min, 30 min. Long enough to ride
    out transient trouble (a model loading, a briefly overloaded server), short
@@ -1107,6 +1189,28 @@ let start_trial (a : admin) ~workspace ~by ~docs ~chunks =
   admin_log a "lab" (Printf.sprintf "trial %d: %d documents" trial (List.length docs));
   Ok trial
 
+(* A trial's posts or syntheses written again, by the draft as it is now:
+   the points stay, so a change to the instructions can be compared on the
+   same ones. *)
+let rerun_trial (a : admin) ~workspace ~trial ~stage =
+  let s = a.a_state in
+  let ( let* ) = Result.bind in
+  let* () = if Store.workspace_mode s.store workspace = None then Ok () else Error "the workspace has started: its mode is fixed" in
+  let* t = Option.to_result ~none:"no such trial" (Store.get_trial s.store trial) in
+  let* () = if t.trial_workspace = workspace then Ok () else Error "no such trial" in
+  let* doc = Option.to_result ~none:"the lab has no draft yet" (Store.lab_draft s.store workspace) in
+  let* _ = Mode.of_string doc in
+  Store.reset_trial_stage s.store trial ~mode:doc stage;
+  (match stage with
+   | `Posts ->
+       Store.trial_points s.store trial
+       |> List.iter (fun (point_id, doc_id, _, _) ->
+              Store.get_doc_by_id s.store doc_id
+              |> Option.iter (fun d -> enqueue s.store s.queue d doc_id (Task.TrialPost { trial_id = trial; point_id })))
+   | `Syntheses -> enqueue_trial_syntheses s trial);
+  admin_log a "lab" (Printf.sprintf "trial %d: %s again" trial (match stage with `Posts -> "posts" | `Syntheses -> "syntheses"));
+  Ok ()
+
 (* A new workspace [name] from [from]: in setup (its mode chosen afresh),
    with [from]'s inbox files linked into its own inbox and its other
    sources watched again; their text, already extracted, is shared by
@@ -1155,6 +1259,8 @@ let handle_command ~sw (a : admin) (command : Types.command) =
   | Types.Start_workspace { workspace; mode; reply } -> Eio.Promise.resolve reply (start_workspace a ~workspace mode)
   | Types.Start_trial { workspace; by; docs; chunks; reply } ->
       Eio.Promise.resolve reply (start_trial a ~workspace ~by ~docs ~chunks)
+  | Types.Rerun_trial { workspace; trial; stage; reply } ->
+      Eio.Promise.resolve reply (rerun_trial a ~workspace ~trial ~stage)
   | Types.Clone_workspace { from; name; reply } ->
       (* adding its sources lists each once, over the network: not in line *)
       Eio.Fiber.fork ~sw (fun () -> Eio.Promise.resolve reply (clone_workspace a ~from name))

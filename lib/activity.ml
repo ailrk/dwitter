@@ -73,6 +73,7 @@ let requests =
     (* the lab: trying modes changes nothing published *)
   ; routine "POST /api/lab/draft" "Edited the lab draft"
   ; routine "POST /api/lab/trial" "Ran a trial"
+  ; routine "POST /api/lab/trial/rerun" "Wrote a trial's posts or syntheses again"
   ]
 
 let all = [ sign_in; set_up; accept_invite; export_audit ] @ requests

@@ -83,7 +83,10 @@ let chunk_spans s =
   let rec from i spans = if i >= n then List.rev spans else from (i + step) (span_at i :: spans) in
   if n <= max_chars then [ (0, n) ] else from 0 []
 
-let chunk_text s = List.map (fun (a, b) -> String.sub s a (b - a)) (chunk_spans s)
+(* The text of one span of [s]: copies that chunk only. *)
+let chunk_of s (a, b) = String.sub s a (b - a)
+
+let chunk_text s = List.map (chunk_of s) (chunk_spans s)
 
 (* How many chunks [chunk_text] makes of [n] bytes (give or take the
    UTF-8 adjustment, which never changes the count). *)
@@ -92,9 +95,11 @@ let chunk_count n = if n <= max_chars then 1 else (n + step - 1) / step
 (* The leading chunks of [s] that end before its end.  Any text that starts
    with [s] has these same chunks at the same indices: both ends of chunk i
    depend only on bytes before i * step + max_chars. *)
-let settled_chunks s =
+let settled_spans s =
   let n = String.length s in
-  List.filteri (fun i _ -> i * step + max_chars < n) (chunk_text s)
+  List.filteri (fun i _ -> i * step + max_chars < n) (chunk_spans s)
+
+let settled_chunks s = List.map (chunk_of s) (settled_spans s)
 
 (* The string value of [field] in [s], read by hand from a JSON object that
    may not parse (malformed, truncated): escapes decoded; a value cut off by

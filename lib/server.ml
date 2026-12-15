@@ -674,6 +674,7 @@ let trial_summary (c : ctx) (t : Store.trial) =
     ; ("pending", `Int pending)
     ; ("failed", `Int failed)
     ; ("points", `Int (List.length (Store.trial_points c.store t.trial_id)))
+    ; ("syntheses", `Int (List.length (Store.trial_syntheses c.store t.trial_id)))
     ]
 
 (* GET /api/lab: the draft being worked on, the docs to try it on, the
@@ -684,9 +685,23 @@ let handle_lab ~workspace (c : ctx) flow =
     |> Option.fold ~none:`Null ~some:Mode.to_json
   in
   let doc (id, name, chunks) = `Assoc [ ("id", `Int id); ("name", `String name); ("chunks", `Int chunks) ] in
+  (* what the model is told at each stage: the draft's instructions, then the
+     fixed part dwitter adds *)
+  let prompts =
+    match Option.bind (Store.lab_draft c.store workspace) (fun doc -> Result.to_option (Mode.of_string doc)) with
+    | None -> `Null
+    | Some m ->
+        let prompt ins fixed = String.trim ins ^ "\n\n" ^ fixed in
+        `Assoc
+          [ ("compile", `String (prompt m.instructions.compile (Generate.compile_rules m.fields)))
+          ; ("post", `String (prompt m.instructions.post Generate.post_format))
+          ; ("synthesis", `String (prompt m.instructions.synthesis Generate.synthesis_format))
+          ]
+  in
   let body =
     `Assoc
       [ ("draft", draft)
+      ; ("prompts", prompts)
       ; ("docs", `List (List.map doc (Store.docs_with_text c.store workspace)))
       ; ("trials", `List (List.map (trial_summary c) (Store.workspace_trials c.store workspace)))
       ; ("max_docs", `Int Pipeline.max_trial_docs)
@@ -746,6 +761,16 @@ let handle_trial ~workspace (c : ctx) flow (req : Http_server.request) (w : who)
   in
   ask c flow (fun reply -> Types.Start_trial { workspace; by = w.name; docs; chunks; reply }) started
 
+(* POST /api/lab/trial/rerun {id, stage: "posts" | "syntheses"}: a trial's posts
+   or syntheses written again, by the draft as it is now. *)
+let handle_trial_rerun ~workspace (c : ctx) flow (req : Http_server.request) =
+  let f = json_fields req in
+  let stage = match List.assoc_opt "stage" f with Some "posts" -> Some `Posts | Some "syntheses" -> Some `Syntheses | _ -> None in
+  match Option.bind (List.assoc_opt "id" f) int_of_string_opt, stage with
+  | Some trial, Some stage ->
+      ask c flow (fun reply -> Types.Rerun_trial { workspace; trial; stage; reply }) (reply flow)
+  | _ -> json_error flow 400 "send the trial's id, and the stage: posts or syntheses"
+
 (* GET /api/lab/trial?id=: a trial's points, each with its fields (by the
    trial's mode's labels) and its post when written. *)
 let handle_trial_results ~workspace (c : ctx) flow (req : Http_server.request) =
@@ -783,9 +808,34 @@ let handle_trial_results ~workspace (c : ctx) flow (req : Http_server.request) =
           ]
           @ cite_json p.cite)
       in
+      let points = Store.trial_points c.store t.trial_id in
+      (* a synthesis, with the points it was written from *)
+      let synthesis (seed, (sources, content, diagram)) =
+        let source id =
+          List.find_opt (fun (i, _, _, _) -> i = id) points
+          |> Option.map (fun (_, doc_id, chunk, (p : poi)) ->
+                 `Assoc
+                   [ ("id", `Int id)
+                   ; ("doc", `String (Option.value ~default:"" (List.assoc_opt doc_id names)))
+                   ; ("chunk", `Int chunk)
+                   ; ("fact", `String p.fact)
+                   ])
+        in
+        `Assoc
+          ([ ("seed", `Int seed)
+           ; ("content", `String content)
+           ; ("sources", `List (List.filter_map source sources))
+           ]
+          @ Option.to_list (Option.map (fun d -> ("diagram", `String d)) diagram))
+      in
       let body =
         match trial_summary c t with
-        | `Assoc kv -> `Assoc (kv @ [ ("points_list", `List (List.map point (Store.trial_points c.store t.trial_id))) ])
+        | `Assoc kv ->
+            `Assoc
+              (kv
+              @ [ ("points_list", `List (List.map point points))
+                ; ("syntheses_list", `List (List.map synthesis (Store.trial_syntheses c.store t.trial_id)))
+                ])
         | json -> json
       in
       Http_server.write_json flow 200 (Yojson.Basic.to_string body)
@@ -1543,6 +1593,7 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "POST", "/api/lab/draft"      -> signed_in_api (fun w -> in_workspace Manager (fun () -> in_setup c flow workspace (fun () -> handle_save_draft ~workspace c flow req w)))
   | "POST", "/api/lab/trial"      -> signed_in_api (fun w -> in_workspace Manager (fun () -> in_setup c flow workspace (fun () -> handle_trial ~workspace c flow req w)))
   | "GET",  "/api/lab/trial"      -> in_workspace Manager (fun () -> handle_trial_results ~workspace c flow req)
+  | "POST", "/api/lab/trial/rerun" -> signed_in_api (fun _ -> in_workspace Manager (fun () -> in_setup c flow workspace (fun () -> handle_trial_rerun ~workspace c flow req)))
   (* Its posts: flagged by editors *)
   | "POST", "/api/flag"         -> on_item Editor (fun _ -> handle_flag c ~store:c.store flow req)
   (* Anything else under /api is a JSON error, never a static file *)
