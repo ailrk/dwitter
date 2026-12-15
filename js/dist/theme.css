@@ -641,9 +641,29 @@ button:not(:disabled):active { transform: translateY(1px); }
 }
 .menu-pop[hidden] { display: none; }
 @keyframes pop-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
-.account-who { padding: 8px 10px 10px; margin-bottom: 4px; border-bottom: 1px solid var(--line-soft); }
+/* icons (menu.js): line drawings in the text's colour */
+.ic { width: 15px; height: 15px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.8;
+      stroke-linecap: round; stroke-linejoin: round; vertical-align: -2px; }
+
+/* the account menu: who one is (opening the profile), then where to go */
+.account-pop { min-width: 248px; }
+.account-who {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px; margin-bottom: 4px; border-radius: var(--radius-sm);
+  text-decoration: none; color: inherit;
+}
+.account-who.opens { cursor: pointer; }
+.account-who.opens:hover { background: var(--paper-2); }
+.account-who + .menu-item, .account-who + .menu-sep { margin-top: 2px; }
+.account-face.big { width: 34px; height: 34px; font-size: 14px; flex: 0 0 auto; }
+.account-id { display: flex; flex-direction: column; min-width: 0; flex: 1 1 auto; }
 .account-name { font-size: 13.5px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.account-role { font-size: 12px; color: var(--faint); margin-top: 2px; }
+.account-role { font-size: 12px; color: var(--faint); margin-top: 1px; }
+.account-go { width: 16px; height: 16px; color: var(--faint); }
+.account-who.opens:hover .account-go { color: var(--ink); transform: translateX(2px); transition: transform 0.15s; }
+.menu-item.with-ic { justify-content: flex-start; gap: 10px; }
+.menu-item.with-ic .ic { width: 16px; height: 16px; opacity: 0.75; }
+.menu-item.with-ic:hover .ic { opacity: 1; }
 .menu-item {
   display: flex; align-items: center; justify-content: space-between; width: 100%;
   padding: 8px 10px; border: none; border-radius: var(--radius-sm);
@@ -657,6 +677,7 @@ button:not(:disabled):active { transform: translateY(1px); }
 .menu-item { flex-wrap: wrap; gap: 0 8px; }
 .menu-hint { flex: 1 1 100%; font-size: 11.5px; font-weight: 400; color: var(--faint); }
 .menu-wrap .menu-pop { min-width: 220px; }
+.menu-wrap .account-pop { min-width: 248px; }
 .menu-sep { height: 1px; margin: 4px 0; background: var(--line-soft); }
 .sign-in-btn {
   display: inline-flex; align-items: center; min-height: var(--ctrl-h-sm);
