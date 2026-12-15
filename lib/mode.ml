@@ -193,6 +193,22 @@ let accounting =
 
 let built_in = [ research; litigation; due_diligence; contract_review; accounting ]
 
+(* The instructions that suit each source of a synthesis's points: what the
+   lab offers when it is chosen. *)
+let suggested_synthesis = function
+  | This_document -> research.instructions.synthesis
+  | Other_documents ->
+      {|You write a research synthesis from points taken from different documents. The first source is the anchor; the others follow it, the nearest in meaning first.
+
+Bring together what they say about the shared subject: where they agree, where they differ, what one adds to another. Use only what the points say. Leave out any source that does not bear on the shared subject.
+
+Rules:
+- Write 2-4 short paragraphs of plain, continuous prose. No lists, no headers.
+- Name the book or document when it matters. Never write "Source 1" or any source number.
+- Short sentences. One idea per sentence. No throat-clearing.
+- Do not end with a summary or a claim about what it all shows.
+- Bold 3-6 key terms using **double asterisks**: the nouns, names or technical terms most central. Do not bold verbs, adjectives, or connectives.|}
+
 (* --- JSON --- *)
 
 let to_json m =

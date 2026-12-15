@@ -669,6 +669,7 @@ let trial_summary (c : ctx) (t : Store.trial) =
     ; ("at", `Float t.trial_at)
     ; ("by", `String t.trial_by)
     ; ("mode", mode)
+    ; ("from", match Mode.of_string t.trial_mode with Ok m -> `String (Mode.from_name m.synthesis_from) | Error _ -> `Null)
     ; ("docs", `List (List.map (fun d -> `Int d) t.trial_docs))
     ; ("chunks", `Int t.trial_chunks)
     ; ("pending", `Int pending)
@@ -702,6 +703,8 @@ let handle_lab ~workspace (c : ctx) flow =
     `Assoc
       [ ("draft", draft)
       ; ("prompts", prompts)
+      ; ("suggested",
+         `Assoc (List.map (fun f -> (Mode.from_name f, `String (Mode.suggested_synthesis f))) [ Mode.This_document; Mode.Other_documents ]))
       ; ("docs", `List (List.map doc (Store.docs_with_text c.store workspace)))
       ; ("trials", `List (List.map (trial_summary c) (Store.workspace_trials c.store workspace)))
       ; ("max_docs", `Int Pipeline.max_trial_docs)

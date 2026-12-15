@@ -22,6 +22,9 @@ type instructions = {
    starts from, or the workspace's other documents (found by meaning). *)
 type synthesis_from = This_document | Other_documents
 
+(* The instructions that suit each source: what the lab offers once chosen. *)
+val suggested_synthesis : synthesis_from -> string
+
 val from_name    : synthesis_from -> string   (* as "synthesis_from" in the JSON *)
 val from_of_name : string -> synthesis_from option
 
