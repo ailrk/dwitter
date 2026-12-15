@@ -1320,6 +1320,25 @@ a.src-btn { text-decoration: none; }
 
 .lab-drop { margin-bottom: 4px; }
 .lab-docs .pick-row .src-btn.icon { margin-left: auto; }
+
+/* ---- Icons ---- */
+.ic { width: 15px; height: 15px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.8;
+      stroke-linecap: round; stroke-linejoin: round; vertical-align: -2px; }
+.nav-btn, .sub-btn, .src-btn, .pause-btn, .random-btn, .more-btn { display: inline-flex; align-items: center; gap: 6px; }
+.nav-btn .ic { opacity: 0.7; }
+.nav-btn.active .ic, .nav-btn:hover .ic { opacity: 1; }
+.sub-btn .ic { width: 14px; height: 14px; opacity: 0.65; }
+.sub-btn.active .ic, .sub-btn:hover .ic { opacity: 1; }
+.random-btn .ic, .more-btn .ic { width: 13px; height: 13px; }
+.dropzone .drop-ic { display: block; width: 24px; height: 24px; margin: 0 auto 6px; opacity: 0.55; }
+.dropzone:hover .drop-ic, .dropzone.over .drop-ic { opacity: 0.9; }
+.badge .ic { width: 11px; height: 11px; margin-right: 3px; vertical-align: -1px; }
+.ws-card .chev-right.ic { width: 18px; height: 18px; color: var(--faint); }
+.ws-card.opens:hover .chev-right { color: var(--ink); transform: translateX(2px); transition: transform 0.15s, color 0.15s; }
+@media (max-width: 720px) {
+  .nav-btn .ic { display: none; }
+  .crumb .ws-select { max-width: 7.5em; text-overflow: ellipsis; }   /* the tabs keep their room */
+}
 </style>
 </head>
 <body>
@@ -1330,10 +1349,10 @@ a.src-btn { text-decoration: none; }
       <h1><a href="#/feed">dwitter</a></h1>
     </div>
     <nav class="nav" id="nav-top">
-      <button class="nav-btn reader-only" data-top="feed" onclick="go('feed')">Feed</button>
-      <button class="nav-btn" data-top="workspaces" onclick="go('workspaces')">Workspaces</button>
-      <button class="nav-btn accounts-only" data-top="users" onclick="go('users')">Users</button>
-      <button class="nav-btn owner-only" data-top="admin" onclick="go('admin')">Admin</button>
+      <button class="nav-btn reader-only" data-top="feed" data-icon="feed" onclick="go('feed')">Feed</button>
+      <button class="nav-btn" data-top="workspaces" data-icon="workspaces" onclick="go('workspaces')">Workspaces</button>
+      <button class="nav-btn accounts-only" data-top="users" data-icon="users" onclick="go('users')">Users</button>
+      <button class="nav-btn owner-only" data-top="admin" data-icon="admin" onclick="go('admin')">Admin</button>
     </nav>
     <div id="account" class="header-right"></div>
   </div>
@@ -1362,9 +1381,9 @@ a.src-btn { text-decoration: none; }
       <div id="filter-chips" class="filter-chips"></div>
       <button id="filter-clear" class="filter-clear" style="display:none" onclick="clearFilters()">× clear</button>
       <div class="filter-bar-right">
-        <button class="random-btn" onclick="pickRandom()">random</button>
-        <button id="more-btn" class="more-btn manager-only" onclick="forcePost()" title="Publish this workspace's next queued post now">Post next</button>
-        <button id="rewind-btn" class="more-btn danger manager-only" onclick="confirmResetFeed()" title="Queue this workspace's posts again: its feed starts over">Rewind</button>
+        <button class="random-btn" data-icon="shuffle" onclick="pickRandom()">random</button>
+        <button id="more-btn" class="more-btn manager-only" data-icon="next" onclick="forcePost()" title="Publish this workspace's next queued post now">Post next</button>
+        <button id="rewind-btn" class="more-btn danger manager-only" data-icon="rewind" onclick="confirmResetFeed()" title="Queue this workspace's posts again: its feed starts over">Rewind</button>
       </div>
     </div>
     <div id="banner" class="new-banner"></div>
@@ -1445,7 +1464,7 @@ a.src-btn { text-decoration: none; }
       </div>
       <div id="pipeline-actions" class="view-actions manager-only">
         <button id="ws-pause-btn" class="pause-btn running" onclick="toggleWsPause()" title="This workspace's tasks wait; other workspaces go on">Pause workspace</button>
-        <button id="ws-resume-all" class="pause-btn paused" onclick="resumeAll()" style="display:none">Resume everything</button>
+        <button id="ws-resume-all" class="pause-btn paused" data-icon="play" onclick="resumeAll()" style="display:none">Resume everything</button>
       </div>
     </div>
     <div id="pipeline-setup" class="callout setup" role="status">
@@ -1493,7 +1512,7 @@ a.src-btn { text-decoration: none; }
         <div class="view-title">Audit log</div>
         <div id="audit-sub" class="view-sub">Every change, sign-in and export, newest first</div>
       </div>
-      <a id="audit-export" class="src-btn" href="#" onclick="exportAudit(event)">Export CSV</a>
+      <a id="audit-export" class="src-btn" href="#" data-icon="download" onclick="exportAudit(event)">Export CSV</a>
     </div>
     <div class="block">
       <div class="toolbar">
@@ -1519,7 +1538,7 @@ a.src-btn { text-decoration: none; }
         <div class="view-sub">Each holds its own sources, members, pipeline and feed</div>
       </div>
       <div class="view-actions creator-only">
-        <button class="src-btn primary" onclick="createWorkspace()">New workspace</button>
+        <button class="src-btn primary" data-icon="plus" onclick="createWorkspace()">New workspace</button>
       </div>
     </div>
     <div class="block">
@@ -1575,7 +1594,7 @@ a.src-btn { text-decoration: none; }
             <div class="field-hint"></div>
           </div>
           <div class="form-field">
-            <button class="src-btn primary" onclick="createInvite()">Create invite link</button>
+            <button class="src-btn primary" data-icon="link" onclick="createInvite()">Create invite link</button>
             <div class="field-hint"></div>
           </div>
         </div>
@@ -1597,7 +1616,7 @@ a.src-btn { text-decoration: none; }
           <label for="nu-pw">Temporary password</label>
           <input id="nu-pw" class="src-input" type="password" placeholder="at least 8 characters" minlength="8" required autocomplete="new-password">
         </div>
-        <button class="src-btn" type="submit">Add account</button>
+        <button class="src-btn" type="submit" data-icon="plus">Add account</button>
       </form>
     </div>
   </div>
@@ -1616,7 +1635,7 @@ a.src-btn { text-decoration: none; }
     <div class="block">
       <div class="block-head">
         <div id="mode-library-head" class="stats-heading">All modes</div>
-        <button class="src-btn creator-only" onclick="importMode()">Import a mode</button>
+        <button class="src-btn creator-only" data-icon="upload" onclick="importMode()">Import a mode</button>
       </div>
       <div id="mode-library" class="mode-grid" data-skeleton="cards"></div>
     </div>
@@ -1691,6 +1710,42 @@ a.src-btn { text-decoration: none; }
 <script src="/feed.js"></script>
 <script src="/menu.js"></script>
 <script>
+
+// ---- Icons: line drawings on a 24 grid, in the text's colour ----
+const ICONS = {
+  feed:      '<path d="M5 11a8 8 0 0 1 8 8"/><path d="M5 5a14 14 0 0 1 14 14"/><circle cx="6" cy="18" r="1.2"/>',
+  workspaces:'<path d="m12 3 9 4.5-9 4.5-9-4.5z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/>',
+  users:     '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8"/><path d="M18.5 14a6.5 6.5 0 0 1 3 6"/>',
+  admin:     '<path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.4 7.5 9.5 4.3-1.1 7.5-4.9 7.5-9.5V6z"/><path d="m9 12 2 2 4-4"/>',
+  pipeline:  '<path d="M3 12h4l3-7 4 14 3-7h4"/>',
+  sources:   '<path d="M3 13h5l1.5 3h5l1.5-3h5"/><path d="M5.5 5h13L21 13v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5z"/>',
+  mode:      '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+  stats:     '<path d="M5 20v-6M12 20V5M19 20v-10"/>',
+  audit:     '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 3v2h6V3M9 11h6M9 15h6"/>',
+  settings:  '<circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M4.6 4.6l2.1 2.1M17.3 17.3l2.1 2.1M2.5 12h3M18.5 12h3M4.6 19.4l2.1-2.1M17.3 6.7l2.1-2.1"/>',
+  pause:     '<path d="M9 5v14M15 5v14"/>',
+  play:      '<path fill="currentColor" stroke="none" d="M7 4.8v14.4a.8.8 0 0 0 1.2.7l11.5-7.2a.8.8 0 0 0 0-1.4L8.2 4.1a.8.8 0 0 0-1.2.7z"/>',
+  plus:      '<path d="M12 5v14M5 12h14"/>',
+  download:  '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
+  upload:    '<path d="M12 15V4M7 9l5-5 5 5M5 20h14"/>',
+  cloud:     '<path d="M7 18a4.5 4.5 0 0 1-.7-8.9A6 6 0 0 1 17.8 9 4.5 4.5 0 0 1 17 18"/><path d="M12 12v8M9 15l3-3 3 3"/>',
+  link:      '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
+  key:       '<circle cx="8" cy="15" r="4"/><path d="m10.8 12.2 9.2-9.2M16 7l3 3"/>',
+  again:     '<path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M20 4v5h-5"/>',
+  chevron:   '<path d="m9 6 6 6-6 6"/>',
+  flask:     '<path d="M9 3h6M10 3v6.5L4.6 18.2A1.9 1.9 0 0 0 6.2 21h11.6a1.9 1.9 0 0 0 1.6-2.8L14 9.5V3"/><path d="M7.5 15h9"/>',
+  file:      '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
+  shuffle:   '<path d="M3 7h3c4.5 0 6.5 10 11 10h4M3 17h3c1.6 0 2.8-1.3 3.9-3M14.1 10c1.1-1.7 2.3-3 3.9-3h3M18 4l3 3-3 3M18 14l3 3-3 3"/>',
+  next:      '<path d="M5 12h14M13 6l6 6-6 6"/>',
+  rewind:    '<path d="M11 7 5 12l6 5zM19 7l-6 5 6 5z"/>',
+};
+const icon = (name, cls = '') => `<svg class="ic${cls ? ' ' + cls : ''}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
+// static markup names its icon: <button data-icon="plus">
+const placeIcons = (root = document) =>
+  root.querySelectorAll('[data-icon]:not([data-iconed])').forEach(el => {
+    el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon));
+    el.dataset.iconed = '1';
+  });
 // ---- Shared ----
 
 // Redirect to login on any 401; only redirect 403 to /setup when no owner exists yet
@@ -1832,6 +1887,7 @@ initFeed({
 });
 
 async function start() {
+  placeIcons();
   await loadMe();
   if (!canRead() && me.workspaces.length) workspace = me.workspaces[0].id;
   fillWorkspaceSelect();
@@ -1852,7 +1908,7 @@ async function start() {
 const WS_TABS = [
   ['pipeline', 'Pipeline', 'manager'], ['sources', 'Sources', 'editor'], ['mode', 'Mode', 'editor'],
   ['stats', 'Stats', 'manager'], ['audit', 'Audit', 'manager'], ['settings', 'Settings', 'manager'],
-];
+];   // each tab's icon is its key
 const ADMIN_TABS = [['pipeline', 'Pipeline'], ['stats', 'Stats'], ['audit', 'Audit']];
 const VIEW_EL = {
   feed: 'view-feed', workspaces: 'view-workspaces', users: 'view-users',
@@ -1945,7 +2001,7 @@ function renderNav(r) {
   const tabs = inWorkspace ? WS_TABS.filter(t => mayOpen(t[0])).map(t => [t[0], t[1], 'workspaces/' + r.ws + '/' + t[0]])
                            : inAdmin ? ADMIN_TABS.map(t => [t[0], t[1], 'admin/' + t[0]]) : [];
   document.getElementById('subtabs').innerHTML = tabs.map(([k, label, path]) =>
-    `<button role="tab" class="sub-btn${k === r.tab ? ' active' : ''}" aria-selected="${k === r.tab}" onclick="go('${path}')">${label}</button>`).join('');
+    `<button role="tab" class="sub-btn${k === r.tab ? ' active' : ''}" aria-selected="${k === r.tab}" onclick="go('${path}')">${icon(k)}${label}</button>`).join('');
   document.querySelector('#subtabs .active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
@@ -2263,6 +2319,7 @@ function buildSourceCard(src) {
     <div class="src-state"></div>
     ${src.uploadable ? `
       <div class="dropzone" tabindex="0">
+        ${icon('cloud', 'drop-ic')}
         Drop files here, or <u>choose files</u>
         <span class="hint">${kind === 's3' ? 'PDFs only · ' : ''}up to ${fmtBytes(sourcesData.max_upload)} each</span>
       </div>
@@ -2533,7 +2590,7 @@ function userRow(u) {
           <input type="checkbox"${u.permissions.includes(k) ? ' checked' : ''}${u.changeable ? '' : ' disabled'}
                  onchange="setPermission(${u.id}, '${k}', this.checked)"> ${l}</label>`).join('');
   const actions = owner ? '' : [
-    usersData.resets_passwords ? `<button class="src-btn" onclick="resetPassword(${u.id}, ${esc(JSON.stringify(u.name))})">Set password</button>` : '',
+    usersData.resets_passwords ? `<button class="src-btn" onclick="resetPassword(${u.id}, ${esc(JSON.stringify(u.name))})">${icon('key')}Set password</button>` : '',
     u.changeable ? `<button class="src-btn danger" onclick="deleteUser(${u.id}, ${esc(JSON.stringify(u.name))})">Delete</button>` : '',
   ].join('');
   return `
@@ -2683,7 +2740,7 @@ async function loadWorkspaces() {
           <div class="ws-card-title"><span class="ws-card-name"><a href="#/workspaces/${w.id}">${esc(w.name)}</a></span>${pills}</div>
           ${sub}
         </div>
-        <span class="chev-right" aria-hidden="true">›</span>
+        ${icon('chevron', 'chev-right')}
       </div>`;
   }).join('') || '<div class="row-empty">No workspace yet.</div>';
 }
@@ -2838,7 +2895,7 @@ async function loadMembers(id) {
       <select id="ws-invite-access-${id}" class="src-input user-role">
         <option>reader</option><option>editor</option><option>manager</option>
       </select>
-      <button class="src-btn" onclick="createWorkspaceInvite(${id})">Create invite link</button>
+      <button class="src-btn" onclick="createWorkspaceInvite(${id})">${icon('link')}Create invite link</button>
     </div>
     <div id="ws-invite-out-${id}" class="src-add-row" style="display:none; margin-top:8px">
       <input id="ws-invite-link-${id}" class="src-input" readonly onclick="this.select()">
@@ -3066,9 +3123,9 @@ function renderMode() {
       <div class="mode-by">by ${esc(m.author)} · version ${esc(m.version)}${m.saved_by ? ` · saved by ${esc(m.saved_by)}` : ''} · ${m.fields.length ? m.fields.map(f => esc(f.label)).join(', ') : 'no fields'}</div>
       <div class="mode-card-actions">
         <button class="src-btn" onclick="openModePanel('${m.id}', this)">View</button>
-        <button class="src-btn" onclick="exportMode('${m.id}')" title="Download it as JSON, to keep or share">Export</button>
+        <button class="src-btn" onclick="exportMode('${m.id}')" title="Download it as JSON, to keep or share">${icon('download')}Export</button>
         ${m.saved_by && (me.role === 'owner' || m.saved_by === me.name) ? `<button class="src-btn danger" onclick="deleteMode('${m.id}')">Delete</button>` : ''}
-        ${!mode && manage ? `<button class="src-btn" onclick="tryInLab('${m.id}')">Try in the lab</button>
+        ${!mode && manage ? `<button class="src-btn" onclick="tryInLab('${m.id}')">${icon('flask')}Try in the lab</button>
         <button class="src-btn primary mode-start" onclick="startWorkspace('${m.id}')">Start with ${esc(m.name)}</button>` : ''}
       </div>
     </div>`).join('');
@@ -3121,7 +3178,7 @@ function renderLab() {
         <div class="lab-draft-actions">
           <button class="src-btn" onclick="toggleLabEditor()">${labEdit ? 'Close the editor' : 'Edit'}</button>
           <button id="lab-to-library" class="src-btn" onclick="saveDraftToLibrary()" title="Add this draft to the list of modes below: to start other workspaces with it, or export it">Save as a mode</button>
-          <button id="lab-start" class="src-btn primary" onclick="startFromDraft()">Start with this draft</button>
+          <button id="lab-start" class="src-btn primary" onclick="startFromDraft()">${icon('play')}Start with this draft</button>
         </div>
       </div>
       <div id="lab-editor"></div>
@@ -3136,6 +3193,7 @@ function renderLab() {
         </div>
       </div>
       <div class="dropzone lab-drop" tabindex="0" id="lab-drop">
+        ${icon('cloud', 'drop-ic')}
         Drop test files here, or <u>choose files</u>
         <span class="hint">PDF or text. They are read at once and used only by trials here: they are not this workspace's documents, and they are deleted when it starts.</span>
         <input type="file" multiple hidden id="lab-file-input">
@@ -3149,7 +3207,7 @@ function renderLab() {
           </select>
         </label>
         <span id="lab-try-hint" class="edit-state"></span>
-        <button id="lab-run" class="src-btn primary" onclick="runTrial()">Run trial</button>
+        <button id="lab-run" class="src-btn primary" onclick="runTrial()">${icon('flask')}Run trial</button>
       </div>
     </div>
     ${labData.trials.length ? `
@@ -3336,7 +3394,7 @@ function renderLabDocs() {
     <label class="row pick-row">
       <input type="checkbox" ${labPicked.has(d.id) ? 'checked' : ''} onchange="pickLabDoc(${d.id}, this.checked)">
       <div class="row-main">
-        <div class="row-title" title="${esc(d.name)}">${esc(d.name.replace(/\.[^.]+$/, ''))}${d.lab ? ' <span class="badge info">test file</span>' : ''}</div>
+        <div class="row-title" title="${esc(d.name)}">${esc(d.name.replace(/\.[^.]+$/, ''))}${d.lab ? ` <span class="badge info">${icon('file')}test file</span>` : ''}</div>
         <div class="row-sub">${d.chunks} part${d.chunks === 1 ? '' : 's'}</div>
       </div>
       ${d.lab ? `<button class="src-btn icon" title="Remove the test file" aria-label="Remove the test file" onclick="event.preventDefault(); removeLabFile(${d.id})">×</button>` : ''}
@@ -3448,7 +3506,7 @@ function renderTrialResults() {
   };
   const diagram = x => x.diagram ? `<div class="dweet-diagram"><div class="mermaid">${esc(x.diagram)}</div></div>` : '';
   const why = labDirty() ? 'save the draft first' : t.pending ? 'wait until the trial has finished' : null;
-  const again = (stage, label) => `<button class="src-btn" ${why ? `disabled title="${esc(why)}"` : ''} onclick="rerunStage('${stage}')">${label}</button>`;
+  const again = (stage, label) => `<button class="src-btn" ${why ? `disabled title="${esc(why)}"` : ''} onclick="rerunStage('${stage}')">${icon('again')}${label}</button>`;
   const stages = [['points', 'Points', t.points_list.length], ['posts', 'Posts', posts.length], ['syntheses', 'Syntheses', syns.length]];
 
   const byDoc = {};
@@ -3971,7 +4029,7 @@ function renderPipelineKpis(jobs) {
 function setPauseBtn(paused, id = 'pause-btn') {
   const btn = document.getElementById(id);
   if (!btn) return;
-  btn.textContent = (paused ? 'Resume' : 'Pause') + (id === 'pause-btn' ? ' all' : ' workspace');
+  btn.innerHTML = icon(paused ? 'play' : 'pause') + (paused ? 'Resume' : 'Pause') + (id === 'pause-btn' ? ' all' : ' workspace');
   btn.classList.toggle('paused', paused);
   btn.classList.toggle('running', !paused);
 }
