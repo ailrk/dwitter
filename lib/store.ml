@@ -2304,7 +2304,9 @@ let docs_by_source store =
       GROUP BY workspace_id, source ORDER BY workspace_id, source|}
     (fun s -> ((WorkspaceId (int_col s 0), text_col s 1), int_col s 2))
 
-let get_stats store =
+(* The numbers of the whole instance, or of one workspace's docs and all
+   made from them.  ?1 is the workspace, or NULL for every one. *)
+let stats_of ?workspace store =
   (* 5 single-pass scans instead of 13 scalar subqueries *)
   let sql = {|WITH
     dc AS (SELECT
@@ -2313,20 +2315,23 @@ let get_stats store =
       SUM(CASE WHEN status='done'       THEN 1 ELSE 0 END) AS done_,
       SUM(CASE WHEN status='failed'     THEN 1 ELSE 0 END) AS failed_,
       SUM(CASE WHEN status='removed'    THEN 1 ELSE 0 END) AS removed_
-      FROM docs),
+      FROM docs WHERE ?1 IS NULL OR workspace_id = ?1),
     tc AS (SELECT
-      SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) AS pending,
-      SUM(CASE WHEN status='running' THEN 1 ELSE 0 END) AS running,
-      SUM(CASE WHEN status='done'    THEN 1 ELSE 0 END) AS done_,
-      SUM(CASE WHEN status='failed'  THEN 1 ELSE 0 END) AS failed_
-      FROM tasks),
-    pc AS (SELECT COUNT(*) AS cnt FROM pois),
+      SUM(CASE WHEN t.status='pending' THEN 1 ELSE 0 END) AS pending,
+      SUM(CASE WHEN t.status='running' THEN 1 ELSE 0 END) AS running,
+      SUM(CASE WHEN t.status='done'    THEN 1 ELSE 0 END) AS done_,
+      SUM(CASE WHEN t.status='failed'  THEN 1 ELSE 0 END) AS failed_
+      FROM tasks t LEFT JOIN docs d ON d.id = t.doc_id WHERE ?1 IS NULL OR d.workspace_id = ?1),
+    pc AS (SELECT COUNT(*) AS cnt FROM pois p LEFT JOIN docs d ON d.id = p.doc_id
+           WHERE ?1 IS NULL OR d.workspace_id = ?1),
     dw AS (SELECT
-      SUM(CASE WHEN status='queued'  THEN 1 ELSE 0 END) AS queued,
-      SUM(CASE WHEN status='posted'  THEN 1 ELSE 0 END) AS posted,
-      SUM(CASE WHEN status='flagged' THEN 1 ELSE 0 END) AS flagged
-      FROM dweets),
-    sc AS (SELECT COUNT(*) AS cnt FROM syntheses)
+      SUM(CASE WHEN w.status='queued'  THEN 1 ELSE 0 END) AS queued,
+      SUM(CASE WHEN w.status='posted'  THEN 1 ELSE 0 END) AS posted,
+      SUM(CASE WHEN w.status='flagged' THEN 1 ELSE 0 END) AS flagged
+      FROM dweets w LEFT JOIN docs d ON d.id = w.doc_id WHERE ?1 IS NULL OR d.workspace_id = ?1),
+    sc AS (SELECT COUNT(*) AS cnt FROM syntheses s
+           WHERE ?1 IS NULL OR EXISTS (SELECT 1 FROM json_each(s.source_doc_ids) j
+                                       JOIN docs d ON d.id = j.value WHERE d.workspace_id = ?1))
   SELECT
     dc.total,    dc.processing, dc.done_,   dc.failed_,
     tc.pending,  tc.running,    tc.done_,   tc.failed_,
@@ -2353,8 +2358,12 @@ let get_stats store =
     ; docs_by_source = []
     }
   in
-  let stats = Option.value ~default:empty_stats (query_one store sql row) in
+  let args = [ (match workspace with Some w -> ws w | None -> Null) ] in
+  let stats = Option.value ~default:empty_stats (query_one store sql ~args row) in
   { stats with docs_by_source = docs_by_source store }
+
+let get_stats store = stats_of store
+let get_workspace_stats store w = stats_of ~workspace:w store
 
 type leaderboard_row = {
   lb_doc_id : int;

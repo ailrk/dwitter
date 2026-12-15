@@ -381,6 +381,27 @@ let meaning_tests = [
     check Alcotest.int "its vector went with it" 0 (vectors pc);
     check Alcotest.int "another workspace's stays" 1 (vectors pa)));
 
+  case "stats of a workspace: its own docs, points and tasks; the workspaces' numbers make the instance's" (fun () -> with_store (fun st ->
+    ignore (Sqlite3.exec st.db "INSERT INTO workspaces (id, name, created_at) VALUES (2, 'Other', 0)");
+    let other = WorkspaceId 2 in
+    let doc_in workspace name =
+      let hash = DocHash name in
+      Store.insert_doc st ~workspace ~source:"x" { file_name = name; file_path = "/" ^ name; hash };
+      Option.get (Store.get_doc_id st ~workspace hash) in
+    let a = doc_in default_workspace "a" and b = doc_in default_workspace "b" and c = doc_in other "c" in
+    List.iteri (fun i d -> ignore (Store.insert_poi_merge st d 0 (poi (Printf.sprintf "fact %d about doc %d" i d)))) [ a; a; b; c ];
+    ignore (Store.insert_task st ~doc_id:a ~kind:Task.Extract);
+    ignore (Store.insert_task st ~doc_id:c ~kind:Task.Extract);
+    ignore (Store.insert_task st ~doc_id:c ~kind:Task.Render);
+    let mine = Store.get_workspace_stats st default_workspace and theirs = Store.get_workspace_stats st other in
+    let all = Store.get_stats st in
+    check Alcotest.(pair int int) "docs" (2, 1) (mine.doc_total, theirs.doc_total);
+    check Alcotest.(pair int int) "points" (3, 1) (mine.poi_count, theirs.poi_count);
+    check Alcotest.(pair int int) "tasks waiting" (1, 2) (mine.task_pending, theirs.task_pending);
+    check Alcotest.int "the instance: the sum of docs" all.doc_total (mine.doc_total + theirs.doc_total);
+    check Alcotest.int "of points" all.poi_count (mine.poi_count + theirs.poi_count);
+    check Alcotest.int "of tasks" all.task_pending (mine.task_pending + theirs.task_pending)));
+
   case "seeds: from its own doc, a doc of two points; from other docs, a point with a vector, another doc having some" (fun () -> with_store (fun st ->
     let doc_in name =
       let hash = DocHash name in

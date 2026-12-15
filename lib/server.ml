@@ -552,6 +552,20 @@ let handle_upload ~workspace (c : ctx) flow (req : Http_server.request) =
   | Some { src_upload = None; _ } -> json_error flow 400 "this source takes no uploads"
   | Some { src_upload = Some upload; _ } -> sized upload
 
+(* GET /api/workspace-stats: the numbers of /api/stats, for one workspace. *)
+let handle_workspace_stats ~workspace (c : ctx) flow =
+  let s = Store.get_workspace_stats c.store workspace in
+  `Assoc
+    [ ("doc_total", `Int s.doc_total); ("doc_processing", `Int s.doc_processing); ("doc_done", `Int s.doc_done)
+    ; ("doc_failed", `Int s.doc_failed); ("doc_removed", `Int s.doc_removed)
+    ; ("task_pending", `Int s.task_pending); ("task_running", `Int s.task_running)
+    ; ("task_done", `Int s.task_done); ("task_failed", `Int s.task_failed)
+    ; ("poi_count", `Int s.poi_count); ("dweet_queued", `Int s.dweet_queued)
+    ; ("dweet_posted", `Int s.dweet_posted); ("dweet_flagged", `Int s.dweet_flagged)
+    ; ("synth_count", `Int s.synth_count) ]
+  |> Yojson.Basic.to_string
+  |> Http_server.write_json flow 200
+
 (* GET /api/sources: each source as /api/stats has it, plus whether the
    admin UI may remove it (it was added there). *)
 let handle_sources ~workspace (c : ctx) flow =
@@ -1593,6 +1607,7 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "GET",  "/api/mode"           -> in_workspace Editor (fun () -> handle_mode ~workspace c flow)
   | "GET",  "/api/doc"            -> signed_in_api (fun w -> handle_open_doc ~env c flow req w)
   (* Its lab: its managers', while it is in setup *)
+  | "GET",  "/api/workspace-stats" -> in_workspace Manager (fun () -> handle_workspace_stats ~workspace c flow)
   | "GET",  "/api/lab"            -> in_workspace Manager (fun () -> handle_lab ~workspace c flow)
   | "POST", "/api/lab/draft"      -> signed_in_api (fun w -> in_workspace Manager (fun () -> in_setup c flow workspace (fun () -> handle_save_draft ~workspace c flow req w)))
   | "POST", "/api/lab/trial"      -> signed_in_api (fun w -> in_workspace Manager (fun () -> in_setup c flow workspace (fun () -> handle_trial ~workspace c flow req w)))

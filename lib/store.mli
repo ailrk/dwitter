@@ -414,6 +414,7 @@ type stats = {
 
 val empty_stats : stats
 val get_stats   : t -> stats
+val get_workspace_stats : t -> workspace_id -> stats   (* of one workspace's docs, and all made from them *)
 
 type leaderboard_row = {
   lb_doc_id : int;

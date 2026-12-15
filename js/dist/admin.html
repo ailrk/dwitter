@@ -52,6 +52,22 @@
   font-weight: 600;
 }
 
+/* the second level: where one is (a workspace, or Admin) and its tabs */
+.subnav { margin-top: 4px; }
+.subnav-inner { max-width: 980px; margin: 0 auto; display: flex; align-items: stretch; flex-wrap: wrap; gap: 0 22px; }
+.crumb { display: flex; align-items: center; gap: 8px; font: 13px var(--sans); color: var(--faint); padding: 6px 0; }
+.crumb a { color: var(--muted); text-decoration: none; }
+.crumb a:hover { color: var(--ink); }
+.subtabs { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; }
+.subtabs::-webkit-scrollbar { display: none; }
+.sub-btn {
+  font: 500 13px var(--sans); padding: 10px 11px 8px; border: 0; border-bottom: 2px solid transparent;
+  background: none; color: var(--muted); cursor: pointer; white-space: nowrap; flex: 0 0 auto;
+}
+.sub-btn:hover { color: var(--ink); }
+.sub-btn.active { color: var(--ink); font-weight: 600; border-bottom-color: var(--ink); }
+.feed-ws { margin: 0 0 12px; }
+
 .sort-btn, .strategy-btn, .pause-btn,
 .src-btn, .src-input {
   font-family: var(--sans);
@@ -1183,27 +1199,30 @@ select.src-input, .pipeline-ctrl-group select {
 <header>
   <div class="header-inner">
     <div class="brand">
-      <h1><a href="/admin">dwitter</a></h1>
-      <select id="ws-select" class="ws-select reader-only" onchange="switchWorkspace(this.value)"
-              title="The workspace the panel shows"></select>
-      <span id="ws-access-pill" class="ws-access-pill reader-only" style="display:none"></span>
+      <h1><a href="#/feed">dwitter</a></h1>
     </div>
-    <nav class="nav">
-      <button class="nav-btn active reader-only" data-view="feed" onclick="showView('feed')">Feed</button>
-      <button class="nav-btn owner-only" data-view="stats" onclick="showView('stats')">Stats</button>
-      <button class="nav-btn manager-only" data-view="pipeline" onclick="showView('pipeline')">Pipeline</button>
-      <button class="nav-btn editor-only" data-view="sources" onclick="showView('sources')">Sources</button>
-      <button class="nav-btn editor-only" data-view="mode" onclick="showView('mode')">Mode</button>
-      <button class="nav-btn" data-view="workspaces" onclick="showView('workspaces')">Workspaces</button>
-      <button class="nav-btn accounts-only" data-view="users" onclick="showView('users')">Users</button>
-      <button class="nav-btn manager-only" data-view="audit" onclick="showView('audit')">Audit</button>
+    <nav class="nav" id="nav-top">
+      <button class="nav-btn reader-only" data-top="feed" onclick="go('feed')">Feed</button>
+      <button class="nav-btn" data-top="workspaces" onclick="go('workspaces')">Workspaces</button>
+      <button class="nav-btn accounts-only" data-top="users" onclick="go('users')">Users</button>
+      <button class="nav-btn owner-only" data-top="admin" onclick="go('admin')">Admin</button>
     </nav>
     <div id="account" class="header-right"></div>
+  </div>
+  <div id="subnav" class="subnav" hidden>
+    <div class="subnav-inner">
+      <div id="crumb" class="crumb">
+        <select id="ws-select" class="ws-select" onchange="pickWorkspace(this.value)" title="The workspace shown" aria-label="Workspace"></select>
+        <span id="ws-access-pill" class="ws-access-pill" style="display:none"></span>
+      </div>
+      <div id="subtabs" class="subtabs" role="tablist"></div>
+    </div>
   </div>
 </header>
 
 <div id="view-feed">
   <div class="page">
+    <div class="feed-ws"><select id="feed-ws-select" class="ws-select" onchange="go('feed/' + this.value)" aria-label="Workspace"></select></div>
     <div class="filter-bar">
       <div class="filter-search-wrap">
         <input id="filter-search-input" class="filter-search-input" type="search"
@@ -1227,18 +1246,33 @@ select.src-input, .pipeline-ctrl-group select {
   </div>
 </div>
 
-<div id="view-stats" style="display:none">
+<div id="view-adminstats" style="display:none">
   <div class="admin-page">
     <div class="view-head">
       <div>
-        <div class="view-title">Instance</div>
-        <div class="view-sub">Every workspace together: documents, work, model servers, sources</div>
+        <div class="view-title">Stats</div>
+        <div class="view-sub">Every workspace together</div>
       </div>
     </div>
     <div id="stats-page" data-skeleton="stats"></div>
-    <div class="block owner-only">
+  </div>
+</div>
+
+<div id="view-adminpipeline" style="display:none">
+  <div class="admin-page">
+    <div class="view-head">
+      <div>
+        <div class="view-title">Pipeline</div>
+        <div class="view-sub">Every workspace together: what runs, and how the machine is shared</div>
+      </div>
+      <div class="view-actions">
+        <button id="pause-btn" class="pause-btn running" onclick="togglePause()">Pause all</button>
+      </div>
+    </div>
+    <div id="adminpipe-page" data-skeleton="stats"></div>
+    <div class="block">
       <div class="block-head">
-        <div class="stats-heading">Pipeline log</div>
+        <div class="stats-heading">Log</div>
       </div>
       <div class="toolbar">
         <input id="log-filter" class="src-input" type="search" placeholder="Filter by document or message…" oninput="renderLogs()">
@@ -1247,6 +1281,30 @@ select.src-input, .pipeline-ctrl-group select {
       </div>
       <div id="log-panel" class="log-panel"><div id="log-entries"></div></div>
     </div>
+  </div>
+</div>
+
+<div id="view-wsstats" style="display:none">
+  <div class="admin-page">
+    <div class="view-head">
+      <div>
+        <div class="view-title">Stats</div>
+        <div id="wsstats-sub" class="view-sub">This workspace's documents, work and posts</div>
+      </div>
+    </div>
+    <div id="wsstats-page" data-skeleton="stats"></div>
+  </div>
+</div>
+
+<div id="view-settings" style="display:none">
+  <div class="admin-page">
+    <div class="view-head">
+      <div>
+        <div class="view-title">Settings</div>
+        <div id="settings-sub" class="view-sub">Who reads this workspace, and who works in it</div>
+      </div>
+    </div>
+    <div id="settings-page" data-skeleton="cards"></div>
   </div>
 </div>
 
@@ -1259,7 +1317,6 @@ select.src-input, .pipeline-ctrl-group select {
       </div>
       <div id="pipeline-actions" class="view-actions manager-only">
         <button id="ws-pause-btn" class="pause-btn running" onclick="toggleWsPause()" title="This workspace's tasks wait; other workspaces go on">Pause workspace</button>
-        <button id="pause-btn" class="pause-btn running owner-only" onclick="togglePause()" title="Every workspace's tasks wait">Pause all</button>
       </div>
     </div>
     <div id="pipeline-setup" class="callout setup" role="status">
@@ -1318,7 +1375,6 @@ select.src-input, .pipeline-ctrl-group select {
           <option value="refused">refused</option>
           <option value="failed">failed</option>
         </select>
-        <label class="check owner-only"><input type="checkbox" id="audit-all" onchange="loadAudit()"> all workspaces</label>
       </div>
       <div id="audit-list" class="row-list" data-skeleton="rows"></div>
       <button id="audit-older" class="src-btn" style="display:none; margin-top:10px" onclick="loadAudit(true)">Load older</button>
@@ -1342,7 +1398,6 @@ select.src-input, .pipeline-ctrl-group select {
       </form>
     </div>
     <div class="block">
-      <div class="block-head"><div class="stats-heading">Your workspaces</div></div>
       <div id="ws-list" class="ws-list-grid" data-skeleton="cards"></div>
     </div>
   </div>
@@ -1625,10 +1680,7 @@ function applyAccess() {
     here: 'admin',
     feed: canRead() ? (workspace === 1 ? '/' : '/?workspace=' + workspace) : null,
   });
-  // a tab one can't use here: the feed, else accounts, else workspaces
-  const shown = v => document.querySelector(`.nav-btn[data-view="${v}"]`).offsetParent !== null;
-  if (!shown(currentView))
-    showView(['feed', 'users', 'workspaces'].find(shown));
+  if (routed && !routeAllowed()) renderRoute();   // what one may open may have changed
 }
 
 let currentView = 'feed';
@@ -1640,14 +1692,16 @@ initFeed({
   getWorkspace: () => workspace,
   canRead: () => canRead(),
   isFeedActive: () => currentView === 'feed',
-  emptyHint: 'Drop a PDF into the watch folder<br>and the pipeline will process it.',
+  emptyHint: 'Posts appear here as the pipeline writes them.',
   canOpenDocs: () => !!(me && me.workspaces.some(w => w.id === workspace && w.member)),
   extraDweetActions: d => `<button class="flag-btn editor-only" title="Flag this dweet" onclick="flagDweet(this, ${d.id})">⚑</button>`,
   onStatus: () => {
     cacheReady = true;
-    if (currentView === 'pipeline') loadPipeline();
-    if (currentView === 'stats')    loadStats();
-    if (currentView === 'sources')  loadSources();
+    if (currentView === 'pipeline')      loadPipeline();
+    if (currentView === 'adminstats')    loadStats();
+    if (currentView === 'stats')         loadWsStats();
+    if (currentView === 'adminpipeline') loadAdminPipeline();
+    if (currentView === 'sources')       loadSources();
   },
 });
 
@@ -1655,34 +1709,137 @@ async function start() {
   await loadMe();
   if (!canRead() && me.workspaces.length) workspace = me.workspaces[0].id;
   fillWorkspaceSelect();
+  routed = true;
+  window.addEventListener('hashchange', renderRoute);
   applyAccess();
+  renderRoute();
   if (canRead()) { connectStream(); loadMore(); loadSharedItem(); }
 }
 
-function showView(view) {
+// ---- Where one is ----
+// The panel is a small tree, and the address says where one is:
+//   #/feed[/<workspace>]                one workspace's feed
+//   #/workspaces                        the list
+//   #/workspaces/<id>[/<tab>]           one workspace: pipeline · sources · mode · stats · audit · settings
+//   #/users
+//   #/admin[/<tab>]                     pipeline · stats · audit, of every workspace together
+const WS_TABS = [
+  ['pipeline', 'Pipeline', 'manager'], ['sources', 'Sources', 'editor'], ['mode', 'Mode', 'editor'],
+  ['stats', 'Stats', 'manager'], ['audit', 'Audit', 'manager'], ['settings', 'Settings', 'manager'],
+];
+const ADMIN_TABS = [['pipeline', 'Pipeline'], ['stats', 'Stats'], ['audit', 'Audit']];
+const VIEW_EL = {
+  feed: 'view-feed', workspaces: 'view-workspaces', users: 'view-users',
+  pipeline: 'view-pipeline', sources: 'view-sources', mode: 'view-mode', stats: 'view-wsstats',
+  audit: 'view-audit', settings: 'view-settings',
+  adminpipeline: 'view-adminpipeline', adminstats: 'view-adminstats', adminaudit: 'view-audit',
+};
+let routed = false, routing = false, routeAgain = false;
+
+// Whether the leaf shown is one the user may open now.
+function routeAllowed() {
+  if (currentView === 'feed') return canRead();
+  if (currentView === 'workspaces') return true;
+  if (currentView === 'users') return !!me.manages_accounts;
+  if (currentView.startsWith('admin')) return me.role === 'owner';
+  return mayOpen(currentView);
+}
+let wsInfo = {};   // /api/workspaces by id: what decides where a workspace opens
+
+const go = path => { if (location.hash === '#/' + path) renderRoute(); else location.hash = '#/' + path; };
+// the workspace picked in a crumb: the same tab of the other one
+const pickWorkspace = id => go('workspaces/' + id + '/' + (parseRoute().tab || ''));
+// a leaf of the tree by its old name: the workspace shown, that tab
+const showView = view => go(WS_TABS.some(t => t[0] === view) ? 'workspaces/' + workspace + '/' + view : view);
+
+function parseRoute() {
+  const p = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+  const top = ['feed', 'workspaces', 'users', 'admin'].includes(p[0]) ? p[0] : 'feed';
+  if (top === 'workspaces' && Number(p[1])) return { top, ws: Number(p[1]), tab: p[2] || null };
+  if (top === 'feed' && Number(p[1])) return { top, ws: Number(p[1]) };
+  if (top === 'admin') return { top, tab: p[1] || null };
+  return { top };
+}
+
+// Whether one may open a workspace's tab: by one's access to it.
+const mayOpen = tab => {
+  const need = (WS_TABS.find(t => t[0] === tab) || [])[2];
+  return !!need && (rank[accessHere()] || 0) >= rank[need];
+};
+
+// Where a workspace opens: its mode while it is not started, else the first tab one may use.
+function defaultTab() {
+  const w = wsInfo[workspace];
+  if (w && !w.mode && !w.deleted_at) {
+    const first = w.docs ? 'mode' : 'sources';   // documents first, then a mode
+    if (mayOpen(first)) return first;
+  }
+  return WS_TABS.map(t => t[0]).find(mayOpen) || null;
+}
+
+async function renderRoute() {
+  if (!routed || !me) return;
+  if (routing) { routeAgain = true; return; }   // the address changed while one was being opened
+  routing = true;
+  try {
+    let r = parseRoute(), rewritten = null;
+    if (r.top === 'users' && !me.manages_accounts) { r = { top: 'feed' }; rewritten = 'feed'; }
+    if (r.top === 'admin' && me.role !== 'owner') { r = { top: 'feed' }; rewritten = 'feed'; }
+    if (r.top === 'feed' && !r.ws && !me.workspaces.some(w => w.id === workspace)) { r = { top: 'workspaces' }; rewritten = 'workspaces'; }
+    if ((r.top === 'workspaces' || r.top === 'feed') && r.ws && !me.workspaces.some(w => w.id === r.ws)) {
+      r = { top: r.top }; rewritten = r.top;
+    }
+    if (r.ws && r.ws !== workspace) switchWorkspace(r.ws, true);
+    if (r.top === 'workspaces' && r.ws) {
+      if (!wsInfo[r.ws]) { try { wsInfo = Object.fromEntries((await fetch('/api/workspaces').then(x => x.json())).workspaces.map(w => [w.id, w])); } catch {} }
+      if (!r.tab || !mayOpen(r.tab)) {
+        r.tab = defaultTab();
+        if (!r.tab) { r = { top: 'workspaces' }; rewritten = 'workspaces'; }
+        else rewritten = 'workspaces/' + r.ws + '/' + r.tab;
+      }
+    }
+    if (r.top === 'admin' && !ADMIN_TABS.some(t => t[0] === r.tab)) { r.tab = 'pipeline'; rewritten = 'admin/pipeline'; }
+    if (rewritten !== null) history.replaceState(null, '', '#/' + rewritten);
+    const leaf = r.top === 'workspaces' ? (r.ws ? r.tab : 'workspaces')
+               : r.top === 'admin' ? 'admin' + r.tab : r.top;
+    showLeaf(leaf);
+    renderNav(r);
+  } finally { routing = false; }
+  if (routeAgain) { routeAgain = false; renderRoute(); }
+}
+
+function renderNav(r) {
+  document.querySelectorAll('#nav-top .nav-btn').forEach(b => b.classList.toggle('active', b.dataset.top === r.top));
+  const sub = document.getElementById('subnav');
+  const inWorkspace = r.top === 'workspaces' && r.ws, inAdmin = r.top === 'admin';
+  sub.hidden = !(inWorkspace || inAdmin);
+  document.getElementById('crumb').style.display = inWorkspace ? '' : 'none';
+  const tabs = inWorkspace ? WS_TABS.filter(t => mayOpen(t[0])).map(t => [t[0], t[1], 'workspaces/' + r.ws + '/' + t[0]])
+                           : inAdmin ? ADMIN_TABS.map(t => [t[0], t[1], 'admin/' + t[0]]) : [];
+  document.getElementById('subtabs').innerHTML = tabs.map(([k, label, path]) =>
+    `<button role="tab" class="sub-btn${k === r.tab ? ' active' : ''}" aria-selected="${k === r.tab}" onclick="go('${path}')">${label}</button>`).join('');
+  document.querySelector('#subtabs .active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+function showLeaf(leaf) {
   scrollPositions[currentView] = window.scrollY;
-  currentView = view;
-  document.getElementById('view-feed').style.display     = view === 'feed'     ? '' : 'none';
-  document.getElementById('view-stats').style.display    = view === 'stats'    ? '' : 'none';
-  document.getElementById('view-pipeline').style.display = view === 'pipeline' ? '' : 'none';
-  document.getElementById('view-sources').style.display  = view === 'sources'  ? '' : 'none';
-  document.getElementById('view-mode').style.display     = view === 'mode'     ? '' : 'none';
-  document.getElementById('view-users').style.display    = view === 'users'    ? '' : 'none';
-  document.getElementById('view-workspaces').style.display = view === 'workspaces' ? '' : 'none';
-  document.getElementById('view-audit').style.display = view === 'audit' ? '' : 'none';
-  document.querySelectorAll('.nav-btn').forEach(b =>
-    b.classList.toggle('active', b.dataset.view === view));
-  // on a phone the tabs scroll sideways: keep the one shown in sight
-  document.querySelector(`.nav-btn[data-view="${view}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  window.scrollTo(0, scrollPositions[view] || 0);
-  if (view === 'pipeline') loadPipeline();
-  if (view === 'stats')    loadStats();
-  if (view === 'sources')  loadSources();
-  if (view === 'mode')     loadMode();
-  if (view === 'users')    loadUsers();
-  if (view === 'workspaces') loadWorkspaces();
-  if (view === 'audit')    loadAudit();
-  if (view === 'feed') {
+  const changed = leaf !== currentView;
+  currentView = leaf;
+  // (two leaves may share one element: hide them all, then show the one)
+  for (const id of new Set(Object.values(VIEW_EL))) document.getElementById(id).style.display = 'none';
+  document.getElementById(VIEW_EL[leaf]).style.display = '';
+  window.scrollTo(0, changed ? scrollPositions[leaf] || 0 : window.scrollY);
+  if (leaf === 'pipeline')      loadPipeline();
+  if (leaf === 'adminpipeline') loadAdminPipeline();
+  if (leaf === 'stats')         loadWsStats();
+  if (leaf === 'adminstats')    loadStats();
+  if (leaf === 'sources')       loadSources();
+  if (leaf === 'mode')          loadMode();
+  if (leaf === 'settings')      loadSettings();
+  if (leaf === 'users')         loadUsers();
+  if (leaf === 'workspaces')    loadWorkspaces();
+  if (leaf === 'audit' || leaf === 'adminaudit') loadAudit();
+  if (leaf === 'feed') {
     dismissRandom();
     if (feedDirty) { feedDirty = false; clearFilters(); }
   }
@@ -1791,7 +1948,7 @@ function sourceRow(src) {
   </div>`;
 }
 
-function renderStats(s) {
+function renderStats(s, { servers = true } = {}) {
   const removed = s.doc_removed || 0;
   const docPending = Math.max(0, s.doc_total - s.doc_processing - s.doc_done - s.doc_failed - removed);
   const sources = s.sources || [];
@@ -1821,7 +1978,7 @@ function renderStats(s) {
       </div>
       ${s.task_failed > 0 ? `<button class="src-btn" style="margin-top:10px" onclick="retryDoc(this,null)">↻ Retry all failed tasks</button>` : ''}
     </div>
-    ${backends.length ? `
+    ${servers && backends.length ? `
     <div class="block">
       <div class="block-head"><div class="stats-heading">Model servers</div></div>
       <div class="row-list">${backends.map(backendRow).join('')}</div>
@@ -1895,11 +2052,10 @@ async function loadStats() {
       fetch('/api/stats').then(r => r.json()),
       fetch('/api/leaderboard').then(r => r.json()),
     ]);
-    page.innerHTML = renderStats(s) + renderLeaderboard(lb);
+    page.innerHTML = renderStats(s, { servers: false }) + renderLeaderboard(lb);
   } catch {
     page.innerHTML = `<div class="block">${emptyState('Couldn\'t load the numbers', 'They are tried again in a moment.')}</div>`;
   }
-  if (me.role === 'owner') loadLogs();
 }
 
 // ---- Sources ----
@@ -2192,8 +2348,11 @@ async function loadMe() {
 }
 
 function fillWorkspaceSelect() {
-  document.getElementById('ws-select').innerHTML = me.workspaces.map(w =>
+  const options = me.workspaces.map(w =>
     `<option value="${w.id}"${w.id === workspace ? ' selected' : ''}>${esc(w.name)}</option>`).join('');
+  document.getElementById('ws-select').innerHTML = options;
+  document.getElementById('feed-ws-select').innerHTML = options;
+  document.querySelector('.feed-ws').style.display = me.workspaces.length > 1 ? '' : 'none';
 }
 
 // Copy [text]; on a plain-HTTP address the clipboard API is missing, so
@@ -2387,103 +2546,126 @@ function copyInvite() {
 async function loadWorkspaces() {
   let data;
   try { [data] = await Promise.all([fetch('/api/workspaces').then(r => r.json()), loadMe()]); } catch { return; }
-  // one may have lost the workspace shown (deleted, or no longer a member)
-  if (!canRead() && me.workspaces.length) switchWorkspace(me.workspaces[0].id);
+  wsInfo = Object.fromEntries(data.workspaces.map(w => [w.id, w]));
   fillWorkspaceSelect();
-  applyAccess();
   document.getElementById('ws-list').innerHTML = data.workspaces.map(w => {
-    const isCurrent = w.id === workspace;
-    const live = w.manageable && !w.deleted_at;
     const pills = [
-      isCurrent ? '<span class="ws-pill current">active</span>' : '',
       w.deleted_at
         ? `<span class="ws-pill warn">deleted · restorable until ${esc(new Date(w.purge_at * 1000).toLocaleDateString())}</span>`
         : `<span class="ws-pill">${w.docs} docs</span>`,
       w.paused && !w.deleted_at ? '<span class="ws-pill warn">paused</span>' : '',
       w.legal_hold ? '<span class="ws-pill gold">legal hold</span>' : '',
     ].filter(Boolean).join('');
-
-    const switchBtn = !w.deleted_at && !isCurrent
-      ? `<button class="src-btn" onclick="switchWorkspace(${w.id})">Switch</button>` : '';
-    const membersBtn = live
-      ? `<button class="src-btn" aria-expanded="${openMembers.has(w.id)}" aria-controls="members-${w.id}"
-                 onclick="toggleMembers(${w.id}, this)">Members <span class="chev" aria-hidden="true">▾</span></button>` : '';
-    const pauseBtn = live
-      ? `<button class="src-btn" onclick="setWorkspacePaused(${w.id}, ${!w.paused})">${w.paused ? 'Resume' : 'Pause'}</button>` : '';
-    const restoreBtn = w.manageable && w.deleted_at
-      ? `<button class="src-btn primary" onclick="workspaceAction('restore', ${w.id})">Restore</button>` : '';
-    // the rarer actions, behind "⋯": a legal hold (the owner's), deleting
-    const holdItem = w.default || me.role !== 'owner' ? '' :
-      `<button class="menu-item" role="menuitem" onclick="workspaceAction('hold', ${w.id}, ${!w.legal_hold})">
-         ${w.legal_hold ? 'Release legal hold' : 'Place legal hold'}
-         <span class="menu-hint">${w.legal_hold ? 'deleting allowed again' : 'never deleted or purged'}</span></button>`;
-    const deleteItem = !w.manageable || w.deleted_at || w.default ? '' : w.legal_hold
-      ? `<button class="menu-item" role="menuitem" disabled title="Release the legal hold first">Delete workspace</button>`
-      : `<button class="menu-item danger" role="menuitem" onclick="deleteWorkspace(${w.id}, ${esc(JSON.stringify(w.name))})">Delete workspace…</button>`;
-    const cloneItem = live && me.granted.length
-      ? `<button class="menu-item" role="menuitem" onclick="cloneWorkspace(${w.id})">New workspace from this one…
-           <span class="menu-hint">same sources, a mode chosen afresh</span></button>` : '';
-    const moreMenu = holdItem || deleteItem || cloneItem ? `
-      <div class="menu-wrap">
-        <button class="src-btn icon" aria-haspopup="menu" aria-expanded="false"
-                title="More for ${esc(w.name)}" aria-label="More for ${esc(w.name)}" onclick="toggleMenu(this)">⋯</button>
-        <div class="menu-pop" role="menu" hidden>${cloneItem}${holdItem}${deleteItem}</div>
-      </div>` : '';
-
-    const settingsGrid = live ? `
-      <div class="ws-settings-grid">
-        <div class="ws-field">
-          <label>Visibility</label>
-          <select class="src-input" title="Who reads it besides its members"
-                  onchange="setVisibility(${w.id}, this.value)">
-            ${[['private', 'Members only'], ['internal', 'Signed-in users'], ['public', 'Anyone']].map(([v, l]) =>
-              `<option value="${v}"${v === w.visibility ? ' selected' : ''}>${l}</option>`).join('')}
-          </select>
-        </div>
-        <div class="ws-field">
-          <label>Strategy</label>
-          <select class="src-input" title="Which document goes next"
-                  onchange="setWorkspaceSetting('strategy', ${w.id}, this.value)">
-            ${[['spread', 'Spread'], ['synthesis', 'Synthesis first'], ['random', 'Random']].map(([v, l]) =>
-              `<option value="${v}"${v === w.strategy ? ' selected' : ''}>${l}</option>`).join('')}
-          </select>
-        </div>
-        <div class="ws-field">
-          <label>Delivery</label>
-          <select class="src-input" title="How posts reach its feed"
-                  onchange="setWorkspaceSetting('delivery', ${w.id}, this.value)">
-            ${[['drip', 'Drip (1 / min)'], ['at_once', 'All at once']].map(([v, l]) =>
-              `<option value="${v}"${v === w.delivery ? ' selected' : ''}>${l}</option>`).join('')}
-          </select>
-        </div>
-        <div class="ws-field">
-          <label>Mode</label>
-          <button class="src-btn ws-template${w.mode ? '' : ' not-started'}" title="Open its Mode tab"
-                  onclick="openMode(${w.id})">${w.mode ? esc(w.mode.name) : 'Not started: choose'} <span class="faint">→</span></button>
-        </div>
-        ${me.role === 'owner' ? `
-        <div class="ws-field">
-          <label>Pipeline weight (1–100)</label>
-          <input type="number" class="src-input" min="1" max="100" value="${w.weight}"
-                 title="Share of pipeline turns against other workspaces"
-                 onchange="setWeight(${w.id}, this.value)">
-        </div>` : ''}
-      </div>` : `<div class="src-state" style="margin-top:8px">Visibility: ${esc(w.visibility)} · Strategy: ${esc(w.strategy)} · Delivery: ${w.delivery === 'at_once' ? 'all at once' : 'drip'} · Mode: ${w.mode ? esc(w.mode.name) : 'not started'}</div>`;
-
+    const action = w.deleted_at
+      ? (w.manageable ? `<button class="src-btn primary" onclick="workspaceAction('restore', ${w.id})">Restore</button>` : '')
+      : `<button class="src-btn primary" onclick="go('workspaces/${w.id}')">Open</button>`;
     return `
-      <div class="ws-card${isCurrent ? ' is-current' : ''}${w.deleted_at ? ' is-deleted' : ''}">
+      <div class="ws-card${w.deleted_at ? ' is-deleted' : ''}">
         <div class="ws-card-head">
           <div class="ws-card-title">
-            <span class="ws-card-name">${esc(w.name)}</span>
+            <span class="ws-card-name">${w.deleted_at ? esc(w.name) : `<a href="#/workspaces/${w.id}">${esc(w.name)}</a>`}</span>
             ${pills}
           </div>
-          <div class="user-actions">${switchBtn}${membersBtn}${pauseBtn}${restoreBtn}${moreMenu}</div>
+          <div class="user-actions">${action}</div>
         </div>
-        ${settingsGrid}
-        <div id="members-${w.id}" class="members" style="display:none"></div>
+        <div class="src-state">${w.mode ? 'Mode: ' + esc(w.mode.name) : 'Not started'}</div>
       </div>`;
-  }).join('');
-  openMembers.forEach(id => loadMembers(id));
+  }).join('') || '<div class="row-empty">No workspace yet.</div>';
+}
+
+// ---- A workspace's settings: who reads it, who works in it, and what can be done with it ----
+async function loadSettings() {
+  const box = document.getElementById('settings-page');
+  let w;
+  try { w = (await fetch('/api/workspaces').then(r => r.json())).workspaces.find(x => x.id === workspace); } catch { return; }
+  if (!w) return;
+  document.getElementById('settings-sub').textContent = `Who reads ${w.name}, and who works in it`;
+  const owner = me.role === 'owner';
+  const actions = [
+    me.granted.length ? `<button class="src-btn" onclick="cloneWorkspace(${w.id})">New workspace from this one…</button>` : '',
+    owner && !w.default ? `<button class="src-btn" onclick="workspaceAction('hold', ${w.id}, ${!w.legal_hold})">${w.legal_hold ? 'Release legal hold' : 'Place legal hold'}</button>` : '',
+    !w.default ? (w.legal_hold
+      ? '<button class="src-btn" disabled title="Release the legal hold first">Delete workspace</button>'
+      : `<button class="src-btn danger" onclick="deleteWorkspace(${w.id}, ${esc(JSON.stringify(w.name))})">Delete workspace…</button>`) : '',
+  ].filter(Boolean).join('');
+  box.innerHTML = `
+    <div class="block">
+      <div class="block-head"><div class="stats-heading">Visibility</div></div>
+      <div class="card">
+        <select class="src-input" aria-label="Who reads it besides its members" onchange="setVisibility(${w.id}, this.value)">
+          ${[['private', 'Members only'], ['internal', 'Signed-in users'], ['public', 'Anyone']].map(([v, l]) =>
+            `<option value="${v}"${v === w.visibility ? ' selected' : ''}>${l}</option>`).join('')}
+        </select>
+      </div>
+    </div>
+    <div class="block">
+      <div id="members-${w.id}" class="members card"></div>
+    </div>
+    ${actions ? `<div class="block"><div class="block-head"><div class="stats-heading">This workspace</div></div>
+      <div class="user-actions">${actions}</div></div>` : ''}`;
+  loadMembers(w.id);
+}
+
+// ---- Admin → Pipeline: every workspace, and the machine they share ----
+async function loadAdminPipeline() {
+  const box = document.getElementById('adminpipe-page');
+  if (!cacheReady) { box.innerHTML = skeleton('stats'); return; }
+  let s, state, data;
+  try {
+    [s, state, data] = await Promise.all([
+      fetch('/api/stats').then(r => r.json()),
+      fetch('/api/paused').then(r => r.json()),
+      fetch('/api/workspaces').then(r => r.json()),
+    ]);
+  } catch {
+    box.innerHTML = `<div class="block">${emptyState('Couldn\'t load the pipeline', 'It is tried again in a moment.')}</div>`;
+    return;
+  }
+  allPausedState = !!state.paused;
+  setPauseBtn(allPausedState);
+  const backends = s.llm_backends || [];
+  const live = data.workspaces.filter(w => !w.deleted_at);
+  const row = w => `
+    <div class="row">
+      <div class="row-main">
+        <div class="row-title"><a href="#/workspaces/${w.id}/pipeline">${esc(w.name)}</a></div>
+        <div class="row-sub">${w.mode ? esc(w.mode.name) : 'not started'} · ${w.docs} docs</div>
+      </div>
+      <label class="pipeline-ctrl-group" title="Its share of the machine's turns against the other workspaces">Share
+        <input type="number" class="src-input" min="1" max="100" value="${w.weight}" style="width:72px" onchange="setWeight(${w.id}, this.value)">
+      </label>
+      <button class="src-btn" onclick="setWorkspacePaused(${w.id}, ${!w.paused})">${w.paused ? 'Resume' : 'Pause'}</button>
+    </div>`;
+  box.innerHTML = `
+    <div class="block">
+      <div class="kpi-grid">
+        ${kpi('Running', s.task_running, 'tasks at work now', s.task_running > 0 ? 'active' : '')}
+        ${kpi('Waiting', s.task_pending, 'for their turn')}
+        ${kpi('Failed', s.task_failed, 'none', s.task_failed > 0 ? 'warn' : '')}
+      </div>
+      ${s.task_failed > 0 ? `<button class="src-btn" style="margin-top:10px" onclick="retryDoc(this,null)">↻ Retry all failed tasks</button>` : ''}
+    </div>
+    <div class="block">
+      <div class="block-head"><div class="stats-heading">Workspaces</div></div>
+      <div class="row-list">${live.map(row).join('') || '<div class="row-empty">No workspace.</div>'}</div>
+    </div>
+    ${backends.length ? `
+    <div class="block">
+      <div class="block-head"><div class="stats-heading">Model servers</div></div>
+      <div class="row-list">${backends.map(backendRow).join('')}</div>
+    </div>` : ''}`;
+  loadLogs();
+}
+
+// ---- A workspace's stats ----
+async function loadWsStats() {
+  const page = document.getElementById('wsstats-page');
+  document.getElementById('wsstats-sub').textContent = `${wsName(workspace)}: documents, work and posts`;
+  try {
+    page.innerHTML = renderStats(await fetch(withWs('/api/workspace-stats')).then(r => r.json()));
+  } catch {
+    page.innerHTML = `<div class="block">${emptyState('Couldn\'t load the numbers', 'They are tried again in a moment.')}</div>`;
+  }
 }
 
 // A workspace's members, for the owner and its managers: existing accounts,
@@ -3270,9 +3452,10 @@ async function cloneWorkspace(id) {
   try {
     const { id: made, not_carried } = await postJSON('/api/workspaces/clone', { id, name: name.trim() });
     toast(not_carried.length ? `Made; not carried over: ${not_carried.join('; ')}` : `Made "${name.trim()}": choose its mode`, not_carried.length ? 'error' : 'ok');
-    await loadWorkspaces();
-    switchWorkspace(made);
-    showView('mode');
+    await loadMe();
+    fillWorkspaceSelect();
+    wsInfo = {};
+    go('workspaces/' + made + '/mode');
   } catch (e) { toast(e.message || "Couldn't make it", 'error'); }
 }
 
@@ -3292,10 +3475,7 @@ async function startWorkspace(id) {
 }
 
 // A workspace's Mode tab, from its card.
-function openMode(id) {
-  if (id !== workspace) switchWorkspace(id);
-  showView('mode');
-}
+function openMode(id) { go('workspaces/' + id + '/mode'); }
 
 // ---- Audit ----
 
@@ -3303,7 +3483,7 @@ function openMode(id) {
 // newest first, fifty at a time; filtered here, by outcome and text.
 let auditEntries = [];
 let auditOldest = null;
-const auditScope = () => document.getElementById('audit-all').checked ? 'all' : workspace;
+const auditScope = () => currentView === 'adminaudit' ? 'all' : workspace;
 
 
 // "id=2 visibility=internal" -> "#2 · visibility: internal"; free text (a
@@ -3373,27 +3553,20 @@ function exportAudit(e) {
   location.href = `/api/audit?workspace=${auditScope()}&format=csv`;
 }
 
-function switchWorkspace(id) {
+function switchWorkspace(id, quiet = false) {
   workspace = Number(id);
   localStorage.setItem('dwitter.workspace', workspace);
   document.getElementById('ws-select').value = workspace;
+  document.getElementById('feed-ws-select').value = workspace;
   applyAccess();
   // everything shown belonged to the other workspace
   srcCards.clear();
   document.getElementById('sources-list').dataset.names = '';
   dismissRandom();
   connectStream();
-  if (currentView === 'feed') {
-    feedDirty = false;
-    clearFilters();
-  } else {
-    feedDirty = true;
-  }
-  if (currentView === 'pipeline') loadPipeline();
-  if (currentView === 'sources')  loadSources();
-  if (currentView === 'mode')     loadMode();
-  if (currentView === 'audit')    loadAudit();
-  if (currentView === 'workspaces') loadWorkspaces();
+  feedDirty = currentView !== 'feed';
+  if (currentView === 'feed') clearFilters();
+  if (!quiet) renderRoute();
 }
 
 async function createWorkspace(e) {
@@ -3403,8 +3576,10 @@ async function createWorkspace(e) {
     const { id } = await postJSON('/api/workspaces/add', { name: name.value.trim() });
     toast(`Created ${name.value.trim()}: upload files or add feeds in Sources`, 'ok');
     name.value = '';
-    await loadWorkspaces();
-    switchWorkspace(id);
+    await loadMe();
+    fillWorkspaceSelect();
+    wsInfo = {};
+    go('workspaces/' + id);
   } catch (err) { toast(err.message || 'Failed', 'error'); }
 }
 
@@ -3424,7 +3599,10 @@ async function workspaceChange(path, body, done) {
     await postJSON('/api/workspaces/' + path, body);
     if (done) toast(done, 'ok');
   } catch (err) { toast(err.message || 'Failed', 'error'); }
-  loadWorkspaces();
+  wsInfo = {};
+  if (currentView === 'workspaces')    loadWorkspaces();
+  if (currentView === 'settings')      loadSettings();
+  if (currentView === 'adminpipeline') loadAdminPipeline();
 }
 
 const setWeight = (id, weight) => workspaceChange('weight', { id, weight: Number(weight) }, 'Weight updated');
