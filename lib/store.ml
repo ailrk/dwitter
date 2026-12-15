@@ -373,6 +373,12 @@ let count ?args store sql =
 
 let exists ?args store sql = query_one ?args store sql ignore <> None
 
+(* A number that changes whenever another connection commits to the
+   database: unchanged, nothing anyone else reads has changed. *)
+let data_version store =
+  Option.value ~default:0 (query_one store "PRAGMA data_version" (fun s -> Sqlite3.column_int s 0))
+
+
 let int_col s i = Sqlite3.column_int s i
 let text_col s i = Sqlite3.column_text s i
 let float_col s i = Sqlite3.column_double s i
@@ -851,7 +857,6 @@ let user_of s =
 let list_users store =
   query store ("SELECT " ^ user_cols ^ " FROM users ORDER BY name COLLATE NOCASE") user_of
 let count_users store = count store "SELECT COUNT(*) FROM users"
-let count_owners store = count store "SELECT COUNT(*) FROM users WHERE role = 'owner'"
 let get_user store id =
   query_one store ("SELECT " ^ user_cols ^ " FROM users WHERE id = ?") ~args:[Int id] user_of
 
@@ -1562,29 +1567,28 @@ let workspace_vectors store w ~model =
 let find_synthesis_seeds store w ~vectors ~limit =
   let condition, args =
     match vectors with
-    | None -> ("(SELECT COUNT(*) FROM pois p2 WHERE p2.doc_id = p.doc_id) >= 2", [])
+    | None -> ("p.doc_id IN (SELECT doc_id FROM pois GROUP BY doc_id HAVING COUNT(*) >= 2)", [])
     | Some model ->
-        ( {|EXISTS (SELECT 1 FROM poi_vectors v WHERE v.poi_id = p.id AND v.model = ?)
-           AND EXISTS (SELECT 1 FROM poi_vectors v2 JOIN pois p2 ON p2.id = v2.poi_id JOIN docs d2 ON d2.id = p2.doc_id
+        ( {|p.id IN (SELECT poi_id FROM poi_vectors WHERE model = ?)
+           AND EXISTS (SELECT 1 FROM poi_vectors v2 JOIN pois p2 ON p2.id = v2.poi_id JOIN workspace_docs d2 ON d2.id = p2.doc_id
                        WHERE d2.workspace_id = d.workspace_id AND d2.id <> d.id AND d2.status <> 'removed' AND v2.model = ?)|},
           [ Text model; Text model ] )
   in
+  (* the sets are found once each: per candidate, they would scan the tasks
+     table for every point (a second on a large library) *)
   query store
     (Printf.sprintf
-       {|SELECT p.id, d.id
-         FROM pois p JOIN docs d ON d.id = p.doc_id
+       {|WITH busy AS (SELECT CAST(json_extract(payload, '$.poi_id') AS INTEGER) AS poi FROM tasks
+                       WHERE kind = ? AND status IN ('pending','running'))
+         SELECT p.id, d.id
+         FROM pois p JOIN workspace_docs d ON d.id = p.doc_id
          WHERE d.workspace_id = ? AND p.synthesized_at IS NULL
          AND d.status <> 'removed'
          AND %s
-         AND NOT EXISTS (
-           SELECT 1 FROM tasks t
-           WHERE t.kind = ?
-           AND t.status IN ('pending','running')
-           AND CAST(json_extract(t.payload, '$.poi_id') AS INTEGER) = p.id
-         )
+         AND p.id NOT IN (SELECT poi FROM busy)
          ORDER BY RANDOM() LIMIT ?|}
        condition)
-    ~args:([ ws w ] @ args @ [ Text Task.Name.synthesize; Int limit ]) (fun s -> (int_col s 0, int_col s 1))
+    ~args:([ Text Task.Name.synthesize; ws w ] @ args @ [ Int limit ]) (fun s -> (int_col s 0, int_col s 1))
 
 (* POIs of the same doc to synthesize with [poi_id]: ones not yet used in a
    synthesis first, then by distance in the doc. *)
@@ -2341,31 +2345,32 @@ let docs_by_source store =
 (* The numbers of the whole instance, or of one workspace's docs and all
    made from them.  ?1 is the workspace, or NULL for every one. *)
 let stats_of ?workspace store =
-  (* 5 single-pass scans instead of 13 scalar subqueries *)
-  let sql = {|WITH
+  (* one scan per table.  For a workspace, a row counts when its doc is one
+     of the workspace's ([mine], an id set the indexes serve); for the
+     instance, every row does. *)
+  let within col = match workspace with Some _ -> col ^ " IN mine" | None -> "1" in
+  let sql = Printf.sprintf {|WITH
+    mine AS (SELECT id FROM workspace_docs WHERE workspace_id = ?),
     dc AS (SELECT
       COUNT(*) AS total,
       SUM(CASE WHEN status='processing' THEN 1 ELSE 0 END) AS processing,
       SUM(CASE WHEN status='done'       THEN 1 ELSE 0 END) AS done_,
       SUM(CASE WHEN status='failed'     THEN 1 ELSE 0 END) AS failed_,
       SUM(CASE WHEN status='removed'    THEN 1 ELSE 0 END) AS removed_
-      FROM workspace_docs WHERE ?1 IS NULL OR workspace_id = ?1),
+      FROM workspace_docs WHERE %s),
     tc AS (SELECT
-      SUM(CASE WHEN t.status='pending' THEN 1 ELSE 0 END) AS pending,
-      SUM(CASE WHEN t.status='running' THEN 1 ELSE 0 END) AS running,
-      SUM(CASE WHEN t.status='done'    THEN 1 ELSE 0 END) AS done_,
-      SUM(CASE WHEN t.status='failed'  THEN 1 ELSE 0 END) AS failed_
-      FROM tasks t LEFT JOIN docs d ON d.id = t.doc_id WHERE ?1 IS NULL OR d.workspace_id = ?1),
-    pc AS (SELECT COUNT(*) AS cnt FROM pois p LEFT JOIN docs d ON d.id = p.doc_id
-           WHERE ?1 IS NULL OR d.workspace_id = ?1),
+      SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) AS pending,
+      SUM(CASE WHEN status='running' THEN 1 ELSE 0 END) AS running,
+      SUM(CASE WHEN status='done'    THEN 1 ELSE 0 END) AS done_,
+      SUM(CASE WHEN status='failed'  THEN 1 ELSE 0 END) AS failed_
+      FROM tasks WHERE %s),
+    pc AS (SELECT COUNT(*) AS cnt FROM pois WHERE %s),
     dw AS (SELECT
-      SUM(CASE WHEN w.status='queued'  THEN 1 ELSE 0 END) AS queued,
-      SUM(CASE WHEN w.status='posted'  THEN 1 ELSE 0 END) AS posted,
-      SUM(CASE WHEN w.status='flagged' THEN 1 ELSE 0 END) AS flagged
-      FROM dweets w LEFT JOIN docs d ON d.id = w.doc_id WHERE ?1 IS NULL OR d.workspace_id = ?1),
-    sc AS (SELECT COUNT(*) AS cnt FROM syntheses s
-           WHERE ?1 IS NULL OR EXISTS (SELECT 1 FROM json_each(s.source_doc_ids) j
-                                       JOIN docs d ON d.id = j.value WHERE d.workspace_id = ?1))
+      SUM(CASE WHEN status='queued'  THEN 1 ELSE 0 END) AS queued,
+      SUM(CASE WHEN status='posted'  THEN 1 ELSE 0 END) AS posted,
+      SUM(CASE WHEN status='flagged' THEN 1 ELSE 0 END) AS flagged
+      FROM dweets WHERE %s),
+    sc AS (SELECT COUNT(*) AS cnt FROM syntheses s WHERE %s)
   SELECT
     dc.total,    dc.processing, dc.done_,   dc.failed_,
     tc.pending,  tc.running,    tc.done_,   tc.failed_,
@@ -2373,7 +2378,12 @@ let stats_of ?workspace store =
     dw.queued,   dw.posted,     dw.flagged,
     sc.cnt,
     dc.removed_
-  FROM dc, tc, pc, dw, sc|} in
+  FROM dc, tc, pc, dw, sc|}
+    (within "id") (within "doc_id") (within "doc_id") (within "doc_id")
+    (match workspace with
+     | Some _ -> "EXISTS (SELECT 1 FROM json_each(s.source_doc_ids) j WHERE j.value IN mine)"
+     | None -> "1")
+  in
   let row s =
     { doc_total      = int_col s 0
     ; doc_processing = int_col s 1
@@ -2392,7 +2402,7 @@ let stats_of ?workspace store =
     ; docs_by_source = []
     }
   in
-  let args = [ (match workspace with Some w -> ws w | None -> Null) ] in
+  let args = [ (match workspace with Some w -> ws w | None -> Int 0) ] in
   let stats = Option.value ~default:empty_stats (query_one store sql ~args row) in
   { stats with docs_by_source = docs_by_source store }
 

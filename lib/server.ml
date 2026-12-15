@@ -26,12 +26,19 @@ let broadcast = Sse.broadcast
 let run_status_refresh ~env ~store ~status_cache ~broker =
   let clock = Eio.Stdenv.clock env in
   let query () = (Store.get_pipeline_status store, Store.get_stats store, Store.get_leaderboard store) in
+  (* recomputed only when something was written since: idle or paused, the
+     queries (a third of a second on a large library) don't run at all *)
+  let seen = ref (-1) in
   let refresh () =
-    let jobs, stats, leaderboard = Eio_unix.run_in_systhread query in
-    status_cache.jobs <- jobs;
-    status_cache.stats_data <- stats;
-    status_cache.leaderboard <- leaderboard;
-    broadcast broker {|{"type":"status"}|}
+    let version = Store.data_version store in
+    if version <> !seen then begin
+      let jobs, stats, leaderboard = Eio_unix.run_in_systhread query in
+      seen := version;
+      status_cache.jobs <- jobs;
+      status_cache.stats_data <- stats;
+      status_cache.leaderboard <- leaderboard;
+      broadcast broker {|{"type":"status"}|}
+    end
   in
   let rec loop () =
     (try refresh () with exn -> Printf.eprintf "status refresh: %s\n%!" (Printexc.to_string exn));
