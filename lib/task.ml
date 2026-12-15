@@ -81,6 +81,7 @@ module Name = struct
   let ocr_page      = kind_name (OcrPage { page_n = 0 })
   let compile_chunk = kind_name (CompileChunk { chunk_idx = 0 })
   let synthesize    = kind_name (Synthesize { poi_id = 0 })
+  let embed         = kind_name Embed
   let trial_compile = kind_name (TrialCompile { trial_id = 0; chunk_idx = 0 })
   let trial_post    = kind_name (TrialPost { trial_id = 0; point_id = 0 })
 end

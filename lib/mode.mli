@@ -18,6 +18,13 @@ type instructions = {
   synthesis : string;   (* how to write a synthesis across points *)
 }
 
+(* Where a synthesis takes its points from: the document of the point it
+   starts from, or the workspace's other documents (found by meaning). *)
+type synthesis_from = This_document | Other_documents
+
+val from_name    : synthesis_from -> string   (* as "synthesis_from" in the JSON *)
+val from_of_name : string -> synthesis_from option
+
 type t = {
   id           : string;   (* a slug: lower-case letters, digits, '-' *)
   name         : string;
@@ -25,11 +32,13 @@ type t = {
   author       : string;
   version      : string;   (* the mode's own, as its author numbers it *)
   instructions : instructions;
+  synthesis_from : synthesis_from;  (* format 1 modes: This_document *)
   fields       : Field.spec list;   (* what a point carries beyond its claim and tags *)
   reject       : string list;       (* phrases it won't have in a claim (as "reject_phrases") *)
 }
 
-(* The format this dwitter reads and writes, as "format" in the JSON. *)
+(* The format this dwitter writes, as "format" in the JSON; it reads this and
+   the older ones. *)
 val format : int
 
 val max_chars : int   (* per instruction *)

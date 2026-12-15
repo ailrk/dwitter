@@ -380,6 +380,25 @@ let meaning_tests = [
     Store.purge_workspace st other;
     check Alcotest.int "its vector went with it" 0 (vectors pc);
     check Alcotest.int "another workspace's stays" 1 (vectors pa)));
+
+  case "seeds: from its own doc, a doc of two points; from other docs, a point with a vector, another doc having some" (fun () -> with_store (fun st ->
+    let doc_in name =
+      let hash = DocHash name in
+      Store.insert_doc st ~workspace:default_workspace ~source:"x" { file_name = name; file_path = "/" ^ name; hash };
+      Option.get (Store.get_doc_id st ~workspace:default_workspace hash) in
+    let a = doc_in "a" and b = doc_in "b" in
+    let p doc n = Option.get (Store.insert_poi_merge st doc 0 (poi n)) in
+    let a1 = p a "a one" and a2 = p a "a two" and b1 = p b "b only" in
+    let seeds vectors = List.sort compare (List.map fst (Store.find_synthesis_seeds st default_workspace ~vectors ~limit:10)) in
+    check Alcotest.(list int) "own doc: a doc of one point has none" [ a1; a2 ] (seeds None);
+    check Alcotest.(list int) "other docs: no vectors yet" [] (seeds (Some "m"));
+    Store.set_poi_vectors st ~model:"m" [ (a1, [| 1.; 0. |]); (a2, [| 1.; 0. |]) ];
+    check Alcotest.(list int) "its own doc's points only: no other doc to look in" [] (seeds (Some "m"));
+    Store.set_poi_vectors st ~model:"m" [ (b1, [| 0.; 1. |]) ];
+    check Alcotest.(list int) "now all, each with another doc to look in" [ a1; a2; b1 ] (seeds (Some "m"));
+    check Alcotest.(list int) "another model: none" [] (seeds (Some "m2"));
+    Store.mark_pois_synthesized st [ a1 ];
+    check Alcotest.(list int) "one used is no seed" [ a2; b1 ] (seeds (Some "m"))));
 ]
 
 let store = [
@@ -848,6 +867,25 @@ let field_tests = [
 ]
 
 let mode_tests = [
+  case "a synthesis's source: format 1 reads as its own document; format 2 holds the choice; another value is refused" (fun () ->
+    let set k v kv = (k, v) :: List.remove_assoc k kv in
+    let edited edit = match Mode.to_json Mode.research with `Assoc kv -> `Assoc (edit kv) | j -> j in
+    let from_ json = Result.map (fun (m : Mode.t) -> m.synthesis_from) (Mode.of_json json) in
+    check Alcotest.bool "a built-in: its own document" true (Mode.research.synthesis_from = Mode.This_document);
+    check Alcotest.bool "written as format 2, with its source" true
+      (match Mode.to_json Mode.research with
+       | `Assoc kv -> List.assoc "format" kv = `Int 2 && List.assoc "synthesis_from" kv = `String "this_document"
+       | _ -> false);
+    let format_1 = edited (fun kv -> set "format" (`Int 1) (List.remove_assoc "synthesis_from" kv)) in
+    check Alcotest.bool "format 1, as it was stored: its own document" true (from_ format_1 = Ok Mode.This_document);
+    let elsewhere = edited (set "synthesis_from" (`String "other_documents")) in
+    check Alcotest.bool "other documents" true (from_ elsewhere = Ok Mode.Other_documents);
+    check Alcotest.bool "kept through JSON text" true
+      (Result.map (fun (m : Mode.t) -> m.synthesis_from)
+         (Mode.of_string (Yojson.Basic.to_string elsewhere)) = Ok Mode.Other_documents);
+    check Alcotest.bool "anywhere is no source" true (Result.is_error (from_ (edited (set "synthesis_from" (`String "anywhere")))));
+    check Alcotest.bool "nor a number" true (Result.is_error (from_ (edited (set "synthesis_from" (`Int 1))))));
+
   case "a mode as JSON: every built-in reads back as written; a bad one is refused, saying why" (fun () ->
     List.iter (fun (m : Mode.t) ->
       check Alcotest.bool (m.id ^ " round trip") true (Mode.of_json (Mode.to_json m) = Ok m))
@@ -1230,6 +1268,57 @@ let llm env ~port =
 (* --- The whole pipeline --- *)
 
 let pipeline env ~port = [
+  case "a synthesis from other documents: the seed and its nearest in the workspace's other docs, never its own" (fun () ->
+    let data_dir = temp_dir "dwitter-e2e" in
+    let cfg = test_cfg ~port ~data_dir in
+    let store = Store.open_db cfg.db_path in
+    ignore (Sqlite3.exec store.db "INSERT INTO workspaces (id, name, created_at) VALUES (2, 'Other', 0)");
+    let in_ws workspace name =
+      let hash = DocHash name in
+      Store.insert_doc store ~workspace ~source:"x" { file_name = name; file_path = "/nowhere/" ^ name; hash };
+      Store.save_doc_text store hash name (repeat 20 "Foxes jump far, and cats purr loudly. ");
+      Option.get (Store.get_doc_id store ~workspace hash) in
+    let a = in_ws default_workspace "a.txt" and b = in_ws default_workspace "b.txt" and z = in_ws (WorkspaceId 2) "z.txt" in
+    let p doc chunk fact = Option.get (Store.insert_poi_merge store doc chunk (poi fact)) in
+    let a1 = p a 0 "foxes jump high" and a2 = p a 1 "foxes jump higher" in
+    let b1 = p b 0 "foxes jump far" and b2 = p b 1 "cats purr loudly" in
+    let z1 = p z 0 "foxes jump far away" in
+    let elsewhere = { Mode.research with synthesis_from = Mode.Other_documents } in
+    Store.set_workspace_mode store default_workspace (Yojson.Basic.to_string (Mode.to_json elsewhere));
+    let ctl = { paused = ref false; commands = Eio.Stream.create 16;
+                llm_active_docs = ref []; llm_status = ref []; source_status = ref [] } in
+    let clock = Eio.Stdenv.clock env in
+    let rec wait n what f = if not (f ()) then
+        if n = 0 then Alcotest.fail ("timed out: " ^ what) else (Eio.Time.sleep clock 0.2; wait (n - 1) what f) in
+    check Alcotest.(list int) "its docs to embed: the workspace's, not another's" [ a; b ]
+      (Store.docs_without_vectors store default_workspace ~model:cfg.embed_model);
+    List.iter (fun d -> ignore (Store.insert_task store ~doc_id:d ~kind:Task.Embed)) [ a; b; z ];
+    check Alcotest.(list int) "an embed task waiting: not asked for twice" []
+      (Store.docs_without_vectors store default_workspace ~model:cfg.embed_model);
+    let sources () =
+      let r = ref [] in
+      ignore (Sqlite3.exec_not_null_no_headers store.db "SELECT source_pois FROM syntheses"
+        ~cb:(fun row -> r := (Yojson.Basic.from_string row.(0) |> Yojson.Basic.Util.(to_list) |> List.map Yojson.Basic.Util.to_int) :: !r));
+      !r in
+    (* the pipeline takes up the tasks stored when it starts: run it for the
+       embedding, then again for the synthesis *)
+    let running until =
+      Eio.Switch.run (fun sw ->
+        Eio.Fiber.first
+          (fun () -> Pipeline.watch ~env ~sw ~cfg ~store ~on_dweet:ignore ~on_synthesis:ignore ~sources:[] ~log_fn:ignore ctl)
+          until) in
+    running (fun () ->
+      wait 150 "the vectors" (fun () -> List.length (Store.workspace_vectors store default_workspace ~model:cfg.embed_model) = 4));
+    ignore (Store.insert_task store ~doc_id:a ~kind:(Task.Synthesize { poi_id = a1 }));
+    running (fun () ->
+      wait 150 "the synthesis" (fun () -> sources () <> []);
+      check Alcotest.(list (list int)) "the seed, then its nearest in the other doc; its own doc's other point and the other workspace's are left out"
+        [ [ a1; b1; b2 ] ] (sources ());
+      let docs = ref [] in
+      ignore (Sqlite3.exec_not_null_no_headers store.db "SELECT source_doc_ids FROM syntheses" ~cb:(fun r -> docs := r.(0) :: !docs));
+      check Alcotest.(list string) "from two docs" [ Printf.sprintf "[%d,%d]" a b ] !docs);
+    ignore (a2, z1));
+
   case "an embed task: vectors for the doc's points that lack one, none made twice" (fun () ->
     let data_dir = temp_dir "dwitter-e2e" in
     let cfg = test_cfg ~port ~data_dir in
@@ -1859,7 +1948,7 @@ let access_tests env ~port = [
       check Alcotest.int "cy may, once the pipeline runs (serve mode here)" 409 (start as_cy);
       ignore (Mode.start st (WorkspaceId 2) (Option.get (Mode.find st "litigation")));
       check Alcotest.bool "its mode" true
-        (Util.contains (get as_cy "/api/mode?workspace=2") {|"mode":{"format":1,"id":"litigation"|});
+        (Util.contains (get as_cy "/api/mode?workspace=2") {|"mode":{"format":2,"id":"litigation"|});
       check Alcotest.bool "the workspace list names it" true
         (Util.contains (get as_cy "/api/workspaces") {|"mode":{"id":"litigation","name":"Litigation"}|})));
 

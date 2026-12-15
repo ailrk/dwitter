@@ -251,7 +251,8 @@ val mark_poi_synthesized   : t -> int -> unit
 (* Vectors of points by an embedding model (Meaning) *)
 val set_poi_vectors        : t -> model:string -> (int * float array) list -> unit
 val pois_without_vector    : t -> doc_id:int -> model:string -> (int * poi) list
-val docs_without_vectors   : t -> workspace_id -> model:string -> int list
+val docs_without_vectors   : t -> workspace_id -> model:string -> int list   (* none with an embed task waiting *)
+val poi_vector             : t -> int -> model:string -> float array option
 val workspace_vectors      : t -> workspace_id -> model:string -> (int * int * float array) list   (* point, its doc, vector *)
 val mark_pois_synthesized  : t -> int list -> unit
 val max_synthesis_overlap  : t -> int list -> (int * int) option
@@ -265,7 +266,9 @@ val set_doc_lang           : t -> int -> string -> unit
 val get_doc_lang           : t -> int -> string
 
 (* --- Synthesis candidates --- *)
-val find_synthesis_seeds     : t -> limit:int -> (int * int) list
+(* A workspace's points ready for a synthesis, as (point, doc); [vectors]: the
+   embedding model of a synthesis from other documents. *)
+val find_synthesis_seeds     : t -> workspace_id -> vectors:string option -> limit:int -> (int * int) list
 val find_same_doc_companions : t -> int -> limit:int -> int list
 
 (* --- Syntheses --- *)

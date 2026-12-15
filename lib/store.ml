@@ -1510,14 +1510,20 @@ let pois_without_vector store ~doc_id ~model =
     ~args:[ Int doc_id; Text model ]
     (fun s -> (int_col s 0, poi_of_cols s 1))
 
-(* Docs of a workspace with points that have no vector for [model]. *)
+(* Docs of a workspace with points that have no vector for [model] and no
+   embed task already waiting. *)
 let docs_without_vectors store w ~model =
   query store
     {|SELECT DISTINCT d.id FROM docs d JOIN pois p ON p.doc_id = d.id
       WHERE d.workspace_id = ? AND d.status <> 'removed'
       AND NOT EXISTS (SELECT 1 FROM poi_vectors v WHERE v.poi_id = p.id AND v.model = ?)
+      AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.doc_id = d.id AND t.kind = ? AND t.status IN ('pending','running'))
       ORDER BY d.id|}
-    ~args:[ ws w; Text model ] (fun s -> int_col s 0)
+    ~args:[ ws w; Text model; Text Task.Name.embed ] (fun s -> int_col s 0)
+
+let poi_vector store poi_id ~model =
+  query_one store "SELECT vec FROM poi_vectors WHERE poi_id = ? AND model = ?" ~args:[ Int poi_id; Text model ]
+    (fun s -> Meaning.of_blob (Sqlite3.column_blob s 0))
 
 (* A workspace's points with a vector for [model]: (point, its doc, vector). *)
 let workspace_vectors store w ~model =
@@ -1531,24 +1537,38 @@ let workspace_vectors store w ~model =
 
 (* --- Synthesis candidates --- *)
 
-(* Return poi_id + doc_id pairs ready for synthesis:
-   unsynth'd, doc has >= 2 POIs, no pending/running task already queued.
+(* Return poi_id + doc_id pairs of a workspace ready for synthesis:
+   unsynth'd, no pending/running task already queued.  With [vectors]
+   (the embedding model), for a synthesis from other documents: the point
+   has a vector, and another doc of the workspace has points with one;
+   without, for a synthesis from the point's own doc: it has >= 2 POIs.
    Random order so each loop tick covers different seeds. *)
-let find_synthesis_seeds store ~limit =
+let find_synthesis_seeds store w ~vectors ~limit =
+  let condition, args =
+    match vectors with
+    | None -> ("(SELECT COUNT(*) FROM pois p2 WHERE p2.doc_id = p.doc_id) >= 2", [])
+    | Some model ->
+        ( {|EXISTS (SELECT 1 FROM poi_vectors v WHERE v.poi_id = p.id AND v.model = ?)
+           AND EXISTS (SELECT 1 FROM poi_vectors v2 JOIN pois p2 ON p2.id = v2.poi_id JOIN docs d2 ON d2.id = p2.doc_id
+                       WHERE d2.workspace_id = d.workspace_id AND d2.id <> d.id AND d2.status <> 'removed' AND v2.model = ?)|},
+          [ Text model; Text model ] )
+  in
   query store
-    {|SELECT p.id, d.id
-      FROM pois p JOIN docs d ON d.id = p.doc_id
-      WHERE p.synthesized_at IS NULL
-      AND d.status <> 'removed'
-      AND (SELECT COUNT(*) FROM pois p2 WHERE p2.doc_id = p.doc_id) >= 2
-      AND NOT EXISTS (
-        SELECT 1 FROM tasks t
-        WHERE t.kind = ?
-        AND t.status IN ('pending','running')
-        AND CAST(json_extract(t.payload, '$.poi_id') AS INTEGER) = p.id
-      )
-      ORDER BY RANDOM() LIMIT ?|}
-    ~args:[Text Task.Name.synthesize; Int limit] (fun s -> (int_col s 0, int_col s 1))
+    (Printf.sprintf
+       {|SELECT p.id, d.id
+         FROM pois p JOIN docs d ON d.id = p.doc_id
+         WHERE d.workspace_id = ? AND p.synthesized_at IS NULL
+         AND d.status <> 'removed'
+         AND %s
+         AND NOT EXISTS (
+           SELECT 1 FROM tasks t
+           WHERE t.kind = ?
+           AND t.status IN ('pending','running')
+           AND CAST(json_extract(t.payload, '$.poi_id') AS INTEGER) = p.id
+         )
+         ORDER BY RANDOM() LIMIT ?|}
+       condition)
+    ~args:([ ws w ] @ args @ [ Text Task.Name.synthesize; Int limit ]) (fun s -> (int_col s 0, int_col s 1))
 
 (* POIs of the same doc to synthesize with [poi_id]: ones not yet used in a
    synthesis first, then by distance in the doc. *)
@@ -1975,7 +1995,11 @@ let get_poi_chunk store poi_id =
   | None -> None
   | Some (poi, chunk_idx, name, doc_id, hash) ->
     Option.map (fun (text, _) ->
-      let chunk = Option.value ~default:text (List.nth_opt (Generate.chunk_text text) chunk_idx) in
+      let chunk =
+        match List.nth_opt (Generate.chunk_spans text) chunk_idx with
+        | Some span -> Generate.chunk_of text span
+        | None -> text
+      in
       (poi, chunk, name, doc_id))
       (doc_text_so_far store ~doc_id hash)
 

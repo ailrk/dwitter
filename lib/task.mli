@@ -46,6 +46,7 @@ module Name : sig
   val ocr_page      : string
   val compile_chunk : string
   val synthesize    : string
+  val embed         : string
   val trial_compile : string
   val trial_post    : string
 end

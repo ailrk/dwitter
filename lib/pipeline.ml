@@ -115,20 +115,23 @@ let use_slot (s : state) ~runner (slot : Types.llm_backend) ~doc_id f =
 
 (* --- Execute one task; enqueues children directly --- *)
 
-(* Get a triple: a doc's text so far; the chunks that can be compiled from it
-   (all of them once it is complete, the settled ones while a scan is still
-   being read) and whether it is complete.
+(* Get a triple: a doc's text so far; the spans of the chunks that can be
+   compiled from it (all of them once it is complete, the settled ones while a
+   scan is still being read) and whether it is complete.  Spans, not chunk
+   strings: a task wants one chunk ([Generate.chunk_of]) or a count, and
+   copying every chunk of a book to get there made each task allocate the
+   text twice over.
    Read per task, not cached: a read costs a few ms (largest is around MBs of
    text) against an LLM call of many seconds, and with the scheduler rotating
    over hundreds of docs a cache would hold every text in memory while rarely
    being hit. *)
-let doc_text_chunks (s : state) ~doc_id hash =
-  let with_chunks (text, complete) =
-    let chunks = if complete then Generate.chunk_text text else Generate.settled_chunks text in
-    (text, chunks, complete)
+let doc_text_spans (s : state) ~doc_id hash =
+  let with_spans (text, complete) =
+    let spans = if complete then Generate.chunk_spans text else Generate.settled_spans text in
+    (text, spans, complete)
   in
   Store.doc_text_so_far s.store ~doc_id hash
-  |> Option.map with_chunks
+  |> Option.map with_spans
 
 (* The source file isn't ready yet—it may be missing, still downloading, or
    renamed/modified. The watcher will handle this by re-fetching the file,
@@ -242,7 +245,7 @@ let enqueue_compile_kinds (s : state) (doc : doc) doc_id kinds =
 
 (* Compile tasks for the text's chunks, logged as found by [how]. *)
 let enqueue_compile (j : job) text how =
-  let chunks = Generate.chunk_text text in
+  let chunks = Generate.chunk_spans text in
   j.log "extract" (Printf.sprintf "%s — %s, %d chunks" how (fmt_size (String.length text)) (List.length chunks));
   enqueue_compile_kinds j.s j.doc j.doc_id (compile_kinds chunks)
 
@@ -337,13 +340,13 @@ let after_page (j : job) ~ocr_total =
     raise (Unusable_output reason)
   in
   let complete () =
-    let chunks = Generate.chunk_text text in
+    let chunks = Generate.chunk_spans text in
     Store.save_doc_text store j.doc.hash text "vision";
     j.log "ocr" (Printf.sprintf "complete — %s, %d chunks" (fmt_size (String.length text)) (List.length chunks));
     enqueue_chunks chunks
   in
   if read = ocr_total then (if readable then complete () else unreadable ())
-  else if readable then enqueue_chunks (Generate.settled_chunks text)
+  else if readable then enqueue_chunks (Generate.settled_spans text)
 
 let ocr_page (j : job) page_n =
   let ocr_total () = Store.count_kind_tasks j.s.store j.doc_id Task.Name.ocr_page in
@@ -355,17 +358,17 @@ let ocr_page (j : job) page_n =
 
 let compile (j : job) chunk_idx =
   let store = j.s.store in
-  let full_text, chunks, complete =
-    match doc_text_chunks j.s ~doc_id:j.doc_id j.doc.hash with
+  let full_text, spans, complete =
+    match doc_text_spans j.s ~doc_id:j.doc_id j.doc.hash with
     | Some found -> found
     | None -> failwith (Printf.sprintf "no text for doc %s" j.doc.file_name)
   in
-  let label = Printf.sprintf "chunk %d/%d%s" (chunk_idx + 1) (List.length chunks) (if complete then "" else " so far") in
+  let label = Printf.sprintf "chunk %d/%d%s" (chunk_idx + 1) (List.length spans) (if complete then "" else " so far") in
   j.log "compile" label;
   let chunk =
-    match List.nth_opt chunks chunk_idx with
-    | Some chunk -> chunk
-    | None -> failwith (Printf.sprintf "chunk %d out of range (have %d)" chunk_idx (List.length chunks))
+    match List.nth_opt spans chunk_idx with
+    | Some span -> Generate.chunk_of full_text span
+    | None -> failwith (Printf.sprintf "chunk %d out of range (have %d)" chunk_idx (List.length spans))
   in
   let m = mode j in
   let add_poi (p : poi) =
@@ -403,11 +406,29 @@ let generate (j : job) poi_id =
   j.log "generate" (Printf.sprintf "poi %d  \"%s\"" poi_id (Util.clip 50 poi.fact));
   j.with_llm run
 
-(* A synthesis of a POI with others of its doc's neighbours — unless one
-   already shares most of them. *)
-let synthesize (j : job) poi_id =
+(* The most points a synthesis takes besides its seed. *)
+let synthesis_companions = 6
+
+(* The points a synthesis of [poi_id] is made from, by where its mode takes
+   them from: the seed's neighbours in its own doc, or the points nearest to
+   it by meaning in the workspace's other docs (never another workspace's).
+   None: the seed has no vector yet. *)
+let synthesis_points (j : job) (m : Mode.t) poi_id =
   let store = j.s.store in
-  let all_ids = poi_id :: Store.find_same_doc_companions store poi_id ~limit:6 in
+  match m.synthesis_from with
+  | Mode.This_document -> Some (poi_id :: Store.find_same_doc_companions store poi_id ~limit:synthesis_companions)
+  | Mode.Other_documents ->
+      let model = j.cfg.embed_model in
+      let workspace = Option.get (Store.doc_workspace store j.doc_id) in
+      Store.poi_vector store poi_id ~model
+      |> Option.map (fun seed ->
+             let index = Meaning.index (Store.workspace_vectors store workspace ~model) in
+             poi_id :: Meaning.nearest index ~k:synthesis_companions ~keep:(fun _ doc -> doc <> j.doc_id) seed)
+
+(* A synthesis of the points [all_ids] (the seed first) — unless one already
+   shares most of them. *)
+let synthesize_points (j : job) poi_id all_ids =
+  let store = j.s.store in
   let synthesize_from sources =
     let source_ids = List.map (fun (id, _, _, _) -> id) sources in
     let docs = sources |> List.map (fun (_, _, _, doc) -> doc) |> List.sort_uniq compare in
@@ -448,6 +469,11 @@ let synthesize (j : job) poi_id =
            j.log "synthesize" (Printf.sprintf "poi %d — not enough source POIs (%d), skipping" poi_id (List.length sources))
        | sources -> synthesize_from sources)
 
+let synthesize (j : job) poi_id =
+  match synthesis_points j (mode j) poi_id with
+  | Some all_ids -> synthesize_points j poi_id all_ids
+  | None -> j.log "synthesize" (Printf.sprintf "poi %d — no vector yet, skipping" poi_id)
+
 (* Vectors for the doc's points that lack one for the embedding model. *)
 let embed_batch = 32
 
@@ -484,15 +510,15 @@ let trial_compile (j : job) ~trial ~chunk_idx =
   | None -> j.log "trial" (Printf.sprintf "trial %d is gone" trial)
   | Some m ->
       let store = j.s.store in
-      let full_text, chunks, _ =
-        match doc_text_chunks j.s ~doc_id:j.doc_id j.doc.hash with
+      let full_text, spans, _ =
+        match doc_text_spans j.s ~doc_id:j.doc_id j.doc.hash with
         | Some found -> found
         | None -> failwith (Printf.sprintf "no text for doc %s" j.doc.file_name)
       in
       let chunk =
-        match List.nth_opt chunks chunk_idx with
-        | Some chunk -> chunk
-        | None -> failwith (Printf.sprintf "chunk %d out of range (have %d)" chunk_idx (List.length chunks))
+        match List.nth_opt spans chunk_idx with
+        | Some span -> Generate.chunk_of full_text span
+        | None -> failwith (Printf.sprintf "chunk %d out of range (have %d)" chunk_idx (List.length spans))
       in
       let add (p : poi) =
         let point_id = Store.insert_trial_point store ~trial ~doc_id:j.doc_id ~chunk_idx p in
@@ -556,7 +582,7 @@ let execute ~env ~cfg (s : state) ~slot (task : Task.t) =
 
 (* Returns false when there is no text to re-pass over. *)
 let enqueue_repass (s : state) (doc : doc) doc_id =
-  match doc_text_chunks s ~doc_id doc.hash with
+  match doc_text_spans s ~doc_id doc.hash with
   | None ->
       false
   | Some (_, chunks, _) ->
@@ -870,17 +896,34 @@ let gc_loop (s : state) () =
    synthesis get one queued. *)
 let synth_interval = 300.0
 
-let synth_loop (s : state) () =
-  let queue_synthesis (poi_id, doc_id) =
-    Store.get_doc_by_id s.store doc_id
-    |> Option.iter (fun doc -> enqueue s.store s.queue doc doc_id (Task.Synthesize { poi_id }))
+let synth_loop ~(cfg : Types.config) (s : state) () =
+  let queue kind doc_id =
+    Store.get_doc_by_id s.store doc_id |> Option.iter (fun doc -> enqueue s.store s.queue doc doc_id kind)
   in
-  let seed () =
-    let seeds = Store.find_synthesis_seeds s.store ~limit:5 in
-    if seeds <> [] then
-      log ~log_fn:s.log_fn "(synthesis)" "synth-loop" (Printf.sprintf "enqueuing %d seeds" (List.length seeds));
-    List.iter queue_synthesis seeds
+  (* a workspace that takes its syntheses from other docs needs its points'
+     vectors first: its docs get an embed task, then its seeds are those
+     with a vector *)
+  let seed_workspace (w : Store.workspace) =
+    match Mode.of_workspace s.store w.ws_id with
+    | None -> ()
+    | Some m ->
+        let vectors =
+          match m.synthesis_from with
+          | Mode.This_document -> None
+          | Mode.Other_documents ->
+              let model = cfg.embed_model in
+              let docs = Store.docs_without_vectors s.store w.ws_id ~model in
+              if docs <> [] then
+                log ~log_fn:s.log_fn "(synthesis)" "synth-loop" (Printf.sprintf "%d docs to embed" (List.length docs));
+              List.iter (queue Task.Embed) docs;
+              Some model
+        in
+        let seeds = Store.find_synthesis_seeds s.store w.ws_id ~vectors ~limit:5 in
+        if seeds <> [] then
+          log ~log_fn:s.log_fn "(synthesis)" "synth-loop" (Printf.sprintf "enqueuing %d seeds" (List.length seeds));
+        List.iter (fun (poi_id, doc_id) -> queue (Task.Synthesize { poi_id }) doc_id) seeds
   in
+  let seed () = List.iter seed_workspace (Store.live_workspaces s.store) in
   let rec loop () =
     Eio.Time.sleep s.clock synth_interval;
     if not !(s.paused) then guarded s "(synthesis)" seed;
@@ -1019,7 +1062,7 @@ let start_workspace (a : admin) ~workspace mode =
   let read (doc_id, w, _, _) =
     w = workspace
     && (match Store.get_doc_by_id s.store doc_id with
-        | Some doc when Option.is_some (doc_text_chunks s ~doc_id doc.hash) ->
+        | Some doc when Option.is_some (doc_text_spans s ~doc_id doc.hash) ->
             Store.update_doc_status s.store doc_id Doc_status.Processing;
             enqueue_repass s doc doc_id
         | _ -> false)
@@ -1154,5 +1197,5 @@ let watch ~env ~sw ~cfg ~store ~on_dweet ~on_synthesis ~(sources : Source.t list
   let llm_runners = List.mapi (fun runner slot () -> llm_runner ~env ~sw ~cfg s ~runner slot) (llm_slots cfg) in
   let local_runners = List.init cfg.local_concurrency (fun _ () -> local_runner ~env ~sw ~cfg s) in
   let watching () = Watcher.run watcher ~clock:s.clock ~paused:ctl.paused in
-  [ watching; commander ~sw admin ctl; synth_loop s; gc_loop s ] @ llm_runners @ local_runners
+  [ watching; commander ~sw admin ctl; synth_loop ~cfg s; gc_loop s ] @ llm_runners @ local_runners
   |> Eio.Fiber.all

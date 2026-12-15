@@ -7,6 +7,12 @@ type instructions = {
   synthesis : string;
 }
 
+(* Where a synthesis takes its points from. *)
+type synthesis_from = This_document | Other_documents
+
+let from_name = function This_document -> "this_document" | Other_documents -> "other_documents"
+let from_of_name s = List.find_opt (fun f -> from_name f = s) [ This_document; Other_documents ]
+
 type t = {
   id           : string;
   name         : string;
@@ -14,15 +20,17 @@ type t = {
   author       : string;
   version      : string;
   instructions : instructions;
+  synthesis_from : synthesis_from;
   fields       : Field.spec list;
   reject       : string list;
 }
 
-let format = 1
+let format = 2
 let max_chars = 8000
 
 let mode ~id ~name ~about ~fields ?(reject = []) ~compile ~post ~synthesis () =
-  { id; name; about; author = "dwitter"; version = "1"; instructions = { compile; post; synthesis }; fields; reject }
+  { id; name; about; author = "dwitter"; version = "1"; instructions = { compile; post; synthesis };
+    synthesis_from = This_document; fields; reject }
 
 (* a field of a built-in mode *)
 let field ?(required = false) name label kind description = { Field.name; label; kind; description; required }
@@ -201,6 +209,7 @@ let to_json m =
           ; ("post", `String m.instructions.post)
           ; ("synthesis", `String m.instructions.synthesis)
           ] )
+    ; ("synthesis_from", `String (from_name m.synthesis_from))
     ; ("fields", `List (List.map Field.spec_to_json m.fields))
     ; ("reject_phrases", `List (List.map (fun p -> `String p) m.reject))
     ]
@@ -241,8 +250,8 @@ let of_json json =
   in
   let* () =
     match field json "format" with
-    | Some (`Int n) when n = format -> Ok ()
-    | Some (`Int n) -> Error (Printf.sprintf "format %d: this dwitter reads format %d" n format)
+    | Some (`Int n) when n >= 1 && n <= format -> Ok ()
+    | Some (`Int n) -> Error (Printf.sprintf "format %d: this dwitter reads formats 1 to %d" n format)
     | _ -> Error "not a mode: no format"
   in
   let* id = text json "id" in
@@ -255,13 +264,22 @@ let of_json json =
   let* compile = text ~max:max_chars ins "compile" in
   let* post = text ~max:max_chars ins "post" in
   let* synthesis = text ~max:max_chars ins "synthesis" in
+  (* format 1 had no source for a synthesis: its own document's *)
+  let* synthesis_from =
+    match field json "synthesis_from" with
+    | None | Some `Null -> Ok This_document
+    | Some (`String s) ->
+        from_of_name s
+        |> Option.to_result ~none:(Printf.sprintf "synthesis_from: %S is not this_document or other_documents" s)
+    | Some _ -> Error "synthesis_from must be a string"
+  in
   let* fields = fields_of_json (field json "fields") in
   let reject =
     match field json "reject_phrases" with
     | Some (`List ps) -> List.filter_map (function `String p when String.trim p <> "" -> Some (String.trim p) | _ -> None) ps
     | _ -> []
   in
-  Ok { id; name; about; author; version; instructions = { compile; post; synthesis }; fields; reject }
+  Ok { id; name; about; author; version; instructions = { compile; post; synthesis }; synthesis_from; fields; reject }
 
 (* --- The library and workspaces --- *)
 
