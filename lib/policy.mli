@@ -18,21 +18,27 @@ val workspaces_of : Store.t -> who option -> (workspace_id * Access.t) list   (*
    workspaces always saw). *)
 val home : who option -> workspace_id
 
-(* The admin panel: whoever manages accounts, or edits or runs a workspace. *)
+(* The admin panel: the owner, anyone holding a permission, or anyone who
+   edits or runs a workspace. *)
 val may_use_panel : Store.t -> who -> bool
 
+(* [w] holds [p]: the owner every one; a user those granted; a bot none. *)
+val holds : who -> Permission.t -> bool
+
 type action =
-  | Manage_accounts of Role.t     (* add, change, reset, delete accounts of this role *)
-  | Invite of Role.t * (workspace_id * Access.t) option   (* an account, and a membership *)
-  | Create_workspace              (* the owner, or anyone running one *)
-  | Run_workspace of workspace_id (* members, visibility, deleting, restoring, its audit log *)
+  | Manage_users                  (* accounts, invites, their permissions: Permission.Manage_users *)
+  | Reset_password                (* another account's password: the owner, as it makes one that account *)
+  | Invite of (workspace_id * Access.t) option   (* an account: Manage_users; into a workspace: its managers *)
+  | Create_workspace              (* Permission.Create_workspaces *)
+  | Save_mode                     (* into the library: a workspace's manager, or Create_workspaces *)
+  | Run_workspace of workspace_id (* members, visibility, deleting, restoring, its audit log: its managers *)
   | Hold_workspace                (* a legal hold: the owner *)
-  | Run_instance                  (* stats, logs, pausing, strategy, workspaces' weights, the whole audit log: the owner *)
+  | Run_instance                  (* stats, logs, pausing, workspaces' weights, the whole audit log: the owner *)
   | Open_document of workspace_id (* a source document itself: its members and the owner, never visitors of a public feed *)
 
 val check  : Store.t -> who -> action -> (unit, string) result
 val allows : Store.t -> who -> action -> bool
 
 (* Who runs a workspace [who] creates: its account, when that is a user's
-   (an owner runs every workspace anyway). *)
+   (the owner runs every workspace anyway). *)
 val creator_member : who -> int option

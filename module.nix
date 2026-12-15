@@ -87,8 +87,7 @@ in {
 
     sources = lib.mkOption {
       type        = lib.types.listOf lib.types.str;
-      default     = [ "dir:${cfg.dataDir}/_cache/docs" ];
-      defaultText = lib.literalExpression ''[ "dir:''${dataDir}/_cache/docs" ]'';
+      default     = [ ];   # each workspace's inbox is always watched
       example     = [ "dir:/srv/papers" "s3://papers/inbox?endpoint=https://example.r2.cloudflarestorage.com&region=auto" "rss:https://example.org/feed.xml" ];
       description = ''
         Document sources, each "<kind>:<target>" (see the README): dir:PATH,
@@ -122,7 +121,6 @@ in {
     systemd.tmpfiles.rules = [
       "d '${cfg.dataDir}'             0750 dwitter dwitter -"
       "d '${cfg.dataDir}/_cache'      0750 dwitter dwitter -"
-      "d '${cfg.dataDir}/_cache/docs' 0750 dwitter dwitter -"
       "d '${cfg.dataDir}/_cache/tmp'  0750 dwitter dwitter -"
     ];
 

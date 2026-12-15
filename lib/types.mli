@@ -90,15 +90,25 @@ module Boost : sig
   val to_string : t -> string
 end
 
-(* What an account may do across the instance: an owner anything; an
-   account manager accounts (users only), seeing no workspace; a user what
-   its memberships (Access) allow.  Accounts are managed downwards. *)
+(* An account is the owner, who may do everything, or a user, who may do
+   what it is granted: Permissions across the instance, and an Access to
+   each workspace it is a member of. *)
 module Role : sig
-  type t = Owner | Account_manager | User
-  val to_string        : t -> string
-  val of_string        : string -> t option
-  val manages_accounts : t -> bool        (* the Users tab *)
-  val may_manage       : t -> t -> bool   (* [may_manage actor role]: create, change, delete such accounts *)
+  type t = Owner | User
+  val to_string : t -> string
+  val of_string : string -> t option
+end
+
+(* What a user may be granted across the instance (the owner has both):
+   managing users (accounts, invites, these permissions; not passwords,
+   which are the owner's), and creating workspaces (managing those). *)
+module Permission : sig
+  type t = Manage_users | Create_workspaces
+  val all            : t list
+  val to_string      : t -> string
+  val of_string      : string -> t option
+  val list_to_string : t list -> string   (* stored: comma-separated, in [all]'s order *)
+  val list_of_string : string -> t list
 end
 
 (* Who reads a workspace besides its members: nobody (private), every
@@ -123,16 +133,16 @@ type reach =
   | Everywhere                        (* an owner: manages every workspace *)
   | Memberships of int                (* a user: its account's memberships *)
   | Only of (workspace_id * Access.t) (* a bot: its token's workspace *)
-  | Nowhere                           (* an account manager *)
 
 (* Who a request is from.  [account]: the stored account; None for the
    built-in owner of --owner-password and for a bot's API token, which are
    stored nowhere. *)
 type who = {
-  account : int option;
-  name    : string;
-  role    : Role.t;
-  reach   : reach;
+  account     : int option;
+  name        : string;
+  role        : Role.t;
+  permissions : Permission.t list;   (* a user's; the owner's are all *)
+  reach       : reach;
 }
 
 (* Admin actions, sent by the server and handled by the pipeline as soon as

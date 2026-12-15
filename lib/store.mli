@@ -124,6 +124,7 @@ type user = {
   user_id      : int;
   user_name    : string;
   user_role    : Role.t;
+  user_permissions : Permission.t list;
   user_created : float;
 }
 
@@ -134,7 +135,7 @@ val get_user           : t -> int -> user option
 val user_login         : t -> string -> (user * string) option   (* by name, any case: with its hash *)
 val user_password_hash : t -> int -> string option
 val add_user           : t -> name:string -> role:Role.t -> password_hash:string -> int option  (* None: name taken *)
-val set_user_role      : t -> int -> Role.t -> unit
+val set_user_permissions : t -> int -> Permission.t list -> unit
 val set_user_password  : t -> int -> string -> unit
 val delete_user        : t -> int -> unit
 
@@ -165,14 +166,13 @@ val members           : t -> workspace:workspace_id -> (user * Access.t) list   
 
 type invite = {
   invite_id         : int;
-  invite_role       : Role.t;
   invite_membership : (workspace_id * Access.t) option;   (* given with the account *)
   invite_created    : float;
   invite_expires    : float;
 }
 
 val add_invite    :
-  t -> token_hash:string -> role:Role.t -> ?membership:workspace_id * Access.t -> expires_at:float -> unit -> unit
+  t -> token_hash:string -> ?membership:workspace_id * Access.t -> expires_at:float -> unit -> unit
   (* clears expired ones *)
 val list_invites  : t -> invite list                       (* unexpired, newest first *)
 val get_invite    : t -> int -> invite option

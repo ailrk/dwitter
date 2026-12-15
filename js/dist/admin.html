@@ -1262,7 +1262,7 @@ body.in-sub .view-sub { margin-top: 0; font-size: 13.5px; color: var(--muted); }
 /* the feed inside the panel: its bar and its column on the panel's column */
 #view-feed .page { max-width: var(--col); padding: 0 var(--gutter) 80px; }
 #view-feed .filter-bar { padding-left: 0; padding-right: 0; }
-#view-feed .feed-ws { margin: 14px 0 6px; }
+#view-feed .feed-ws { margin: 0; font-size: 12.5px; padding-top: 4px; padding-bottom: 4px; }
 .random-btn, .random-btn:hover, .random-btn.active { color: var(--muted); border-color: var(--line-ctrl); }
 .random-btn:hover, .random-btn.active { background: var(--paper-2); color: var(--ink); }
 .more-btn.danger { color: var(--muted); border-color: var(--line-ctrl); }
@@ -1282,7 +1282,7 @@ body.in-sub .view-sub { margin-top: 0; font-size: 13.5px; color: var(--muted); }
 
 /* the feed: a reading column on the panel's left edge; a post's hover
    reaches into the gutter so its text lines up with everything above */
-#view-feed .filter-bar, #view-feed .feed-ws, #view-feed #list, #view-feed #random-spotlight,
+#view-feed .filter-bar, #view-feed #list, #view-feed #random-spotlight,
 #view-feed .new-banner, #view-feed .sentinel, #view-feed .empty { max-width: 720px; }
 #view-feed #list .dweet, #view-feed #random-spotlight .dweet { margin-left: calc(-1 * var(--gutter)); margin-right: calc(-1 * var(--gutter)); }
 
@@ -1299,6 +1299,24 @@ body.in-sub .view-sub { margin-top: 0; font-size: 13.5px; color: var(--muted); }
 
 a.src-btn { text-decoration: none; }
 #sources-list { padding-top: 6px; }
+
+/* Users: what each permission allows, as a table one reads once */
+.perm-table { display: flex; flex-direction: column; gap: 0; padding: 6px 18px; }
+.perm-row { display: grid; grid-template-columns: 170px 1fr; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--line-soft); }
+.perm-row:last-child { border-bottom: 0; }
+.perm-name { font: 600 13.5px var(--sans); color: var(--ink); }
+.perm-what { font: 13.5px/1.45 var(--sans); color: var(--ink-2); }
+.perm-sep { font: 12.5px var(--sans); color: var(--faint); padding: 12px 0 2px; border-bottom: 1px solid var(--line-soft); }
+.perm-check { font-size: 13px; white-space: nowrap; }
+.perm-check.fixed { color: var(--faint); }
+.perm-line { font: 13px var(--sans); color: var(--faint); margin: -4px 0 10px; }
+.lab-pick-tools { display: flex; gap: 6px; align-items: center; flex: 0 1 auto; }
+.lab-pick-tools .src-input { flex: 0 1 220px; }
+@media (max-width: 720px) {
+  .perm-row { grid-template-columns: 1fr; gap: 2px; }
+  .lab-pick-tools { flex: 1 1 100%; }
+  .lab-pick-tools .src-input { flex: 1 1 auto; }
+}
 </style>
 </head>
 <body>
@@ -1329,8 +1347,8 @@ a.src-btn { text-decoration: none; }
 
 <div id="view-feed">
   <div class="page">
-    <div class="feed-ws"><select id="feed-ws-select" class="ws-select" onchange="go('feed/' + this.value)" aria-label="Workspace"></select></div>
     <div class="filter-bar">
+      <select id="feed-ws-select" class="ws-select feed-ws" onchange="go('feed/' + this.value)" aria-label="Workspace"></select>
       <div class="filter-search-wrap">
         <input id="filter-search-input" class="filter-search-input" type="search"
                placeholder="Search titles & tags…"
@@ -1512,7 +1530,18 @@ a.src-btn { text-decoration: none; }
     <div class="view-head">
       <div>
         <div class="view-title">Users</div>
-        <div class="view-sub">Accounts across the instance, and invite links waiting to be used</div>
+        <div class="view-sub">Who has an account, and what each may do</div>
+      </div>
+    </div>
+    <div class="block">
+      <div class="card perm-table">
+        <div class="perm-row"><div class="perm-name">Owner</div><div class="perm-what">Everything, including Admin and setting anyone's password. There is one.</div></div>
+        <div class="perm-row"><div class="perm-name">Manage users</div><div class="perm-what">Add, invite and remove users, and give or take these two permissions; never their own, nor the owner's.</div></div>
+        <div class="perm-row"><div class="perm-name">Create workspaces</div><div class="perm-what">Make new workspaces, and manage the ones they make.</div></div>
+        <div class="perm-sep">In a workspace, each member is one of these, set in its Settings by its managers:</div>
+        <div class="perm-row"><div class="perm-name">Reader</div><div class="perm-what">Reads its feed and opens its documents.</div></div>
+        <div class="perm-row"><div class="perm-name">Editor</div><div class="perm-what">Also adds documents and flags posts.</div></div>
+        <div class="perm-row"><div class="perm-name">Manager</div><div class="perm-what">Also runs its pipeline, mode and lab, members and settings.</div></div>
       </div>
     </div>
     <div class="block">
@@ -1531,20 +1560,14 @@ a.src-btn { text-decoration: none; }
       <div class="card">
         <div class="form-grid">
           <div class="form-field">
-            <label for="invite-role">Account role</label>
-            <select id="invite-role" class="src-input" title="Their role across this instance"></select>
+            <label for="invite-ws">Into a workspace (optional)</label>
+            <select id="invite-ws" class="src-input" onchange="inviteWsChanged()"></select>
             <div class="field-hint"></div>
           </div>
           <div class="form-field">
-            <label for="invite-ws">Workspace (optional)</label>
-            <select id="invite-ws" class="src-input" title="A workspace they join, optional"
-                    onchange="inviteWsChanged()"></select>
-            <div class="field-hint"></div>
-          </div>
-          <div class="form-field">
-            <label for="invite-access">Workspace access</label>
-            <select id="invite-access" class="src-input" disabled title="What they may do in it">
-              <option>reader</option><option>editor</option><option>manager</option>
+            <label for="invite-access">As</label>
+            <select id="invite-access" class="src-input" disabled>
+              <option value="reader">Reader</option><option value="editor">Editor</option><option value="manager">Manager</option>
             </select>
             <div class="field-hint"></div>
           </div>
@@ -1557,7 +1580,7 @@ a.src-btn { text-decoration: none; }
           <input id="invite-link" class="src-input" readonly onclick="this.select()">
           <button class="src-btn" onclick="copyInvite()">Copy</button>
         </div>
-        <div class="view-sub" style="margin-top:10px">A link works once, for a week. The person chooses their own name and password.</div>
+        <div class="view-sub" style="margin-top:10px">A link works once, for a week. The person chooses their own name and password; they start with no permission.</div>
       </div>
     </div>
     <div class="block">
@@ -1566,10 +1589,6 @@ a.src-btn { text-decoration: none; }
         <div class="form-field">
           <label for="nu-name">Name</label>
           <input id="nu-name" class="src-input" placeholder="name" maxlength="32" required autocomplete="off">
-        </div>
-        <div class="form-field">
-          <label for="nu-role">Role</label>
-          <select id="nu-role" class="src-input"></select>
         </div>
         <div class="form-field">
           <label for="nu-pw">Temporary password</label>
@@ -1768,8 +1787,8 @@ function applyAccess() {
   cls.toggle('can-edit', a >= 2);
   cls.toggle('can-manage', a >= 3);
   cls.toggle('is-owner', me.role === 'owner');
-  cls.toggle('manages-accounts', me.manages_accounts);
-  cls.toggle('can-create', me.granted.length > 0);   // the owner, or a manager
+  cls.toggle('manages-accounts', me.manages_users);
+  cls.toggle('can-create', me.creates_workspaces);
   const pill = document.getElementById('ws-access-pill');
   // who one is here: the owner is that everywhere, else one's access to
   // the workspace shown
@@ -1844,7 +1863,7 @@ let routed = false, routing = false, routeAgain = false;
 function routeAllowed() {
   if (currentView === 'feed') return canRead();
   if (currentView === 'workspaces') return true;
-  if (currentView === 'users') return !!me.manages_accounts;
+  if (currentView === 'users') return me.manages_users;
   if (currentView.startsWith('admin')) return me.role === 'owner';
   return mayOpen(currentView);
 }
@@ -1887,7 +1906,7 @@ async function renderRoute() {
   routing = true;
   try {
     let r = parseRoute(), rewritten = null;
-    if (r.top === 'users' && !me.manages_accounts) { r = { top: 'feed' }; rewritten = 'feed'; }
+    if (r.top === 'users' && !me.manages_users) { r = { top: 'feed' }; rewritten = 'feed'; }
     if (r.top === 'admin' && me.role !== 'owner') { r = { top: 'feed' }; rewritten = 'feed'; }
     if (r.top === 'feed' && !r.ws && !me.workspaces.some(w => w.id === workspace)) { r = { top: 'workspaces' }; rewritten = 'workspaces'; }
     if ((r.top === 'workspaces' || r.top === 'feed') && r.ws && !me.workspaces.some(w => w.id === r.ws)) {
@@ -2428,28 +2447,17 @@ async function postJSON(url, body) {
   return data;
 }
 
-// The roles this admin may give (from the server: an owner any, an admin
-// only reader) — plus [role] itself, shown on accounts they can't change.
-const label = r => r.replace('_', ' ');   // "account_manager" -> "account manager"
+// The two permissions a user may be granted (the owner has both).
+const PERMISSIONS = [['manage_users', 'Manage users'], ['create_workspaces', 'Create workspaces']];
+const ACCESS_NAMES = { reader: 'Reader', editor: 'Editor', manager: 'Manager' };
 
-// a role picker for an account one may manage: its role is one of [grantable]
-function roleSelect(role, grantable, onchange) {
-  return `<select class="src-input user-role" onchange="${onchange}">` +
-    grantable.map(r => `<option value="${r}"${r === role ? ' selected' : ''}>${label(r)}</option>`).join('') +
-    '</select>';
-}
-
-function roleOptions(id, roles) {
-  const sel = document.getElementById(id), keep = sel.value;
-  sel.innerHTML = roles.map(r => `<option value="${r}">${label(r)}</option>`).join('');
-  if (roles.includes(keep)) sel.value = keep;
-}
-
-// Who is using the panel: their role, and the workspaces they may grant
-// membership of (the ones they manage; all of them for the owner).
+// Who is using the panel: what they may do, and the workspaces they manage
+// (all of them for the owner): those they may invite someone into.
 async function loadMe() {
   me = await fetch('/api/me').then(r => r.json());
-  me.granted = me.workspaces.filter(w => w.access === 'manager');
+  me.manages_users = me.permissions.includes('manage_users');
+  me.creates_workspaces = me.permissions.includes('create_workspaces');
+  me.managed = me.workspaces.filter(w => w.access === 'manager');
   return me;
 }
 
@@ -2498,14 +2506,10 @@ async function loadUsers() {
   let data;
   try { [data] = await Promise.all([fetch('/api/users').then(r => r.json()), loadMe()]); } catch { return; }
   usersData = data;
-  roleOptions('nu-role', data.grantable);
-  // an invite makes a user (or, from those who manage accounts, an account
-  // manager); into a workspace, always a user
-  roleOptions('invite-role', [...new Set(['user', ...data.grantable])].filter(r => r !== 'owner'));
   const wsSel = document.getElementById('invite-ws'), keep = wsSel.value;
-  wsSel.innerHTML = '<option value="">no workspace</option>' +
-    me.granted.map(w => `<option value="${w.id}">${esc(w.name)}</option>`).join('');
-  wsSel.value = me.granted.some(w => String(w.id) === keep) ? keep : '';
+  wsSel.innerHTML = '<option value="">none: an account only</option>' +
+    me.managed.map(w => `<option value="${w.id}">${esc(w.name)}</option>`).join('');
+  wsSel.value = me.managed.some(w => String(w.id) === keep) ? keep : '';
   inviteWsChanged();
   renderUsers();
   renderInvites();
@@ -2515,24 +2519,28 @@ async function loadUsers() {
 const isMe = u => me.fixed_password ? !!u.builtin : (!u.builtin && u.name === me.name);
 
 function userRow(u) {
+  const owner = u.builtin || u.role === 'owner';
   const you = isMe(u) ? ' <span class="badge info">you</span>' : '';
-  const sub = u.builtin
-    ? 'owner · password set by --owner-password'
-    : `${label(u.role)} · since ${shortDate(u.created_at)}`;
-  const actions = u.builtin ? '<span class="badge">built-in</span>'
-    : u.manageable ? `
-        ${roleSelect(u.role, usersData.grantable, `setRole(${u.id}, this)`)}
-        <button class="src-btn" onclick="resetPassword(${u.id}, ${esc(JSON.stringify(u.name))})">Set password</button>
-        <button class="src-btn danger" onclick="deleteUser(${u.id}, ${esc(JSON.stringify(u.name))})">Delete</button>`
-    : `<span class="badge">${esc(label(u.role))}</span>`;
+  const member = owner ? 'every workspace'
+    : u.workspaces.length ? u.workspaces.map(w => `${esc(w.name)} · ${ACCESS_NAMES[w.access]}`).join(', ') : 'no workspace yet';
+  const sub = u.builtin ? 'password set by --owner-password' : `since ${shortDate(u.created_at)} · ${member}`;
+  const perms = owner ? '<span class="badge ink">Owner</span>'
+    : PERMISSIONS.map(([k, l]) => `
+        <label class="check perm-check${u.changeable ? '' : ' fixed'}">
+          <input type="checkbox"${u.permissions.includes(k) ? ' checked' : ''}${u.changeable ? '' : ' disabled'}
+                 onchange="setPermission(${u.id}, '${k}', this.checked)"> ${l}</label>`).join('');
+  const actions = owner ? '' : [
+    usersData.resets_passwords ? `<button class="src-btn" onclick="resetPassword(${u.id}, ${esc(JSON.stringify(u.name))})">Set password</button>` : '',
+    u.changeable ? `<button class="src-btn danger" onclick="deleteUser(${u.id}, ${esc(JSON.stringify(u.name))})">Delete</button>` : '',
+  ].join('');
   return `
     <div class="row">
       <span class="avatar">${esc(initial(u.name))}</span>
       <div class="row-main">
         <div class="row-title">${esc(u.name)}${you}</div>
-        <div class="row-sub">${esc(sub)}</div>
+        <div class="row-sub">${sub}</div>
       </div>
-      <div class="row-actions">${actions}</div>
+      <div class="row-actions">${perms}${actions}</div>
     </div>`;
 }
 
@@ -2540,22 +2548,19 @@ function renderUsers() {
   if (!usersData) return;
   const q = document.getElementById('users-filter').value.trim().toLowerCase();
   const builtin = usersData.owner_password_account ? [{ builtin: true, name: 'owner', role: 'owner' }] : [];
-  const matches = u => !q || u.name.toLowerCase().includes(q) || label(u.role).includes(q);
-  const rows = [...builtin, ...usersData.users].filter(matches);
+  const rows = [...builtin, ...usersData.users].filter(u => !q || u.name.toLowerCase().includes(q));
   document.getElementById('users-list').innerHTML = rows.length
     ? rows.map(userRow).join('')
     : `<div class="row-empty">${q ? 'No account matches.' : 'No accounts yet.'}</div>`;
 }
 
 function inviteRow(i) {
-  const what = i.workspace
-    ? `${i.access} of ${wsName(i.workspace)}`
-    : `${label(i.role)} account`;
+  const what = i.workspace ? `Into ${wsName(i.workspace)} as ${ACCESS_NAMES[i.access]}` : 'An account';
   return `
     <div class="row">
       <span class="avatar">✉</span>
       <div class="row-main">
-        <div class="row-title">${esc(what.charAt(0).toUpperCase() + what.slice(1))}</div>
+        <div class="row-title">${esc(what)}</div>
         <div class="row-sub">created ${esc(reltime(i.created_at))} · expires ${esc(shortDate(i.expires_at))}</div>
       </div>
       <div class="row-actions"><button class="src-btn danger" onclick="deleteInvite(${i.id})">Revoke</button></div>
@@ -2583,7 +2588,13 @@ async function act(fn, done) {
   }
 }
 
-const setRole = (id, sel) => act(() => postJSON('/api/users/role', { id, role: sel.value }), 'Role changed');
+// One permission given or taken: the user's whole set is sent.
+function setPermission(id, permission, on) {
+  const u = usersData.users.find(x => x.id === id);
+  const set = new Set(u.permissions);
+  if (on) set.add(permission); else set.delete(permission);
+  act(() => postJSON('/api/users/permissions', { id, permissions: [...set].join(',') }), 'Permissions changed');
+}
 const deleteInvite = id => act(() => postJSON('/api/invites/delete', { id }), 'Invite revoked');
 
 async function resetPassword(id, name) {
@@ -2614,24 +2625,19 @@ async function addUser(e) {
   const name = document.getElementById('nu-name'), pw = document.getElementById('nu-pw');
   const who = name.value.trim();
   const added = await act(
-    () => postJSON('/api/users/add', { name: who, role: document.getElementById('nu-role').value, password: pw.value }),
+    () => postJSON('/api/users/add', { name: who, password: pw.value }),
     `Added ${who}: give them the password; they can change it on their profile`);
   if (added) name.value = pw.value = '';
 }
 
-// Into a workspace, an invite makes a user: the role is fixed, the access chosen.
+// Into a workspace, the access is chosen; otherwise it is an account only.
 function inviteWsChanged() {
-  const ws = document.getElementById('invite-ws').value, role = document.getElementById('invite-role');
-  if (ws) role.value = 'user';
-  setOff(role, ws ? 'into a workspace, always a user' : null);
-  setOff(document.getElementById('invite-access'), ws ? null : 'choose a workspace first');
+  setOff(document.getElementById('invite-access'), document.getElementById('invite-ws').value ? null : 'choose a workspace first');
 }
 
 async function createInvite() {
   const ws = document.getElementById('invite-ws').value;
-  const body = ws
-    ? { role: 'user', workspace: Number(ws), access: document.getElementById('invite-access').value }
-    : { role: document.getElementById('invite-role').value };
+  const body = ws ? { workspace: Number(ws), access: document.getElementById('invite-access').value } : {};
   const made = await act(async () => {
     const { link } = await postJSON('/api/invites', body);
     document.getElementById('invite-link').value = location.origin + link;
@@ -2688,7 +2694,7 @@ async function loadSettings() {
   document.getElementById('settings-sub').textContent = `Who reads ${w.name}, and who works in it`;
   const owner = me.role === 'owner';
   const actions = [
-    me.granted.length ? `<button class="src-btn" onclick="cloneWorkspace(${w.id})">New workspace from this one…</button>` : '',
+    me.creates_workspaces ? `<button class="src-btn" onclick="cloneWorkspace(${w.id})">New workspace from this one…</button>` : '',
     owner && !w.default ? `<button class="src-btn" onclick="workspaceAction('hold', ${w.id}, ${!w.legal_hold})">${w.legal_hold ? 'Release legal hold' : 'Place legal hold'}</button>` : '',
     !w.default ? (w.legal_hold
       ? '<button class="src-btn" disabled title="Release the legal hold first">Delete workspace</button>'
@@ -2706,6 +2712,7 @@ async function loadSettings() {
     </div>
     <div class="block">
       <div class="block-head"><div class="stats-heading">Members</div></div>
+      <div class="perm-line">Reader: reads its feed and documents · Editor: also adds documents and flags posts · Manager: also runs it</div>
       <div id="members-${w.id}" class="members card"></div>
     </div>
     ${actions ? `<div class="block"><div class="block-head"><div class="stats-heading">This workspace</div></div>
@@ -3110,7 +3117,7 @@ function renderLab() {
         </div>
         <div class="lab-draft-actions">
           <button class="src-btn" onclick="toggleLabEditor()">${labEdit ? 'Close the editor' : 'Edit'}</button>
-          <button id="lab-to-library" class="src-btn" onclick="saveDraftToLibrary()" title="Keep it for other workspaces, or to share">Save to library</button>
+          <button id="lab-to-library" class="src-btn" onclick="saveDraftToLibrary()" title="Add this draft to the list of modes below: to start other workspaces with it, or export it">Save as a mode</button>
           <button id="lab-start" class="src-btn primary" onclick="startFromDraft()">Start with this draft</button>
         </div>
       </div>
@@ -3119,7 +3126,11 @@ function renderLab() {
     <div class="card lab-try">
       <div class="lab-try-head">
         <div class="stats-heading">Try it</div>
-        <input id="lab-doc-filter" class="src-input" type="search" placeholder="Filter documents…" aria-label="Filter documents" oninput="renderLabDocs()">
+        <div class="lab-pick-tools">
+          <input id="lab-doc-filter" class="src-input" type="search" placeholder="Filter documents…" aria-label="Filter documents" oninput="renderLabDocs()">
+          <button class="src-btn" onclick="pickAllLabDocs(true)">Select all</button>
+          <button class="src-btn" onclick="pickAllLabDocs(false)">Clear</button>
+        </div>
       </div>
       <div id="lab-docs" class="lab-docs"></div>
       <div class="lab-try-actions">
@@ -3331,6 +3342,16 @@ function renderLabDocs() {
     || `${n} document${n === 1 ? '' : 's'} chosen${labData.instance_paused ? ' · the pipeline is paused: a trial waits until the owner resumes it' : labData.paused ? ' · the workspace is paused: a trial waits until it resumes' : ''}`;
 }
 
+// Every document shown (the filter's), up to what a trial may take.
+function pickAllLabDocs(on) {
+  const q = (document.getElementById('lab-doc-filter')?.value || '').trim().toLowerCase();
+  const shown = labData.docs.filter(d => !q || d.name.toLowerCase().includes(q));
+  if (!on) shown.forEach(d => labPicked.delete(d.id));
+  else for (const d of shown) { if (labPicked.size >= labData.max_docs) break; labPicked.add(d.id); }
+  if (on && shown.some(d => !labPicked.has(d.id))) toast(`A trial takes at most ${labData.max_docs} documents: the first ${labData.max_docs} are chosen`, 'ok');
+  renderLabDocs();
+}
+
 function pickLabDoc(id, on) {
   if (on) labPicked.add(id); else labPicked.delete(id);
   renderLabDocs();
@@ -3501,7 +3522,7 @@ function exportMode(id) {
 async function saveToLibrary(mode, what) {
   try {
     await postJSON('/api/modes', { mode });
-    toast(`${what} is in the library as "${mode.name}"`, 'ok');
+    toast(`${what} is saved as the mode "${mode.name}": it is in the list of modes`, 'ok');
     loadMode();
     return true;
   } catch (e) { toast(e.message || "Couldn't save it", 'error'); return false; }

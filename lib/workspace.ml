@@ -67,15 +67,14 @@ let if_live store id change =
 let set_visibility store id v =
   if_live store id (fun () -> Store.set_visibility store id v)
 
-(* Members are users: an owner reaches every workspace already, an account
-   manager none. *)
+(* Members are users: the owner reaches every workspace already. *)
 let set_member store id ~user access =
   let* _ = live store id in
   match Store.get_user store user with
   | None ->
       Error "no such user"
-  | Some u when u.user_role <> Role.User ->
-      Error "only users are members: an owner sees every workspace, an account manager none"
+  | Some u when u.user_role = Role.Owner ->
+      Error "the owner is in every workspace already"
   | Some _ ->
       Ok (Store.set_membership store ~workspace:id ~user access)
 

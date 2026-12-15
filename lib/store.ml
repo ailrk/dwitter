@@ -111,9 +111,10 @@ let schema = {|
   CREATE TABLE IF NOT EXISTS users (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     name          TEXT    NOT NULL UNIQUE COLLATE NOCASE,
-    role          TEXT    NOT NULL CHECK (role IN ('owner', 'account_manager', 'user')),
+    role          TEXT    NOT NULL CHECK (role IN ('owner', 'user')),
     password_hash TEXT    NOT NULL,
-    created_at    REAL    NOT NULL
+    created_at    REAL    NOT NULL,
+    permissions   TEXT    NOT NULL DEFAULT ''   -- a user's (Permission), comma-separated
   );
   -- What a user may do in a workspace (an owner may do anything anywhere).
   CREATE TABLE IF NOT EXISTS memberships (
@@ -824,21 +825,23 @@ let set_workspace_mode store w doc =
    Only storage: the rules (names, passwords, keeping an admin) are Auth's. *)
 
 type user = {
-  user_id      : int;
-  user_name    : string;
-  user_role    : Role.t;
-  user_created : float;
+  user_id          : int;
+  user_name        : string;
+  user_role        : Role.t;
+  user_permissions : Permission.t list;
+  user_created     : float;
 }
 
 let role_col s i = Option.value ~default:Role.User (Role.of_string (text_col s i))
 let access_col s i = Option.value ~default:Access.Reader (Access.of_string (text_col s i))
 
-let user_cols = "id, name, role, created_at"
+let user_cols = "id, name, role, created_at, permissions"
 let user_of s =
-  { user_id      = int_col s 0
-  ; user_name    = text_col s 1
-  ; user_role    = role_col s 2
-  ; user_created = float_col s 3
+  { user_id          = int_col s 0
+  ; user_name        = text_col s 1
+  ; user_role        = role_col s 2
+  ; user_created     = float_col s 3
+  ; user_permissions = Permission.list_of_string (text_col s 4)
   }
 
 let list_users store =
@@ -851,7 +854,7 @@ let get_user store id =
 (* A user and their password hash, by name (any case). *)
 let user_login store name =
   query_one store ("SELECT " ^ user_cols ^ ", password_hash FROM users WHERE name = ?")
-    ~args:[Text name] (fun s -> (user_of s, text_col s 4))
+    ~args:[Text name] (fun s -> (user_of s, text_col s 5))
 
 let user_password_hash store id =
   query_one store "SELECT password_hash FROM users WHERE id = ?" ~args:[Int id] (fun s -> text_col s 0)
@@ -865,8 +868,8 @@ let add_user store ~name ~role ~password_hash =
     Some (last_id store)
   end
 
-let set_user_role store id role =
-  exec store "UPDATE users SET role = ? WHERE id = ?" ~args:[Text (Role.to_string role); Int id]
+let set_user_permissions store id permissions =
+  exec store "UPDATE users SET permissions = ? WHERE id = ?" ~args:[Text (Permission.list_to_string permissions); Int id]
 let set_user_password store id password_hash =
   exec store "UPDATE users SET password_hash = ? WHERE id = ?" ~args:[Text password_hash; Int id]
 let delete_user store id =
@@ -972,7 +975,6 @@ let members store ~workspace =
 
 type invite = {
   invite_id         : int;
-  invite_role       : Role.t;
   invite_membership : (workspace_id * Access.t) option;   (* given with the account *)
   invite_created    : float;
   invite_expires    : float;
@@ -982,14 +984,13 @@ let invite_cols = "id, role, workspace_id, access, created_at, expires_at"
 
 let invite_of s =
   { invite_id         = int_col s 0
-  ; invite_role       = role_col s 1
   ; invite_membership = int_opt_col s 2 |> Option.map (fun w -> (WorkspaceId w, access_col s 3))
   ; invite_created    = float_col s 4
   ; invite_expires    = float_col s 5
   }
 
 (* Expired invites are cleared out when a new one is made. *)
-let add_invite store ~token_hash ~role ?membership ~expires_at () =
+let add_invite store ~token_hash ?membership ~expires_at () =
   let now = Unix.gettimeofday () in
   let workspace_id, access =
     match membership with
@@ -1002,7 +1003,7 @@ let add_invite store ~token_hash ~role ?membership ~expires_at () =
       VALUES (?, ?, ?, ?, ?, ?)|}
     ~args:
       [ Text token_hash
-      ; Text (Role.to_string role)
+      ; Text "user"   (* an invite makes a user; its permissions are granted after *)
       ; workspace_id
       ; access
       ; Float now

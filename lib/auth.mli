@@ -1,5 +1,5 @@
-(* Who a request is from, and the accounts: owners, account managers and
-   users kept in the store, the built-in owner of --owner-password (stored
+(* Who a request is from, and the accounts: the owner and users kept in the
+   store, the built-in owner of --owner-password (stored
    nowhere), bots' API tokens (each for one workspace), invite links and
    sessions.  The rules kept here: there stays an owner, passwords are
    hashed and guessing is slow; who may change what is Policy's.  Errors
@@ -26,16 +26,17 @@ val setup :
   clock:_ Eio.Time.clock -> t -> code:string -> name:string -> password:string -> confirm:string ->
   (who, string) result
 (* [actor] is who acts; Policy says whether it may *)
-val add_user : t -> who -> name:string -> role:Role.t -> password:string -> (who, string) result
+val add_user : t -> who -> name:string -> password:string -> (who, string) result   (* a user, with no permission yet *)
 val change_password :
   clock:_ Eio.Time.clock -> t -> who -> session:string option ->
   current:string -> password:string -> confirm:string -> (unit, string) result
 val reset_password : t -> who -> id:int -> password:string -> (unit, string) result
-val set_role       : t -> who -> id:int -> role:Role.t -> (unit, string) result
+(* Another user's permissions: never the owner's, nor one's own. *)
+val set_permissions : t -> who -> id:int -> Permission.t list -> (unit, string) result
 val delete_user    : t -> who -> id:int -> (unit, string) result
 (* [membership]: the account joins that workspace too *)
 val create_invite  :
-  t -> who -> role:Role.t -> ?membership:workspace_id * Access.t -> unit -> (string, string) result
+  t -> who -> ?membership:workspace_id * Access.t -> unit -> (string, string) result
 val delete_invite  : t -> who -> id:int -> (unit, string) result
 val accept_invite  :
   t -> token:string -> name:string -> password:string -> confirm:string -> (who, string) result

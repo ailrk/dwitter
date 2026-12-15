@@ -63,7 +63,7 @@ nix develop
 dune exec bin/main.exe -- --llm-backend http://localhost:11434/v1,qwen3.5:4b-q4_K_M
 ```
 
-Drop PDFs into `~/.local/share/dwitter/docs/`. The feed is at `http://localhost:8080`, the
+Drop PDFs into `~/.local/share/dwitter/workspaces/1/inbox/` (or upload them in the admin panel). The feed is at `http://localhost:8080`, the
 admin panel at `/admin`; on the first visit it asks you to choose an admin
 password (see [Access](#access)).
 
@@ -86,7 +86,7 @@ docker run -d -p 8080:8080 -v dwitter:/data \
   ghcr.io/ailrk/dwitter
 ```
 
-Everything lives in `/data`; drop documents into `/data/docs`, or point
+Everything lives in `/data`; drop documents into `/data/workspaces/1/inbox`, or point
 `DWITTER_SOURCES` elsewhere. The image runs as uid 1000, so a bind-mounted
 directory must be writable by it. To build the image yourself:
 `docker load < $(nix build .#docker --print-out-paths)`.
@@ -119,7 +119,7 @@ startup.
 
 ### Sources
 
-dwitter always watches its inbox, `DATA_DIR/docs`. You can drop files there or
+dwitter always watches each workspace's inbox, `DATA_DIR/workspaces/<id>/inbox` (Default's id is 1). You can drop files there or
 upload them from the admin panel's Sources tab. `--source` adds more places to
 watch:
 
@@ -210,7 +210,7 @@ workspace appears in another. Everything starts in **Default**.
 Create workspaces in the admin panel's **Workspaces** tab, and switch between
 them with the menu next to the title. Each workspace has an inbox folder
 that dwitter watches, `DATA_DIR/workspaces/<id>/inbox` (Default's is
-`DATA_DIR/docs`). Add more sources, or upload files, in its Sources tab. The
+`DATA_DIR/workspaces/1/inbox`). Add more sources, or upload files, in its Sources tab. The
 same file in two workspaces is processed separately, but its text is
 extracted only once.
 

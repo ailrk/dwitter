@@ -123,7 +123,7 @@ let () = Arg.parse [
   flag "--data-dir"         (Arg.String (fun v -> data_dir_ref        := v)) " Where dwitter keeps its database, docs and caches [DWITTER_DATA_DIR, default $XDG_DATA_HOME/dwitter or ~/.local/share/dwitter]";
   flag "--db"               (Arg.String (fun v -> db_ref              := v)) " SQLite DB path [DWITTER_DB, default DATA_DIR/dwitter.db]";
   flag "--source"           (Arg.String (fun v -> source_specs_ref := !source_specs_ref @ [v]))
-    " Document source, repeatable, besides each workspace's inbox (Default's: DATA_DIR/docs) [DWITTER_SOURCES, ';'-separated]";
+    " Document source, repeatable, besides each workspace's inbox (DATA_DIR/workspaces/<id>/inbox) [DWITTER_SOURCES, ';'-separated]";
   flag "--web-dir"          (Arg.String (fun v -> web_dir_ref         := v)) " Serve the web UI from this directory instead of the copy built in, to work on it without rebuilding (e.g. js/dist) [DWITTER_WEB_DIR]";
   flag "--owner-password"   (Arg.String (fun v -> owner_password_ref  := v)) " Password of a built-in owner account named owner, stored nowhere; without it, create the owner from /admin [DWITTER_OWNER_PASSWORD]";
   flag "--api-tokens-file"  (Arg.String (fun v -> api_tokens_file_ref := v)) " File of bearer tokens for bots, one per line [DWITTER_API_TOKENS_FILE]";

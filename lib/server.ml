@@ -865,7 +865,6 @@ let parsed_field f key parse expected =
   | Some v -> Ok v
   | None -> Error expected
 
-let role_param f = parsed_field f "role" Role.of_string "role must be owner, account_manager or user"
 let access_param f = parsed_field f "access" Access.of_string "access must be manager, editor or reader"
 let id_param f = parsed_field f "id" int_of_string_opt "missing id"
 
@@ -894,7 +893,7 @@ let handle_me (c : ctx) flow (w : who) =
     [ ("name", `String w.name)
     ; ("role", `String (Role.to_string w.role))
     ; ("admin_panel", `Bool (Policy.may_use_panel c.store w))
-    ; ("manages_accounts", `Bool (Role.manages_accounts w.role))
+    ; ("permissions", `List (List.map (fun p -> `String (Permission.to_string p)) w.permissions))
     ; ("workspaces", `List workspaces)
     (* its password is --owner-password's, not changed here *)
     ; ("fixed_password", `Bool (w.account = None))
@@ -909,56 +908,59 @@ let handle_change_password ~env (c : ctx) flow req (w : who) =
     (Auth.change_password ~clock c.auth w ~session
        ~current:(field f "current") ~password:(field f "password") ~confirm:(field f "confirm"))
 
-(* GET /api/users: accounts, each with whether [actor] may manage it, the
-   pending invites it may revoke, and the roles it may give — so the page
-   shows only what it can do (the rules are Policy's). *)
+(* GET /api/users: accounts, each with its permissions, the workspaces it is
+   a member of, and whether [actor] may change it; the invites [actor] may
+   revoke — so the page shows only what one can do (the rules are Policy's). *)
 let handle_users (c : ctx) flow (actor : who) =
-  let may_manage role = Role.may_manage actor.role role in
+  let manages = Policy.allows c.store actor Policy.Manage_users in
+  let names = Store.workspaces c.store in
+  let memberships =
+    List.concat_map (fun (w, name) ->
+        List.map (fun ((u : Store.user), access) -> (u.user_id, (w, name, access))) (Store.members c.store ~workspace:w))
+      names
+  in
+  let strings l = `List (List.map (fun s -> `String s) l) in
   let user_json (u : Store.user) =
+    let member_of =
+      List.filter_map (fun (id, (WorkspaceId w, name, access)) ->
+          if id = u.user_id then
+            Some (`Assoc [ ("workspace", `Int w); ("name", `String name); ("access", `String (Access.to_string access)) ])
+          else None)
+        memberships
+    in
     `Assoc
       [ ("id", `Int u.user_id)
       ; ("name", `String u.user_name)
       ; ("role", `String (Role.to_string u.user_role))
+      ; ("permissions", strings (List.map Permission.to_string u.user_permissions))
+      ; ("workspaces", `List member_of)
       ; ("created_at", `Float u.user_created)
-      ; ("manageable", `Bool (may_manage u.user_role))
+      (* never the owner, nor oneself *)
+      ; ("changeable", `Bool (manages && u.user_role <> Role.Owner && actor.account <> Some u.user_id))
       ]
-  in
-  let membership_json = function
-    | Some (WorkspaceId w, access) -> [ ("workspace", `Int w); ("access", `String (Access.to_string access)) ]
-    | None -> []
   in
   let invite_json (i : Store.invite) =
     `Assoc
-      ([ ("id", `Int i.invite_id)
-       ; ("role", `String (Role.to_string i.invite_role))
-       ; ("created_at", `Float i.invite_created)
-       ; ("expires_at", `Float i.invite_expires)
-       ]
-       @ membership_json i.invite_membership)
-  in
-  (* the invites [actor] could have made, so may revoke: no one else's *)
-  let revocable (i : Store.invite) =
-    Policy.allows c.store actor (Policy.Invite (i.invite_role, i.invite_membership))
+      ([ ("id", `Int i.invite_id); ("created_at", `Float i.invite_created); ("expires_at", `Float i.invite_expires) ]
+       @ (match i.invite_membership with
+          | Some (WorkspaceId w, access) -> [ ("workspace", `Int w); ("access", `String (Access.to_string access)) ]
+          | None -> []))
   in
   let invites =
     Store.list_invites c.store
-    |> List.filter revocable
+    |> List.filter (fun (i : Store.invite) -> Policy.allows c.store actor (Policy.Invite i.invite_membership))
     |> List.map invite_json
-  in
-  let grantable =
-    Role.[ User; Account_manager; Owner ]
-    |> List.filter may_manage
-    |> List.map (fun r -> `String (Role.to_string r))
   in
   Http_server.write_json flow 200 (Yojson.Basic.to_string (`Assoc
     [ ("users", `List (List.map user_json (Store.list_users c.store)))
     ; ("invites", `List invites)
-    ; ("grantable", `List grantable)
+    ; ("manages_users", `Bool manages)
+    ; ("resets_passwords", `Bool (Policy.allows c.store actor Policy.Reset_password))
     ; ("owner_password_account", `Bool (Auth.has_builtin_owner c.auth))
     ]))
 
-(* POST /api/users/{add,role,password,delete}, /api/invites{,/delete}: JSON
-   bodies; [actor] is who asks (Policy decides what they may do). *)
+(* POST /api/users/{add,permissions,password,delete}, /api/invites{,/delete}:
+   JSON bodies; [actor] is who asks (Policy decides what they may do). *)
 let handle_user_action (c : ctx) flow req (actor : who) action =
   let f = json_fields req in
   let auth = c.auth in
@@ -970,24 +972,16 @@ let handle_user_action (c : ctx) flow req (actor : who) action =
         let* access = access_param f in
         Ok (Some (WorkspaceId w, access))
   in
-  let invite () =
-    let* role = role_param f in
-    let* membership = membership () in
-    Option.iter (fun (w, _) -> about w) membership;
-    Auth.create_invite auth actor ~role ?membership ()
-  in
   match action with
   | `Add ->
       reply flow
-        (let* role = role_param f in
-         let name = String.trim (field f "name") in
-         Auth.add_user auth actor ~name ~role ~password:(field f "password")
+        (Auth.add_user auth actor ~name:(String.trim (field f "name")) ~password:(field f "password")
          |> Result.map ignore)
-  | `Role ->
+  | `Permissions ->
+      (* "permissions": their names, comma-separated; none is "" *)
       reply flow
         (let* id = id_param f in
-         let* role = role_param f in
-         Auth.set_role auth actor ~id ~role)
+         Auth.set_permissions auth actor ~id (Permission.list_of_string (field f "permissions")))
   | `Password ->
       reply flow
         (let* id = id_param f in
@@ -997,10 +991,13 @@ let handle_user_action (c : ctx) flow req (actor : who) action =
         (let* id = id_param f in
          Auth.delete_user auth actor ~id)
   | `Invite ->
-      (match invite () with
+      (match
+         let* membership = membership () in
+         Option.iter (fun (w, _) -> about w) membership;
+         Auth.create_invite auth actor ?membership ()
+       with
        | Ok token ->
-           let link = `Assoc [ ("link", `String ("/invite?token=" ^ token)) ] in
-           Http_server.write_json flow 200 (Yojson.Basic.to_string link)
+           Http_server.write_json flow 200 (Yojson.Basic.to_string (`Assoc [ ("link", `String ("/invite?token=" ^ token)) ]))
        | Error e -> json_error flow 400 e)
   | `Delete_invite ->
       reply flow
@@ -1551,7 +1548,7 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   (* Accounts, workspaces and their members (Policy says who may change what) *)
   | "GET",  "/api/users"        -> panel_api (handle_users c flow)
   | "POST", "/api/users/add"    -> panel_api (fun w -> handle_user_action c flow req w `Add)
-  | "POST", "/api/users/role"   -> panel_api (fun w -> handle_user_action c flow req w `Role)
+  | "POST", "/api/users/permissions" -> panel_api (fun w -> handle_user_action c flow req w `Permissions)
   | "POST", "/api/users/password" -> panel_api (fun w -> handle_user_action c flow req w `Password)
   | "POST", "/api/users/delete" -> panel_api (fun w -> handle_user_action c flow req w `Delete)
   | "GET",  "/api/workspaces"   -> panel_api (handle_workspaces c flow)
@@ -1567,8 +1564,8 @@ let route ~env (c : ctx) flow (req : Http_server.request) =
   | "POST", "/api/workspaces/start"    -> panel_api (fun w -> handle_workspace_action c flow req w `Start)
   | "POST", "/api/workspaces/clone"    -> panel_api (fun w -> handle_workspace_action c flow req w `Clone)
   (* The library: shaped by those who may start workspaces *)
-  | "POST", "/api/modes"        -> panel_api (fun w -> if_allowed c flow w Policy.Create_workspace (fun () -> handle_save_mode c flow req w))
-  | "POST", "/api/modes/delete" -> panel_api (fun w -> if_allowed c flow w Policy.Create_workspace (fun () -> handle_delete_mode c flow req w))
+  | "POST", "/api/modes"        -> panel_api (fun w -> if_allowed c flow w Policy.Save_mode (fun () -> handle_save_mode c flow req w))
+  | "POST", "/api/modes/delete" -> panel_api (fun w -> if_allowed c flow w Policy.Save_mode (fun () -> handle_delete_mode c flow req w))
   | "GET",  "/api/workspaces/members" -> panel_api (handle_members c flow req)
   | "POST", "/api/workspaces/members/set"    -> panel_api (fun w -> handle_member_action c flow req w `Set)
   | "POST", "/api/workspaces/members/remove" -> panel_api (fun w -> handle_member_action c flow req w `Remove)

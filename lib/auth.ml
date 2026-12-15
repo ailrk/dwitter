@@ -89,30 +89,32 @@ let check_password ~password ~confirm =
 let reach_of id = function
   | Role.Owner -> Everywhere
   | Role.User -> Memberships id
-  | Role.Account_manager -> Nowhere
 
 let builtin_owner =
-  { account = None
-  ; name    = "owner"
-  ; role    = Role.Owner
-  ; reach   = Everywhere
+  { account     = None
+  ; name        = "owner"
+  ; role        = Role.Owner
+  ; permissions = Permission.all
+  ; reach       = Everywhere
   }
 
 (* A bot is named by its token's hash, the audit log tells bots apart without
    keeping the token. *)
 let bot token scope =
   let token_id = String.sub Digestif.SHA256.(to_hex (digest_string token)) 0 8 in
-  { account = None
-  ; name    = "bot " ^ token_id
-  ; role    = Role.User
-  ; reach   = Only scope
+  { account     = None
+  ; name        = "bot " ^ token_id
+  ; role        = Role.User
+  ; permissions = []
+  ; reach       = Only scope
   }
 
 let who_of (u : Store.user) =
-  { account = Some u.user_id
-  ; name    = u.user_name
-  ; role    = u.user_role
-  ; reach   = reach_of u.user_id u.user_role
+  { account     = Some u.user_id
+  ; name        = u.user_name
+  ; role        = u.user_role
+  ; permissions = (if u.user_role = Role.Owner then Permission.all else u.user_permissions)
+  ; reach       = reach_of u.user_id u.user_role
   }
 
 let create ~store ~password ~api_tokens =
@@ -201,7 +203,9 @@ let create_account t ~name ~role ~password ~confirm ~ready =
   let password_hash = hash_off_loop password in
   let* () = ready () in
   match Store.add_user t.store ~name ~role ~password_hash with
-  | Some id -> Ok { account = Some id; name; role; reach = reach_of id role }
+  | Some id ->
+      let permissions = if role = Role.Owner then Permission.all else [] in
+      Ok { account = Some id; name; role; permissions; reach = reach_of id role }
   | None -> Error "that name is taken"
 
 let login ~clock t ~name ~password =
@@ -238,19 +242,28 @@ let setup ~clock t ~code ~name ~password ~confirm =
   let* () = check_slowly ~clock t right_code in
   create_account t ~name ~role:Role.Owner ~password ~confirm ~ready:no_owner_yet
 
-(* Accounts are managed downwards (Policy): [actor] must manage the
-   account's role, and for a change the new role too. *)
-let manage t (actor : who) role =
-  Policy.check t.store actor (Policy.Manage_accounts role)
-
 let target t id =
   match Store.get_user t.store id with
   | Some u -> Ok u
   | None -> Error "no such user"
 
-let add_user t actor ~name ~role ~password =
-  let* () = manage t actor role in
-  create_account t ~name ~role ~password ~confirm:password ~ready:(fun () -> Ok ())
+(* Another user, to be changed by [actor]: never the owner, nor oneself (one
+   can't grant oneself a permission, nor delete oneself). *)
+let other_user t (actor : who) id =
+  let* u = target t id in
+  if u.user_role = Role.Owner then Error "the owner can't be changed here"
+  else if actor.account = Some id then Error "you can't change your own account here"
+  else Ok u
+
+(* A user, with no permission yet: they are granted after. *)
+let add_user t actor ~name ~password =
+  let* () = Policy.check t.store actor Policy.Manage_users in
+  create_account t ~name ~role:Role.User ~password ~confirm:password ~ready:(fun () -> Ok ())
+
+let set_permissions t actor ~id permissions =
+  let* () = Policy.check t.store actor Policy.Manage_users in
+  let* _ = other_user t actor id in
+  Ok (Store.set_user_permissions t.store id permissions)
 
 (* One's own password, knowing the current one; one's other sessions end. *)
 let change_password ~clock t (w : who) ~session ~current ~password ~confirm =
@@ -272,71 +285,47 @@ let change_password ~clock t (w : who) ~session ~current ~password ~confirm =
 
 (* Someone's password set for them (forgotten); their sessions end. *)
 let reset_password t actor ~id ~password =
-  let* u = target t id in
-  let* () = manage t actor u.user_role in
+  let* () = Policy.check t.store actor Policy.Reset_password in
+  let* _ = target t id in
   let* () = check_password ~password ~confirm:password in
   Store.set_user_password t.store id (hash_off_loop password);
   end_sessions_of t id;
   Ok ()
 
-(* There must stay an owner: the built-in one, or an account. *)
-let last_owner t (u : Store.user) =
-  u.user_role = Role.Owner
-  && t.owner_password = None
-  && Store.count_owners t.store <= 1
-
-let set_role t actor ~id ~role =
-  let* u = target t id in
-  let* () = manage t actor u.user_role in
-  let* () = manage t actor role in
-  if role <> Role.Owner && last_owner t u then
-    Error "the last owner can't stop being one"
-  else
-    Ok (Store.set_user_role t.store id role)
-
 let delete_user t actor ~id =
-  let* u = target t id in
-  let* () = manage t actor u.user_role in
-  if last_owner t u then
-    Error "the last owner can't be deleted"
-  else begin
-    Store.delete_user t.store id;
-    end_sessions_of t id;
-    Ok ()
-  end
+  let* () = Policy.check t.store actor Policy.Manage_users in
+  let* _ = other_user t actor id in
+  Store.delete_user t.store id;
+  end_sessions_of t id;
+  Ok ()
 
 (* --- Invites ---
 
-   A one-time link to create an account with [role] (a user or an account
-   manager: an owner is made by promotion), valid a week, and with
-   [membership] a membership of that (live) workspace too.  Who may make or
-   revoke one is Policy's.  Only the token's SHA-256 is stored. *)
+   A one-time link to create a user, valid a week, and with [membership] a
+   membership of that (live) workspace too.  Who may make or revoke one is
+   Policy's.  Only the token's SHA-256 is stored. *)
 
 let token_hash token = Digestif.SHA256.(to_hex (digest_string token))
 
-let create_invite t actor ~role ?membership () =
+let create_invite t actor ?membership () =
   let workspace_live () =
     match membership with
     | Some (workspace, _) -> Result.map ignore (Workspace.live t.store workspace)
     | None -> Ok ()
   in
-  let* () = Policy.check t.store actor (Policy.Invite (role, membership)) in
+  let* () = Policy.check t.store actor (Policy.Invite membership) in
   let* () = workspace_live () in
-  if role = Role.Owner then
-    Error "an owner is made by promotion, not invited"
-  else begin
-    let token = Util.random_hex 24 in
-    let expires_at = Unix.gettimeofday () +. invite_ttl in
-    Store.add_invite t.store ~token_hash:(token_hash token) ~role ?membership ~expires_at ();
-    Ok token
-  end
+  let token = Util.random_hex 24 in
+  let expires_at = Unix.gettimeofday () +. invite_ttl in
+  Store.add_invite t.store ~token_hash:(token_hash token) ?membership ~expires_at ();
+  Ok token
 
 let delete_invite t actor ~id =
   match Store.get_invite t.store id with
   | None ->
       Error "no such invite"
   | Some invite ->
-      let action = Policy.Invite (invite.invite_role, invite.invite_membership) in
+      let action = Policy.Invite invite.invite_membership in
       let* () = Policy.check t.store actor action in
       Ok (Store.delete_invite t.store id)
 
@@ -360,11 +349,6 @@ let accept_invite t ~token ~name ~password ~confirm =
   in
   (* before the other checks: a dead link says so first *)
   let* () = ready () in
-  let role =
-    match !invite with
-    | Some i -> i.invite_role
-    | None -> Role.User
-  in
-  let* w = create_account t ~name ~role ~password ~confirm ~ready in
+  let* w = create_account t ~name ~role:Role.User ~password ~confirm ~ready in
   Option.iter (use_up w) !invite;
   Ok w

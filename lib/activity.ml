@@ -30,7 +30,7 @@ let requests =
   ; logged "POST /api/me/password" "Changed their password"
     (* accounts and invites *)
   ; logged "POST /api/users/add" "Added an account"
-  ; logged "POST /api/users/role" "Changed a role"
+  ; logged "POST /api/users/permissions" "Changed a user's permissions"
   ; logged "POST /api/users/password" "Set a password"
   ; logged "POST /api/users/delete" "Deleted an account"
   ; logged "POST /api/invites" "Created an invite"

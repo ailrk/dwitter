@@ -120,24 +120,29 @@ end
    come from its memberships (Access).  Accounts are managed downwards, so an
    account manager can't touch an owner or another account manager. *)
 module Role = struct
-  type t = Owner | Account_manager | User
+  type t = Owner | User
 
   let to_string = function
     | Owner -> "owner"
-    | Account_manager -> "account_manager"
     | User -> "user"
 
-  let of_string = of_name [ Owner; Account_manager; User ] to_string
+  let of_string = of_name [ Owner; User ] to_string
+end
 
-  let manages_accounts = function
-    | Owner | Account_manager -> true
-    | User -> false
+module Permission = struct
+  type t = Manage_users | Create_workspaces
 
-  let may_manage actor target =
-    match actor with
-    | Owner -> true
-    | Account_manager -> target = User
-    | User -> false
+  let all = [ Manage_users; Create_workspaces ]
+
+  let to_string = function
+    | Manage_users -> "manage_users"
+    | Create_workspaces -> "create_workspaces"
+
+  let of_string = of_name all to_string
+
+  (* as the users table keeps them: "manage_users,create_workspaces" *)
+  let list_to_string ps = String.concat "," (List.map to_string (List.filter (fun p -> List.mem p ps) all))
+  let list_of_string s = List.filter_map of_string (String.split_on_char ',' s)
 end
 
 (* Who reads a workspace besides its members: nobody (private), every
@@ -180,16 +185,16 @@ type reach =
   | Everywhere                        (* an owner: manages every workspace *)
   | Memberships of int                (* a user: its account's memberships *)
   | Only of (workspace_id * Access.t) (* a bot: its token's workspace *)
-  | Nowhere                           (* an account manager *)
 
 (* Who a request is from.  [account]: the stored account; None for the
    built-in owner of --owner-password and for a bot's API token, which are
    stored nowhere. *)
 type who = {
-  account : int option;
-  name    : string;
-  role    : Role.t;
-  reach   : reach;
+  account     : int option;
+  name        : string;
+  role        : Role.t;
+  permissions : Permission.t list;   (* a user's; the owner's are all *)
+  reach       : reach;
 }
 
 (* Admin actions, sent by the server and handled by the pipeline as soon as

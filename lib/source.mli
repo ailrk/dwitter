@@ -47,11 +47,10 @@ val cache_roots : data_dir:string -> string list
 val usage       : unit -> string
 val of_spec     : env:Eio_unix.Stdenv.base -> data_dir:string -> string -> (t, string) result
 
-(* A workspace's inbox: a folder dwitter owns and always watches (Default's
-   is DATA_DIR/docs).  [inbox] creates the folder. *)
+(* A workspace's inbox folder, DATA_DIR/workspaces/<id>/inbox: Default's
+   too.  [inbox] creates the folder. *)
 val inbox_dir   : data_dir:string -> Types.workspace_id -> string
-(* A workspace's own folder, DATA_DIR/workspaces/<id> (its inbox is in it);
-   not Default's, whose inbox is DATA_DIR/docs. *)
+(* A workspace's own folder, DATA_DIR/workspaces/<id>: its inbox is in it. *)
 val workspace_dir : data_dir:string -> Types.workspace_id -> string
 val inbox       : data_dir:string -> Types.workspace_id -> t
 
